@@ -16,6 +16,7 @@ pub enum MarketRegime {
     TrendingBull,
     TrendingBear,
     Ranging,
+    VolatilitySqueeze,
     HighVolatility,
 }
 
@@ -25,7 +26,8 @@ impl MarketRegime {
             MarketRegime::TrendingBull => "Trending Bull",
             MarketRegime::TrendingBear => "Trending Bear",
             MarketRegime::Ranging => "Ranging / Mean-Reverting",
-            MarketRegime::HighVolatility => "High Volatility",
+            MarketRegime::VolatilitySqueeze => "Volatility Squeeze (Coiling)",
+            MarketRegime::HighVolatility => "High-Volatility Shock",
         }
     }
 }
@@ -37,6 +39,7 @@ pub enum StrategyId {
     EmaRegime,
     BbRsiReversion,
     DonchianTurtle,
+    MacdSqueeze,
 }
 
 impl StrategyId {
@@ -46,6 +49,7 @@ impl StrategyId {
             StrategyId::EmaRegime,
             StrategyId::BbRsiReversion,
             StrategyId::DonchianTurtle,
+            StrategyId::MacdSqueeze,
         ]
     }
 
@@ -55,6 +59,7 @@ impl StrategyId {
             StrategyId::EmaRegime => "Dual EMA + Macro Regime",
             StrategyId::BbRsiReversion => "Bollinger + RSI Reversion",
             StrategyId::DonchianTurtle => "Donchian ATR Breakout",
+            StrategyId::MacdSqueeze => "MACD Volatility Squeeze",
         }
     }
 }
@@ -68,6 +73,23 @@ pub struct StrategyMeta {
     pub entry_rule: &'static str,
     pub exit_rule: &'static str,
     pub expected_profile: &'static str,
+    pub ideal_regime: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SymbolOption {
+    pub symbol: &'static str,
+    pub name: &'static str,
+    pub kind: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogResponse {
+    pub engine_version: &'static str,
+    pub strategies: Vec<StrategyMeta>,
+    pub default_params: StrategyParams,
+    pub default_risk: RiskConfig,
+    pub symbols: Vec<SymbolOption>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,6 +137,7 @@ pub struct RiskConfig {
     pub take_profit_atr_mult: Option<f64>,
     pub fee_bps: f64,
     pub slippage_bps: f64,
+    pub max_drawdown_circuit_breaker_pct: f64,
 }
 
 impl Default for RiskConfig {
@@ -128,6 +151,7 @@ impl Default for RiskConfig {
             take_profit_atr_mult: Some(4.5),
             fee_bps: 5.0,
             slippage_bps: 2.0,
+            max_drawdown_circuit_breaker_pct: 22.0,
         }
     }
 }
@@ -156,8 +180,13 @@ pub struct IndicatorPoint {
     pub bb_upper: Option<f64>,
     pub bb_middle: Option<f64>,
     pub bb_lower: Option<f64>,
+    pub bb_bandwidth_pct: Option<f64>,
+    pub is_squeeze: bool,
     pub donchian_upper: Option<f64>,
     pub donchian_lower: Option<f64>,
+    pub macd_line: Option<f64>,
+    pub macd_signal: Option<f64>,
+    pub macd_hist: Option<f64>,
     pub rsi: Option<f64>,
     pub atr: Option<f64>,
     pub adx: Option<f64>,
@@ -227,6 +256,41 @@ pub struct PerformanceMetrics {
     pub exposure_pct: f64,
     pub final_equity: f64,
     pub total_fees_usd: f64,
+    pub circuit_breaker_triggered: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WalkForwardReport {
+    pub split_index: usize,
+    pub split_timestamp: i64,
+    pub in_sample_ratio_pct: f64,
+    pub in_sample_metrics: PerformanceMetrics,
+    pub out_of_sample_metrics: PerformanceMetrics,
+    pub stability_score: f64,
+    pub verdict: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MonteCarloFan {
+    pub p5: Vec<f64>,
+    pub p25: Vec<f64>,
+    pub p50: Vec<f64>,
+    pub p75: Vec<f64>,
+    pub p95: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MonteCarloReport {
+    pub simulations: usize,
+    pub horizon_trades: usize,
+    pub median_final_equity: f64,
+    pub p5_final_equity: f64,
+    pub p95_final_equity: f64,
+    pub median_return_pct: f64,
+    pub p95_max_drawdown_pct: f64,
+    pub prob_profit_pct: f64,
+    pub fan: MonteCarloFan,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -237,6 +301,8 @@ pub struct BacktestResult {
     pub strategy_id: StrategyId,
     pub strategy_name: String,
     pub metrics: PerformanceMetrics,
+    pub walk_forward: WalkForwardReport,
+    pub monte_carlo: MonteCarloReport,
     pub candles: Vec<Candle>,
     pub indicators: Vec<IndicatorPoint>,
     pub equity_curve: Vec<EquityPoint>,
@@ -247,7 +313,10 @@ pub struct BacktestResult {
 pub struct StrategyComparisonEntry {
     pub strategy_id: StrategyId,
     pub strategy_name: String,
+    pub category: String,
     pub metrics: PerformanceMetrics,
+    pub oos_sharpe: f64,
+    pub oos_return_pct: f64,
     pub equity_curve: Vec<EquityPoint>,
 }
 
@@ -258,4 +327,11 @@ pub struct StrategyComparisonResult {
     pub data_source: String,
     pub benchmark_return_pct: f64,
     pub entries: Vec<StrategyComparisonEntry>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveFeedMode {
+    SimulatedAccel,
+    CoinbaseLive,
 }

@@ -1,18 +1,20 @@
-[package]
-name = "oxide-quant"
-version = "0.1.0"
-edition = "2021"
-description = "Event-driven quantitative trading engine, backtester, and live paper-trading terminal in pure Rust"
-license = "MIT"
+[workspace]
+resolver = "2"
+members = [
+    "crates/oxide-core",
+    "crates/oxide-wasm",
+    "crates/oxide-server",
+]
+default-members = ["crates/oxide-core", "crates/oxide-server"]
 
-[dependencies]
-axum = "0.7"
-chrono = { version = "0.4", features = ["serde"] }
-rand = "0.8"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-tokio = { version = "1.40", features = ["full"] }
-tower-http = { version = "0.6", features = ["cors"] }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/zhifanl/oxide-quant"
+authors = ["zhifanl"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

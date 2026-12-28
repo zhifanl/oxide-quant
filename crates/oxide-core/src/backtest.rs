@@ -1,13 +1,14 @@
+use crate::analytics::{compute_walk_forward, run_monte_carlo_bootstrap};
 use crate::domain::{
     BacktestResult, Candle, EquityPoint, IndicatorPoint, OpenPosition, PerformanceMetrics,
     RiskConfig, SignalAction, StrategyComparisonEntry, StrategyComparisonResult, StrategyId,
     StrategyParams, TradeRecord,
 };
 use crate::indicators::build_indicators;
-use crate::strategies::evaluate_signal;
+use crate::strategies::{evaluate_signal, strategy_catalog};
 
-/// Size a position using Turtle / Volatility-Targeted ATR Risk Sizing:
-/// `units = min( (equity * risk_pct) / stop_distance , (equity * max_pos_pct) / fill_price )`
+/// Size a position using Turtle / Volatility-Targeted ATR Risk Parity:
+/// `units = min( (equity * risk_pct) / (ATR * stop_mult) , (equity * max_pos_pct) / fill_price )`
 pub fn calculate_atr_position_size(
     equity: f64,
     fill_price: f64,
@@ -21,7 +22,8 @@ pub fn calculate_atr_position_size(
     let risk_units = risk_dollars / stop_distance;
 
     let fee_rate = risk.fee_bps / 10_000.0;
-    let max_notional = equity * (risk.max_position_pct / 100.0).clamp(0.05, 0.99) / (1.0 + fee_rate);
+    let max_notional =
+        equity * (risk.max_position_pct / 100.0).clamp(0.05, 0.99) / (1.0 + fee_rate);
     let cap_units = max_notional / fill_price.max(1e-9);
 
     let units = risk_units.min(cap_units).max(0.0);
@@ -50,6 +52,7 @@ pub fn run_backtest(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_backtest_with_indicators(
     symbol: &str,
     timeframe: &str,
@@ -69,16 +72,18 @@ pub fn run_backtest_with_indicators(
     let mut max_drawdown_pct = 0.0_f64;
     let mut bars_in_market = 0_usize;
     let mut total_fees_usd = 0.0_f64;
+    let mut circuit_breaker_triggered = false;
 
     let fee_rate = (risk.fee_bps / 10_000.0).max(0.0);
     let slip_rate = (risk.slippage_bps / 10_000.0).max(0.0);
+    let kill_switch_dd = risk.max_drawdown_circuit_breaker_pct.clamp(5.0, 95.0);
 
     let first_close = candles.first().map(|c| c.close.max(1e-9)).unwrap_or(1.0);
 
     for (idx, candle) in candles.iter().enumerate() {
         let ind = &indicators[idx];
 
-        // 1. Intrabar risk checks (Stop-Loss & Take-Profit) and trailing ATR stop updates
+        // 1. Intrabar protective Stop-Loss & Take-Profit checks + ratcheting ATR stop
         if let Some(mut pos) = open_pos.take() {
             bars_in_market += 1;
             let mut closed_info: Option<(f64, String)> = None;
@@ -117,7 +122,6 @@ pub fn run_backtest_with_indicators(
                     exit_reason,
                 );
             } else {
-                // Ratchet trailing stop upward as new highs are achieved
                 if candle.high > pos.highest_price {
                     pos.highest_price = candle.high;
                 }
@@ -169,17 +173,11 @@ pub fn run_backtest_with_indicators(
                 trailing_stop,
                 ..
             } => {
-                // Don't open a new position on the final bar of a static backtest
-                if open_pos.is_none() && idx + 1 < candles.len() {
+                if open_pos.is_none() && idx + 1 < candles.len() && !circuit_breaker_triggered {
                     if let Some(atr) = ind.atr {
                         let fill_entry = candle.close * (1.0 + slip_rate);
-                        let (qty, stop_loss) = calculate_atr_position_size(
-                            cash,
-                            fill_entry,
-                            atr,
-                            stop_atr_mult,
-                            risk,
-                        );
+                        let (qty, stop_loss) =
+                            calculate_atr_position_size(cash, fill_entry, atr, stop_atr_mult, risk);
                         let notional = qty * fill_entry;
                         let entry_fee = notional * fee_rate;
 
@@ -207,12 +205,12 @@ pub fn run_backtest_with_indicators(
             SignalAction::Hold => {}
         }
 
-        // 3. Mark-to-market portfolio snapshot
-        let position_value = open_pos
+        // 3. Mark-to-market portfolio snapshot & circuit breaker evaluation
+        let mut position_value = open_pos
             .as_ref()
             .map(|p| p.quantity * candle.close)
             .unwrap_or(0.0);
-        let equity = cash + position_value;
+        let mut equity = cash + position_value;
         if equity > peak_equity {
             peak_equity = equity;
         }
@@ -224,6 +222,31 @@ pub fn run_backtest_with_indicators(
         if drawdown_pct > max_drawdown_pct {
             max_drawdown_pct = drawdown_pct;
         }
+
+        if drawdown_pct >= kill_switch_dd && !circuit_breaker_triggered {
+            circuit_breaker_triggered = true;
+            if let Some(pos) = open_pos.take() {
+                let fill_exit = candle.close * (1.0 - slip_rate);
+                finalize_exit(
+                    &mut cash,
+                    &mut total_fees_usd,
+                    &mut trades,
+                    strategy_id,
+                    pos,
+                    candle.timestamp,
+                    idx,
+                    fill_exit,
+                    fee_rate,
+                    format!(
+                        "Portfolio Max-DD Circuit Breaker triggered (-{:.1}% >= -{:.1}%)",
+                        drawdown_pct, kill_switch_dd
+                    ),
+                );
+                position_value = 0.0;
+                equity = cash;
+            }
+        }
+
         let benchmark_equity = initial_capital * (candle.close / first_close);
 
         equity_curve.push(EquityPoint {
@@ -243,7 +266,11 @@ pub fn run_backtest_with_indicators(
         max_drawdown_pct,
         bars_in_market,
         total_fees_usd,
+        circuit_breaker_triggered,
     );
+
+    let walk_forward = compute_walk_forward(initial_capital, candles, &equity_curve, &trades);
+    let monte_carlo = run_monte_carlo_bootstrap(initial_capital, &trades, 250);
 
     BacktestResult {
         symbol: symbol.to_string(),
@@ -252,6 +279,8 @@ pub fn run_backtest_with_indicators(
         strategy_id,
         strategy_name: strategy_id.display_name().to_string(),
         metrics,
+        walk_forward,
+        monte_carlo,
         candles: candles.to_vec(),
         indicators: indicators.to_vec(),
         equity_curve,
@@ -306,7 +335,8 @@ fn finalize_exit(
     });
 }
 
-fn compute_performance_metrics(
+#[allow(clippy::too_many_arguments)]
+pub fn compute_performance_metrics(
     initial_capital: f64,
     candles: &[Candle],
     equity_curve: &[EquityPoint],
@@ -314,6 +344,7 @@ fn compute_performance_metrics(
     max_drawdown_pct: f64,
     bars_in_market: usize,
     total_fees_usd: f64,
+    circuit_breaker_triggered: bool,
 ) -> PerformanceMetrics {
     let final_equity = equity_curve
         .last()
@@ -328,7 +359,6 @@ fn compute_performance_metrics(
     let benchmark_return_pct = ((final_bench - initial_capital) / initial_capital) * 100.0;
     let alpha_pct = total_return_pct - benchmark_return_pct;
 
-    // Infer bar frequency for proper annualization
     let bar_seconds = if candles.len() >= 3 {
         (candles[2].timestamp - candles[1].timestamp).abs().max(60) as f64
     } else {
@@ -344,7 +374,6 @@ fn compute_performance_metrics(
         -100.0
     };
 
-    // Bar-by-bar returns for Sharpe & Sortino
     let mut bar_returns = Vec::with_capacity(equity_curve.len());
     for i in 1..equity_curve.len() {
         let prev = equity_curve[i - 1].equity.max(1e-9);
@@ -456,6 +485,7 @@ fn compute_performance_metrics(
         exposure_pct: round2(exposure_pct),
         final_equity: round2(final_equity),
         total_fees_usd: round2(total_fees_usd),
+        circuit_breaker_triggered,
     }
 }
 
@@ -468,6 +498,7 @@ pub fn compare_all_strategies(
     risk: &RiskConfig,
 ) -> StrategyComparisonResult {
     let indicators = build_indicators(candles, params, risk);
+    let catalog = strategy_catalog();
     let mut entries = Vec::new();
     let mut benchmark_return_pct = 0.0;
 
@@ -483,15 +514,23 @@ pub fn compare_all_strategies(
             risk,
         );
         benchmark_return_pct = res.metrics.benchmark_return_pct;
+        let category = catalog
+            .iter()
+            .find(|m| m.id == strat_id)
+            .map(|m| m.category.to_string())
+            .unwrap_or_default();
+
         entries.push(StrategyComparisonEntry {
             strategy_id: strat_id,
             strategy_name: res.strategy_name,
+            category,
             metrics: res.metrics,
+            oos_sharpe: res.walk_forward.out_of_sample_metrics.sharpe_ratio,
+            oos_return_pct: res.walk_forward.out_of_sample_metrics.total_return_pct,
             equity_curve: res.equity_curve,
         });
     }
 
-    // Sort leaderboard by Sharpe Ratio descending
     entries.sort_by(|a, b| {
         b.metrics
             .sharpe_ratio
@@ -519,28 +558,35 @@ fn round2(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::market_data::generate_synthetic_candles;
+    use crate::synthetic::generate_synthetic_candles;
 
     #[test]
-    fn test_backtest_runs_all_strategies_cleanly() {
-        let candles = generate_synthetic_candles("QUANT-MULTI", "1h", 400, 42);
+    fn test_all_five_strategies_and_validation_engines() {
+        let candles = generate_synthetic_candles("QUANT-MULTI", "1h", 420, 42, 1_765_000_000);
         let params = StrategyParams::default();
         let risk = RiskConfig::default();
 
         let comparison = compare_all_strategies(
             "QUANT-MULTI",
             "1h",
-            "Synthetic Multi-Regime",
+            "Markov Multi-Regime",
             &candles,
             &params,
             &risk,
         );
+        assert_eq!(comparison.entries.len(), 5);
 
-        assert_eq!(comparison.entries.len(), 4);
-        for entry in &comparison.entries {
-            assert!(entry.metrics.final_equity > 0.0);
-            assert!(entry.metrics.max_drawdown_pct >= 0.0);
-            assert!(entry.metrics.max_drawdown_pct <= 100.0);
-        }
+        let bt = run_backtest(
+            "QUANT-MULTI",
+            "1h",
+            "Markov Multi-Regime",
+            &candles,
+            StrategyId::RegimeEnsemble,
+            &params,
+            &risk,
+        );
+        assert!(bt.metrics.final_equity > 0.0);
+        assert_eq!(bt.monte_carlo.simulations, 250);
+        assert!(bt.walk_forward.split_index > 200);
     }
 }

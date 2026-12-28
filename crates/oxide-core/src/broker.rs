@@ -1,25 +1,14 @@
 use crate::backtest::calculate_atr_position_size;
 use crate::domain::{
-    Candle, EquityPoint, IndicatorPoint, MarketRegime, OpenPosition, RiskConfig, SignalAction,
-    StrategyId, StrategyParams, TradeRecord,
+    Candle, EquityPoint, IndicatorPoint, LiveFeedMode, MarketRegime, OpenPosition, RiskConfig,
+    SignalAction, StrategyId, StrategyParams, TradeRecord,
 };
 use crate::indicators::build_indicators;
-use crate::market_data::{
-    fetch_live_spot_price, load_market_candles, step_simulated_tick, timeframe_to_seconds,
-};
+use crate::prng::DeterministicRng;
 use crate::strategies::evaluate_signal;
-use serde::{Deserialize, Serialize};
+use crate::synthetic::{step_simulated_tick_with_rng, timeframe_to_seconds};
+use serde::Serialize;
 use std::collections::VecDeque;
-use std::sync::Arc;
-use tokio::sync::RwLock;
-use tokio::time::{sleep, Duration};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LiveFeedMode {
-    SimulatedAccel,
-    CoinbaseLive,
-}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BotActivityLog {
@@ -60,7 +49,9 @@ pub struct LiveBotSnapshot {
     pub logs: Vec<BotActivityLog>,
 }
 
-pub struct LiveBotState {
+/// Platform-agnostic stateful Paper-Trading Broker shared 1:1 by both
+/// `oxide-server` (Tokio multi-threaded daemon) and `oxide-wasm` (Browser WebAssembly).
+pub struct PaperBroker {
     pub running: bool,
     pub feed_mode: LiveFeedMode,
     pub speed_multiplier: u32,
@@ -82,34 +73,32 @@ pub struct LiveBotState {
     pub logs: VecDeque<BotActivityLog>,
     pub ticks_processed: u64,
     pub subticks_in_bar: u32,
+    pub rng: DeterministicRng,
 }
 
-impl LiveBotState {
-    pub async fn initialize(client: &reqwest::Client) -> Self {
-        let symbol = "BTC-USD".to_string();
-        let timeframe = "1h".to_string();
-        let params = StrategyParams::default();
-        let risk = RiskConfig::default();
-        let dataset = load_market_candles(client, &symbol, &timeframe, 180, None).await;
-        let indicators = build_indicators(&dataset.candles, &params, &risk);
-        let base_price = dataset
-            .candles
-            .last()
-            .map(|c| c.close)
-            .unwrap_or(65_000.0);
-        let now_ts = dataset
-            .candles
-            .last()
-            .map(|c| c.timestamp)
-            .unwrap_or_else(|| chrono::Utc::now().timestamp());
+impl PaperBroker {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        symbol: String,
+        timeframe: String,
+        data_source: String,
+        candles: Vec<Candle>,
+        strategy_id: StrategyId,
+        params: StrategyParams,
+        risk: RiskConfig,
+        seed: u64,
+    ) -> Self {
+        let indicators = build_indicators(&candles, &params, &risk);
+        let base_price = candles.last().map(|c| c.close).unwrap_or(65_000.0);
+        let now_ts = candles.last().map(|c| c.timestamp).unwrap_or(1_765_000_000);
 
         let mut logs = VecDeque::with_capacity(60);
         logs.push_front(BotActivityLog {
             timestamp: now_ts,
             level: "info",
             message: format!(
-                "Paper-trading engine initialized on {} ({}) with ${:.0} capital via {}",
-                dataset.symbol, dataset.timeframe, risk.initial_capital, dataset.source
+                "Paper broker ready on {} ({}) with ${:.0} capital via {}",
+                symbol, timeframe, risk.initial_capital, data_source
             ),
         });
 
@@ -125,67 +114,39 @@ impl LiveBotState {
             running: false,
             feed_mode: LiveFeedMode::SimulatedAccel,
             speed_multiplier: 4,
-            symbol: dataset.symbol,
-            timeframe: dataset.timeframe,
-            data_source: dataset.source,
-            strategy_id: StrategyId::RegimeEnsemble,
+            symbol,
+            timeframe,
+            data_source,
+            strategy_id,
             params,
-            risk: risk.clone(),
             cash: risk.initial_capital,
             peak_equity: risk.initial_capital,
             max_drawdown_pct: 0.0,
             benchmark_base_price: base_price,
             open_position: None,
-            candles: dataset.candles,
+            candles,
             indicators,
             equity_curve,
             trades: Vec::new(),
             logs,
             ticks_processed: 0,
             subticks_in_bar: 0,
+            risk,
+            rng: DeterministicRng::from_seed(seed),
         }
     }
 
-    pub fn push_log(&mut self, level: &'static str, message: String) {
-        let ts = self
-            .candles
-            .last()
-            .map(|c| c.timestamp)
-            .unwrap_or_else(|| chrono::Utc::now().timestamp());
-        self.logs.push_front(BotActivityLog {
-            timestamp: ts,
-            level,
-            message,
-        });
-        while self.logs.len() > 50 {
-            self.logs.pop_back();
-        }
-    }
-
-    pub async fn reset_session(
+    pub fn reload_market(
         &mut self,
-        client: &reqwest::Client,
-        symbol: Option<String>,
-        timeframe: Option<String>,
-        strategy_id: Option<StrategyId>,
-        feed_mode: Option<LiveFeedMode>,
+        symbol: String,
+        timeframe: String,
+        data_source: String,
+        candles: Vec<Candle>,
     ) {
-        if let Some(s) = symbol {
-            self.symbol = s.to_uppercase();
-        }
-        if let Some(tf) = timeframe {
-            self.timeframe = tf;
-        }
-        if let Some(st) = strategy_id {
-            self.strategy_id = st;
-        }
-        if let Some(fm) = feed_mode {
-            self.feed_mode = fm;
-        }
-
-        let dataset = load_market_candles(client, &self.symbol, &self.timeframe, 180, None).await;
-        self.data_source = dataset.source;
-        self.candles = dataset.candles;
+        self.symbol = symbol;
+        self.timeframe = timeframe;
+        self.data_source = data_source;
+        self.candles = candles;
         self.indicators = build_indicators(&self.candles, &self.params, &self.risk);
         self.cash = self.risk.initial_capital;
         self.peak_equity = self.risk.initial_capital;
@@ -200,7 +161,7 @@ impl LiveBotState {
             .candles
             .last()
             .map(|c| c.timestamp)
-            .unwrap_or_else(|| chrono::Utc::now().timestamp());
+            .unwrap_or(1_765_000_000);
         self.equity_curve = vec![EquityPoint {
             timestamp: now_ts,
             equity: self.risk.initial_capital,
@@ -222,7 +183,75 @@ impl LiveBotState {
         );
     }
 
-    /// Process one incoming tick (either accelerated simulation or live Coinbase spot tick).
+    pub fn push_log(&mut self, level: &'static str, message: String) {
+        let ts = self
+            .candles
+            .last()
+            .map(|c| c.timestamp)
+            .unwrap_or(1_765_000_000);
+        self.logs.push_front(BotActivityLog {
+            timestamp: ts,
+            level,
+            message,
+        });
+        while self.logs.len() > 50 {
+            self.logs.pop_back();
+        }
+    }
+
+    pub fn step_simulated(&mut self, force_new_bar: bool) {
+        let Some(curr_last) = self.candles.last().copied() else {
+            return;
+        };
+        let tf_secs = timeframe_to_seconds(&self.timeframe);
+        let is_new_bar = if force_new_bar {
+            self.subticks_in_bar = 0;
+            true
+        } else {
+            self.subticks_in_bar += 1;
+            if self.subticks_in_bar >= 3 {
+                self.subticks_in_bar = 0;
+                true
+            } else {
+                false
+            }
+        };
+        let next_c = step_simulated_tick_with_rng(&mut self.rng, &curr_last, is_new_bar, tf_secs);
+        self.process_incoming_candle(next_c, is_new_bar);
+    }
+
+    pub fn ingest_live_spot_tick(&mut self, price: f64, now_unix_secs: i64) {
+        let Some(last) = self.candles.last().copied() else {
+            return;
+        };
+        let tf_secs = timeframe_to_seconds(&self.timeframe);
+        let bucket = (now_unix_secs / tf_secs) * tf_secs;
+        let is_new = bucket > last.timestamp;
+        let next_c = if is_new {
+            self.subticks_in_bar = 0;
+            Candle {
+                timestamp: bucket,
+                open: last.close,
+                high: last.close.max(price),
+                low: last.close.min(price),
+                close: price,
+                volume: 12.5,
+            }
+        } else {
+            self.subticks_in_bar += 1;
+            Candle {
+                timestamp: last.timestamp,
+                open: last.open,
+                high: last.high.max(price),
+                low: last.low.min(price),
+                close: price,
+                volume: last.volume + 4.2,
+            }
+        };
+        self.data_source = "Coinbase Exchange Real-Time Spot Ticker".to_string();
+        self.process_incoming_candle(next_c, is_new);
+    }
+
     pub fn process_incoming_candle(&mut self, updated_candle: Candle, is_new_bar: bool) {
         if is_new_bar {
             self.candles.push(updated_candle);
@@ -246,7 +275,6 @@ impl LiveBotState {
         let fee_rate = (self.risk.fee_bps / 10_000.0).max(0.0);
         let slip_rate = (self.risk.slippage_bps / 10_000.0).max(0.0);
 
-        // 1. Check active position protective stops / targets
         if let Some(mut pos) = self.open_position.take() {
             let mut closed: Option<(f64, String)> = None;
             if candle.low <= pos.stop_loss {
@@ -280,7 +308,6 @@ impl LiveBotState {
             }
         }
 
-        // 2. Evaluate strategy signal on completed bar (or high-priority intrabar signal)
         if is_new_bar || self.subticks_in_bar >= 2 {
             let signal = evaluate_signal(
                 self.strategy_id,
@@ -355,7 +382,6 @@ impl LiveBotState {
             }
         }
 
-        // 3. Update mark-to-market equity curve
         let pos_val = self
             .open_position
             .as_ref()
@@ -373,7 +399,8 @@ impl LiveBotState {
         if dd > self.max_drawdown_pct {
             self.max_drawdown_pct = dd;
         }
-        let bench = self.risk.initial_capital * (candle.close / self.benchmark_base_price.max(1e-9));
+        let bench =
+            self.risk.initial_capital * (candle.close / self.benchmark_base_price.max(1e-9));
 
         let point = EquityPoint {
             timestamp: candle.timestamp,
@@ -458,7 +485,11 @@ impl LiveBotState {
 
         let sign = if net_pnl >= 0.0 { "+" } else { "" };
         self.push_log(
-            if net_pnl >= 0.0 { "sell_win" } else { "sell_loss" },
+            if net_pnl >= 0.0 {
+                "sell_win"
+            } else {
+                "sell_loss"
+            },
             format!(
                 "EXIT {:.4} {} @ ${:.2} | PnL: {}${:.2} ({}{:.2}%) — {}",
                 pos.quantity, self.symbol, exit_price, sign, net_pnl, sign, ret_pct, reason
@@ -480,7 +511,11 @@ impl LiveBotState {
         let (unrealized_pnl, unrealized_pnl_pct) = if let Some(p) = &self.open_position {
             let cost = p.quantity * p.entry_price;
             let pnl = pos_val - cost - p.entry_fee;
-            let pct = if cost > 0.0 { (pnl / cost) * 100.0 } else { 0.0 };
+            let pct = if cost > 0.0 {
+                (pnl / cost) * 100.0
+            } else {
+                0.0
+            };
             (pnl, pct)
         } else {
             (0.0, 0.0)
@@ -500,7 +535,6 @@ impl LiveBotState {
             .map(|i| i.regime)
             .unwrap_or(MarketRegime::Ranging);
 
-        // Send recent 140 bars for fast UI rendering
         let tail_start = self.candles.len().saturating_sub(140);
 
         LiveBotSnapshot {
@@ -534,106 +568,6 @@ impl LiveBotState {
             logs: self.logs.iter().cloned().collect(),
         }
     }
-}
-
-pub fn spawn_live_bot_worker(state: Arc<RwLock<LiveBotState>>, client: reqwest::Client) {
-    tokio::spawn(async move {
-        loop {
-            let (running, feed_mode, speed, symbol, tf_secs, last_candle, subticks) = {
-                let guard = state.read().await;
-                (
-                    guard.running,
-                    guard.feed_mode,
-                    guard.speed_multiplier.clamp(1, 20),
-                    guard.symbol.clone(),
-                    timeframe_to_seconds(&guard.timeframe),
-                    guard.candles.last().copied(),
-                    guard.subticks_in_bar,
-                )
-            };
-
-            if !running {
-                sleep(Duration::from_millis(250)).await;
-                continue;
-            }
-
-            let Some(last) = last_candle else {
-                sleep(Duration::from_millis(500)).await;
-                continue;
-            };
-
-            match feed_mode {
-                LiveFeedMode::SimulatedAccel => {
-                    let delay_ms = (1200 / speed as u64).max(80);
-                    sleep(Duration::from_millis(delay_ms)).await;
-
-                    let mut guard = state.write().await;
-                    if !guard.running {
-                        continue;
-                    }
-                    guard.subticks_in_bar += 1;
-                    let new_bar = guard.subticks_in_bar >= 3;
-                    if new_bar {
-                        guard.subticks_in_bar = 0;
-                    }
-                    if let Some(curr_last) = guard.candles.last().copied() {
-                        let next_c = step_simulated_tick(&curr_last, new_bar, tf_secs);
-                        guard.process_incoming_candle(next_c, new_bar);
-                    }
-                }
-                LiveFeedMode::CoinbaseLive => {
-                    sleep(Duration::from_millis(2000)).await;
-                    let spot = fetch_live_spot_price(&client, &symbol).await;
-                    let mut guard = state.write().await;
-                    if !guard.running {
-                        continue;
-                    }
-
-                    match spot {
-                        Ok((price, _vol)) => {
-                            let now_bucket = (chrono::Utc::now().timestamp() / tf_secs) * tf_secs;
-                            let is_new = now_bucket > last.timestamp;
-                            let next_c = if is_new {
-                                guard.subticks_in_bar = 0;
-                                Candle {
-                                    timestamp: now_bucket,
-                                    open: last.close,
-                                    high: last.close.max(price),
-                                    low: last.close.min(price),
-                                    close: price,
-                                    volume: 12.5,
-                                }
-                            } else {
-                                guard.subticks_in_bar = subticks + 1;
-                                Candle {
-                                    timestamp: last.timestamp,
-                                    open: last.open,
-                                    high: last.high.max(price),
-                                    low: last.low.min(price),
-                                    close: price,
-                                    volume: last.volume + 4.2,
-                                }
-                            };
-                            guard.data_source = "Coinbase Exchange Real-Time Ticker".to_string();
-                            guard.process_incoming_candle(next_c, is_new);
-                        }
-                        Err(_) => {
-                            // Seamless fallback tick if pair is synthetic or offline
-                            guard.subticks_in_bar += 1;
-                            let new_bar = guard.subticks_in_bar >= 3;
-                            if new_bar {
-                                guard.subticks_in_bar = 0;
-                            }
-                            if let Some(curr_last) = guard.candles.last().copied() {
-                                let next_c = step_simulated_tick(&curr_last, new_bar, tf_secs);
-                                guard.process_incoming_candle(next_c, new_bar);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    });
 }
 
 fn round2(v: f64) -> f64 {

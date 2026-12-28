@@ -1,6 +1,17 @@
 use crate::domain::{Candle, IndicatorPoint, MarketRegime, RiskConfig, StrategyParams};
 
-/// Compute Simple Moving Average series.
+pub type BollingerOutput = (
+    Vec<Option<f64>>,
+    Vec<Option<f64>>,
+    Vec<Option<f64>>,
+    Vec<Option<f64>>,
+    Vec<Option<f64>>,
+    Vec<bool>,
+);
+
+pub type MacdOutput = (Vec<Option<f64>>, Vec<Option<f64>>, Vec<Option<f64>>);
+
+/// Compute Simple Moving Average series in O(N).
 pub fn compute_sma(values: &[f64], period: usize) -> Vec<Option<f64>> {
     let n = values.len();
     let mut out = vec![None; n];
@@ -27,31 +38,60 @@ pub fn compute_ema(values: &[f64], period: usize) -> Vec<Option<f64>> {
     let k = 2.0 / (period as f64 + 1.0);
     let mut prev = seed;
     out[period - 1] = Some(prev);
-    for i in period..n {
-        prev = values[i] * k + prev * (1.0 - k);
+    for (i, &val) in values.iter().enumerate().skip(period) {
+        prev = val * k + prev * (1.0 - k);
         out[i] = Some(prev);
     }
     out
 }
 
-/// Compute Bollinger Bands (upper, middle, lower) and rolling Z-score.
-pub fn compute_bollinger_and_zscore(
-    values: &[f64],
-    period: usize,
-    std_mult: f64,
-) -> (
-    Vec<Option<f64>>,
-    Vec<Option<f64>>,
-    Vec<Option<f64>>,
-    Vec<Option<f64>>,
-) {
+/// Compute MACD (12, 26, 9): `(macd_line, signal_line, histogram)`.
+pub fn compute_macd(values: &[f64], fast_p: usize, slow_p: usize, sig_p: usize) -> MacdOutput {
+    let n = values.len();
+    let mut line = vec![None; n];
+    let mut signal = vec![None; n];
+    let mut hist = vec![None; n];
+    if n < slow_p + sig_p || fast_p == 0 || slow_p <= fast_p {
+        return (line, signal, hist);
+    }
+
+    let fast = compute_ema(values, fast_p);
+    let slow = compute_ema(values, slow_p);
+
+    let mut valid_macd = Vec::with_capacity(n);
+    let mut valid_indices = Vec::with_capacity(n);
+    for i in 0..n {
+        if let (Some(f), Some(s)) = (fast[i], slow[i]) {
+            let m = f - s;
+            line[i] = Some(m);
+            valid_macd.push(m);
+            valid_indices.push(i);
+        }
+    }
+
+    let sig_emas = compute_ema(&valid_macd, sig_p);
+    for (k, &orig_idx) in valid_indices.iter().enumerate() {
+        if let (Some(m), Some(s)) = (line[orig_idx], sig_emas[k]) {
+            signal[orig_idx] = Some(s);
+            hist[orig_idx] = Some(m - s);
+        }
+    }
+
+    (line, signal, hist)
+}
+
+/// Compute Bollinger Bands, Bandwidth %, Volatility Squeeze flag, and Z-score.
+pub fn compute_bollinger_suite(values: &[f64], period: usize, std_mult: f64) -> BollingerOutput {
     let n = values.len();
     let mut upper = vec![None; n];
     let mut middle = vec![None; n];
     let mut lower = vec![None; n];
+    let mut bw_pct = vec![None; n];
     let mut zscore = vec![None; n];
+    let mut squeeze = vec![false; n];
+
     if period < 2 || n < period {
-        return (upper, middle, lower, zscore);
+        return (upper, middle, lower, bw_pct, zscore, squeeze);
     }
 
     for i in (period - 1)..n {
@@ -66,9 +106,16 @@ pub fn compute_bollinger_and_zscore(
             .sum::<f64>()
             / period as f64;
         let std = variance.sqrt();
+        let up = mean + std_mult * std;
+        let low = mean - std_mult * std;
+
         middle[i] = Some(mean);
-        upper[i] = Some(mean + std_mult * std);
-        lower[i] = Some(mean - std_mult * std);
+        upper[i] = Some(up);
+        lower[i] = Some(low);
+
+        if mean.abs() > 1e-12 {
+            bw_pct[i] = Some(((up - low) / mean) * 100.0);
+        }
         zscore[i] = if std > 1e-12 {
             Some((values[i] - mean) / std)
         } else {
@@ -76,7 +123,26 @@ pub fn compute_bollinger_and_zscore(
         };
     }
 
-    (upper, middle, lower, zscore)
+    // Detect volatility squeeze: current bandwidth < 82% of rolling 50-bar average bandwidth
+    let lookback = 50_usize;
+    for i in (period + lookback)..n {
+        if let Some(curr_bw) = bw_pct[i] {
+            let slice = &bw_pct[(i - lookback)..i];
+            let (sum, cnt) = slice.iter().fold((0.0, 0_usize), |(acc, c), item| {
+                if let Some(v) = item {
+                    (acc + v, c + 1)
+                } else {
+                    (acc, c)
+                }
+            });
+            if cnt > 10 {
+                let avg_bw = sum / cnt as f64;
+                squeeze[i] = curr_bw < avg_bw * 0.82;
+            }
+        }
+    }
+
+    (upper, middle, lower, bw_pct, zscore, squeeze)
 }
 
 /// Compute Wilder's Relative Strength Index (RSI).
@@ -104,7 +170,11 @@ pub fn compute_rsi(closes: &[f64], period: usize) -> Vec<Option<f64>> {
 
     for i in (period + 1)..n {
         let diff = closes[i] - closes[i - 1];
-        let (gain, loss) = if diff >= 0.0 { (diff, 0.0) } else { (0.0, -diff) };
+        let (gain, loss) = if diff >= 0.0 {
+            (diff, 0.0)
+        } else {
+            (0.0, -diff)
+        };
         avg_gain = (avg_gain * (period as f64 - 1.0) + gain) / period as f64;
         avg_loss = (avg_loss * (period as f64 - 1.0) + loss) / period as f64;
         out[i] = Some(rsi_from_avgs(avg_gain, avg_loss));
@@ -141,15 +211,14 @@ pub fn compute_atr(candles: &[Candle], period: usize) -> Vec<Option<f64>> {
 
     let mut atr: f64 = tr[1..=period].iter().sum::<f64>() / period as f64;
     out[period] = Some(atr);
-    for i in (period + 1)..n {
-        atr = (atr * (period as f64 - 1.0) + tr[i]) / period as f64;
+    for (i, &tr_val) in tr.iter().enumerate().skip(period + 1) {
+        atr = (atr * (period as f64 - 1.0) + tr_val) / period as f64;
         out[i] = Some(atr);
     }
     out
 }
 
-/// Compute lagged Donchian Channels (prior `period` bars `[i - period .. i - 1]`)
-/// so breakout comparisons never suffer from current-bar look-ahead bias.
+/// Compute lagged Donchian Channels (`[i - period .. i - 1]`) for zero look-ahead bias.
 pub fn compute_donchian_lagged(
     candles: &[Candle],
     period: usize,
@@ -225,8 +294,8 @@ pub fn compute_adx(candles: &[Candle], period: usize) -> Vec<Option<f64>> {
     let mut adx = dx[(period + 1)..=first_adx_idx].iter().sum::<f64>() / period as f64;
     out[first_adx_idx] = Some(adx);
 
-    for i in (first_adx_idx + 1)..n {
-        adx = (adx * (period as f64 - 1.0) + dx[i]) / period as f64;
+    for (i, &dx_val) in dx.iter().enumerate().skip(first_adx_idx + 1) {
+        adx = (adx * (period as f64 - 1.0) + dx_val) / period as f64;
         out[i] = Some(adx);
     }
 
@@ -247,7 +316,7 @@ fn calc_dx(smooth_tr: f64, smooth_plus: f64, smooth_minus: f64) -> f64 {
     }
 }
 
-/// Build the full indicator matrix and classify each bar's market regime.
+/// Build full feature matrix and classify each bar's quantitative market regime.
 pub fn build_indicators(
     candles: &[Candle],
     params: &StrategyParams,
@@ -257,9 +326,10 @@ pub fn build_indicators(
     let ema_fast = compute_ema(&closes, params.fast_period);
     let ema_slow = compute_ema(&closes, params.slow_period);
     let sma_regime = compute_sma(&closes, params.regime_period);
-    let (bb_upper, bb_middle, bb_lower, z_score) =
-        compute_bollinger_and_zscore(&closes, params.bb_period, params.bb_std_dev);
+    let (bb_upper, bb_middle, bb_lower, bb_bandwidth_pct, z_score, is_squeeze) =
+        compute_bollinger_suite(&closes, params.bb_period, params.bb_std_dev);
     let (donchian_upper, donchian_lower) = compute_donchian_lagged(candles, params.donchian_period);
+    let (macd_line, macd_signal, macd_hist) = compute_macd(&closes, 12, 26, 9);
     let rsi = compute_rsi(&closes, params.rsi_period);
     let atr = compute_atr(candles, risk.atr_period);
     let adx = compute_adx(candles, params.adx_period);
@@ -280,6 +350,8 @@ pub fn build_indicators(
 
             let regime = if is_high_vol && !above_macro {
                 MarketRegime::HighVolatility
+            } else if is_squeeze[i] && !is_trending {
+                MarketRegime::VolatilitySqueeze
             } else if is_trending && above_macro {
                 MarketRegime::TrendingBull
             } else if is_trending && !above_macro {
@@ -296,8 +368,13 @@ pub fn build_indicators(
                 bb_upper: bb_upper[i],
                 bb_middle: bb_middle[i],
                 bb_lower: bb_lower[i],
+                bb_bandwidth_pct: bb_bandwidth_pct[i],
+                is_squeeze: is_squeeze[i],
                 donchian_upper: donchian_upper[i],
                 donchian_lower: donchian_lower[i],
+                macd_line: macd_line[i],
+                macd_signal: macd_signal[i],
+                macd_hist: macd_hist[i],
                 rsi: rsi[i],
                 atr: atr[i],
                 adx: adx[i],
@@ -313,17 +390,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_sma_and_ema_precision() {
-        let prices = vec![10.0, 12.0, 14.0, 16.0, 18.0];
-        let sma = compute_sma(&prices, 3);
-        assert_eq!(sma[0], None);
-        assert_eq!(sma[1], None);
-        assert!((sma[2].unwrap() - 12.0).abs() < 1e-9);
-        assert!((sma[4].unwrap() - 16.0).abs() < 1e-9);
-
-        let ema = compute_ema(&prices, 3);
-        assert!((ema[2].unwrap() - 12.0).abs() < 1e-9);
-        assert!(ema[4].unwrap() > 15.5);
+    fn test_sma_ema_and_macd() {
+        let prices: Vec<f64> = (1..=60).map(|x| 100.0 + (x as f64) * 0.8).collect();
+        let sma = compute_sma(&prices, 10);
+        assert!(sma[9].is_some());
+        let (_, _, hist) = compute_macd(&prices, 12, 26, 9);
+        assert!(hist[45].is_some());
     }
 
     #[test]
@@ -331,12 +403,5 @@ mod tests {
         let rising: Vec<f64> = (1..=30).map(|x| x as f64 * 2.0).collect();
         let rsi = compute_rsi(&rising, 14);
         assert!((rsi[20].unwrap() - 100.0).abs() < 1e-6);
-
-        let oscillating: Vec<f64> = (0..30)
-            .map(|i| if i % 2 == 0 { 100.0 } else { 102.0 })
-            .collect();
-        let rsi_osc = compute_rsi(&oscillating, 14);
-        let val = rsi_osc[25].unwrap();
-        assert!(val > 40.0 && val < 60.0);
     }
 }

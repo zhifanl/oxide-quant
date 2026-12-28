@@ -1,0 +1,229 @@
+use oxide_core::{
+    backtest::{compare_all_strategies, run_backtest},
+    broker::PaperBroker,
+    domain::{Candle, LiveFeedMode, RiskConfig, StrategyId, StrategyParams},
+    strategies::default_catalog,
+    synthetic::{default_seed_for, generate_synthetic_candles},
+};
+use serde::Deserialize;
+use wasm_bindgen::prelude::*;
+
+#[derive(Deserialize)]
+struct WasmBacktestInput {
+    symbol: String,
+    timeframe: String,
+    data_source: String,
+    candles: Vec<Candle>,
+    strategy_id: StrategyId,
+    #[serde(default)]
+    params: StrategyParams,
+    #[serde(default)]
+    risk: RiskConfig,
+}
+
+#[derive(Deserialize)]
+struct WasmCompareInput {
+    symbol: String,
+    timeframe: String,
+    data_source: String,
+    candles: Vec<Candle>,
+    #[serde(default)]
+    params: StrategyParams,
+    #[serde(default)]
+    risk: RiskConfig,
+}
+
+#[derive(Deserialize)]
+struct WasmBrokerInit {
+    symbol: String,
+    timeframe: String,
+    data_source: String,
+    candles: Vec<Candle>,
+    #[serde(default = "default_strategy")]
+    strategy_id: StrategyId,
+    #[serde(default)]
+    params: StrategyParams,
+    #[serde(default)]
+    risk: RiskConfig,
+    seed: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct WasmBrokerConfigUpdate {
+    strategy_id: Option<StrategyId>,
+    feed_mode: Option<LiveFeedMode>,
+    speed_multiplier: Option<u32>,
+    params: Option<StrategyParams>,
+    risk: Option<RiskConfig>,
+}
+
+fn default_strategy() -> StrategyId {
+    StrategyId::RegimeEnsemble
+}
+
+#[wasm_bindgen]
+pub fn wasm_catalog_json() -> String {
+    serde_json::to_string(&default_catalog()).unwrap_or_else(|_| "{}".to_string())
+}
+
+#[wasm_bindgen]
+pub fn wasm_generate_synthetic_json(
+    symbol: &str,
+    timeframe: &str,
+    limit: usize,
+    seed: f64,
+    anchor_ts: f64,
+) -> String {
+    let upper = symbol.to_uppercase();
+    let opt_seed = if seed > 0.0 { Some(seed as u64) } else { None };
+    let actual_seed = opt_seed.unwrap_or_else(|| default_seed_for(&upper, timeframe));
+    let candles = generate_synthetic_candles(
+        &upper,
+        timeframe,
+        limit.clamp(120, 600),
+        actual_seed,
+        anchor_ts as i64,
+    );
+    serde_json::to_string(&candles).unwrap_or_else(|_| "[]".to_string())
+}
+
+#[wasm_bindgen]
+pub fn wasm_run_backtest_json(request_json: &str) -> Result<String, JsValue> {
+    let req: WasmBacktestInput = serde_json::from_str(request_json)
+        .map_err(|e| JsValue::from_str(&format!("Invalid backtest payload: {e}")))?;
+
+    let result = run_backtest(
+        &req.symbol,
+        &req.timeframe,
+        &req.data_source,
+        &req.candles,
+        req.strategy_id,
+        &req.params,
+        &req.risk,
+    );
+
+    serde_json::to_string(&result).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub fn wasm_compare_strategies_json(request_json: &str) -> Result<String, JsValue> {
+    let req: WasmCompareInput = serde_json::from_str(request_json)
+        .map_err(|e| JsValue::from_str(&format!("Invalid compare payload: {e}")))?;
+
+    let result = compare_all_strategies(
+        &req.symbol,
+        &req.timeframe,
+        &req.data_source,
+        &req.candles,
+        &req.params,
+        &req.risk,
+    );
+
+    serde_json::to_string(&result).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub struct WasmPaperBroker {
+    inner: PaperBroker,
+}
+
+#[wasm_bindgen]
+impl WasmPaperBroker {
+    #[wasm_bindgen(constructor)]
+    pub fn new(init_json: &str) -> Result<WasmPaperBroker, JsValue> {
+        let init: WasmBrokerInit = serde_json::from_str(init_json)
+            .map_err(|e| JsValue::from_str(&format!("Invalid broker init: {e}")))?;
+        let seed = init
+            .seed
+            .unwrap_or_else(|| default_seed_for(&init.symbol, &init.timeframe));
+
+        Ok(WasmPaperBroker {
+            inner: PaperBroker::new(
+                init.symbol,
+                init.timeframe,
+                init.data_source,
+                init.candles,
+                init.strategy_id,
+                init.params,
+                init.risk,
+                seed,
+            ),
+        })
+    }
+
+    pub fn reload_market(&mut self, init_json: &str) -> Result<String, JsValue> {
+        let init: WasmBrokerInit = serde_json::from_str(init_json)
+            .map_err(|e| JsValue::from_str(&format!("Invalid reload payload: {e}")))?;
+        self.inner.strategy_id = init.strategy_id;
+        self.inner.params = init.params;
+        self.inner.risk = init.risk;
+        self.inner
+            .reload_market(init.symbol, init.timeframe, init.data_source, init.candles);
+        Ok(self.snapshot_json())
+    }
+
+    pub fn configure(&mut self, cfg_json: &str) -> Result<String, JsValue> {
+        let cfg: WasmBrokerConfigUpdate = serde_json::from_str(cfg_json)
+            .map_err(|e| JsValue::from_str(&format!("Invalid config payload: {e}")))?;
+        if let Some(params) = cfg.params {
+            self.inner.params = params;
+        }
+        if let Some(risk) = cfg.risk {
+            self.inner.risk = risk;
+        }
+        if let Some(speed) = cfg.speed_multiplier {
+            self.inner.speed_multiplier = speed.clamp(1, 20);
+        }
+        if let Some(fm) = cfg.feed_mode {
+            self.inner.feed_mode = fm;
+        }
+        if let Some(st) = cfg.strategy_id {
+            if self.inner.strategy_id != st {
+                self.inner.strategy_id = st;
+                self.inner.push_log(
+                    "info",
+                    format!("Switched active WASM strategy to {}", st.display_name()),
+                );
+            }
+        }
+        Ok(self.snapshot_json())
+    }
+
+    pub fn set_running(&mut self, running: bool) -> String {
+        self.inner.running = running;
+        let msg = if running {
+            format!(
+                "WASM Paper Broker STARTED ({} on {})",
+                self.inner.strategy_id.display_name(),
+                self.inner.symbol
+            )
+        } else {
+            "WASM Paper Broker PAUSED".to_string()
+        };
+        self.inner.push_log("info", msg);
+        self.snapshot_json()
+    }
+
+    pub fn step_simulated(&mut self, force_new_bar: bool) -> String {
+        self.inner.step_simulated(force_new_bar);
+        self.snapshot_json()
+    }
+
+    pub fn ingest_spot_tick(&mut self, price: f64, now_unix_secs: f64) -> String {
+        self.inner
+            .ingest_live_spot_tick(price, now_unix_secs as i64);
+        self.snapshot_json()
+    }
+
+    pub fn flatten(&mut self) -> String {
+        if !self.inner.flatten_position() {
+            self.inner
+                .push_log("info", "Flatten requested — no open position".to_string());
+        }
+        self.snapshot_json()
+    }
+
+    pub fn snapshot_json(&self) -> String {
+        serde_json::to_string(&self.inner.snapshot()).unwrap_or_else(|_| "{}".to_string())
+    }
+}
