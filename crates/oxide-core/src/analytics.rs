@@ -95,7 +95,8 @@ pub fn compute_psr_and_dsr(
     let psr = normal_cdf(non_annualized_sr / sr_std_err) * 100.0;
 
     let k = num_trials.max(2) as f64;
-    let euler_gamma = 0.577_215_664_9;
+    #[allow(clippy::approx_constant)]
+    let euler_gamma = 0.577_215_664_9_f64;
     let e_const = std::f64::consts::E;
     let expected_max_z = (1.0 - euler_gamma) * normal_inv_cdf(1.0 - 1.0 / k)
         + euler_gamma * normal_inv_cdf(1.0 - 1.0 / (k * e_const));

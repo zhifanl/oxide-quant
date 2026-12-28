@@ -12,7 +12,6 @@ version = "1.0.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/zhifanl/oxide-quant"
-authors = ["zhifanl"]
 
 [profile.release]
 opt-level = 3
