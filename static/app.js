@@ -482,9 +482,12 @@
     } else if (m.sharpe_ratio >= 0.8) {
       badge.textContent = "ROBUST";
       badge.style.color = "#38bdf8";
-    } else {
+    } else if (m.sharpe_ratio >= 0.0) {
       badge.textContent = "MODERATE";
       badge.style.color = "#94a3b8";
+    } else {
+      badge.textContent = "UNDERWATER";
+      badge.style.color = "#fb7185";
     }
     $("kpi-sortino").textContent = `Sortino: ${m.sortino_ratio.toFixed(2)} | CAGR: ${fmtPct(m.cagr_pct)}`;
 
@@ -670,6 +673,11 @@
     $("live-regime").textContent = s.current_regime_label;
     const ind = s.latest_indicator;
     if (ind) {
+      if (state.activeTab === "live") {
+        $("header-regime-val").textContent = `${s.current_regime_label} (ADX ${
+          ind.adx ? ind.adx.toFixed(1) : "—"
+        })`;
+      }
       $("live-adx-atr").textContent = `ADX: ${ind.adx ? ind.adx.toFixed(1) : "—"} | ATR: ${
         ind.atr ? ind.atr.toFixed(2) : "—"
       }`;
@@ -943,7 +951,8 @@
     ctx.fillStyle = "#64748b";
     const step = Math.max(1, Math.floor(n / 5));
     for (let i = 0; i < n; i += step) {
-      ctx.fillText(fmtTime(candles[i].timestamp), xOf(i) - 24, h - 6);
+      const lx = Math.max(pad.left + 4, Math.min(w - pad.right - 74, xOf(i) - 24));
+      ctx.fillText(fmtTime(candles[i].timestamp), lx, h - 6);
     }
 
     // Hover Crosshair & HUD

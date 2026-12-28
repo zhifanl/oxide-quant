@@ -192,19 +192,19 @@ fn eval_bb_rsi_reversion(
         .map(|m| c.close >= m * 0.90)
         .unwrap_or(true);
 
-    let band_pierced = c.low <= bb_low * 1.002 || z <= -1.75;
-    let rsi_oversold = rsi <= params.rsi_oversold + 3.0;
-    let bullish_stabilization = c.close >= c.open || c.close > candles[idx - 1].low;
+    let band_pierced = c.low <= bb_low && z <= -1.85;
+    let rsi_oversold = rsi <= params.rsi_oversold;
+    let bullish_stabilization = c.close > c.open && c.close > candles[idx - 1].close;
 
     if no_freefall && band_pierced && rsi_oversold && bullish_stabilization {
         return SignalAction::EnterLong {
             reason: format!(
-                "Oversold dip: RSI {:.1}, Z-score {:.2}σ at Lower Bollinger ({:.2})",
+                "Oversold reversal candle: RSI {:.1}, Z-score {:.2}σ at Lower Bollinger ({:.2})",
                 rsi, z, bb_low
             ),
-            confidence: (0.68 + (-z - 1.5).clamp(0.0, 0.25)),
-            stop_atr_mult: (risk.atr_stop_mult * 0.9).max(1.4),
-            target_atr_mult: risk.take_profit_atr_mult.or(Some(3.0)),
+            confidence: (0.72 + (-z - 1.7).clamp(0.0, 0.23)),
+            stop_atr_mult: risk.atr_stop_mult.max(1.8),
+            target_atr_mult: risk.take_profit_atr_mult.or(Some(3.2)),
             trailing_stop: false,
         };
     }
@@ -270,9 +270,12 @@ fn eval_regime_ensemble(
     // Manage exits smoothly according to how the trade was entered (trailing trend vs mean reversion)
     if let Some(pos) = open_pos {
         if pos.trailing_stop {
-            // Trend trade exit check
-            if let (Some(fast), Some(slow)) = (ind.ema_fast, ind.ema_slow) {
-                if fast < slow {
+            let prev_ind = &indicators[idx - 1];
+            // Trend trade exit check: only exit on fresh bearish cross (not pre-existing lag) or channel breakdown
+            if let (Some(fast), Some(slow), Some(prev_fast), Some(prev_slow)) =
+                (ind.ema_fast, ind.ema_slow, prev_ind.ema_fast, prev_ind.ema_slow)
+            {
+                if fast < slow && prev_fast >= prev_slow {
                     return SignalAction::ExitLong {
                         reason: format!(
                             "Ensemble trend exit: Fast EMA {:.2} crossed below Slow EMA {:.2}",
@@ -283,10 +286,10 @@ fn eval_regime_ensemble(
             }
             if let (Some(d_up), Some(d_low)) = (ind.donchian_upper, ind.donchian_lower) {
                 let d_mid = 0.5 * (d_up + d_low);
-                if c.close < d_mid && ind.rsi.unwrap_or(50.0) < 44.0 {
+                if c.close < d_mid {
                     return SignalAction::ExitLong {
                         reason: format!(
-                            "Ensemble breakout momentum faded below Donchian Midline {:.2}",
+                            "Ensemble channel exit below Donchian Midline {:.2}",
                             d_mid
                         ),
                     };
