@@ -1,12 +1,12 @@
-use crate::backtest::calculate_atr_position_size;
-use crate::domain::{
-    Candle, EquityPoint, IndicatorPoint, LiveFeedMode, MarketRegime, OpenPosition, RiskConfig,
-    SignalAction, StrategyId, StrategyParams, TradeRecord,
-};
+use crate::backtest::{calculate_volatility_adjusted_size, estimate_execution_friction_bps};
 use crate::indicators::build_indicators;
 use crate::prng::DeterministicRng;
 use crate::strategies::evaluate_signal;
-use crate::synthetic::{step_simulated_tick_with_rng, timeframe_to_seconds};
+use crate::stress_scenarios::{step_rehearsal_tick, timeframe_to_seconds};
+use crate::types::{
+    Candle, EquityPoint, ExecutionRiskConfig, IndicatorPoint, LiveFeedMode, MarketRegime,
+    OpenPosition, PendingOrder, SignalAction, StrategyId, StrategyParameters, TradeRecord,
+};
 use serde::Serialize;
 use std::collections::VecDeque;
 
@@ -40,6 +40,7 @@ pub struct LiveBotSnapshot {
     pub current_regime: MarketRegime,
     pub current_regime_label: String,
     pub ticks_processed: u64,
+    pub has_pending_order: bool,
     pub open_position: Option<OpenPosition>,
     pub latest_indicator: Option<IndicatorPoint>,
     pub candles: Vec<Candle>,
@@ -49,8 +50,8 @@ pub struct LiveBotSnapshot {
     pub logs: Vec<BotActivityLog>,
 }
 
-/// Platform-agnostic stateful Paper-Trading Broker shared 1:1 by both
-/// `oxide-server` (Tokio multi-threaded daemon) and `oxide-wasm` (Browser WebAssembly).
+/// Platform-agnostic stateful Paper-Trading Broker shared identically by
+/// `oxide-server` (Tokio multi-threaded server) and `oxide-wasm` (Browser WebAssembly).
 pub struct PaperBroker {
     pub running: bool,
     pub feed_mode: LiveFeedMode,
@@ -59,12 +60,13 @@ pub struct PaperBroker {
     pub timeframe: String,
     pub data_source: String,
     pub strategy_id: StrategyId,
-    pub params: StrategyParams,
-    pub risk: RiskConfig,
+    pub params: StrategyParameters,
+    pub risk: ExecutionRiskConfig,
     pub cash: f64,
     pub peak_equity: f64,
     pub max_drawdown_pct: f64,
     pub benchmark_base_price: f64,
+    pub pending_order: Option<PendingOrder>,
     pub open_position: Option<OpenPosition>,
     pub candles: Vec<Candle>,
     pub indicators: Vec<IndicatorPoint>,
@@ -84,12 +86,12 @@ impl PaperBroker {
         data_source: String,
         candles: Vec<Candle>,
         strategy_id: StrategyId,
-        params: StrategyParams,
-        risk: RiskConfig,
+        params: StrategyParameters,
+        risk: ExecutionRiskConfig,
         seed: u64,
     ) -> Self {
         let indicators = build_indicators(&candles, &params, &risk);
-        let base_price = candles.last().map(|c| c.close).unwrap_or(65_000.0);
+        let base_price = candles.last().map(|c| c.close).unwrap_or(100.0);
         let now_ts = candles.last().map(|c| c.timestamp).unwrap_or(1_765_000_000);
 
         let mut logs = VecDeque::with_capacity(60);
@@ -97,7 +99,7 @@ impl PaperBroker {
             timestamp: now_ts,
             level: "info",
             message: format!(
-                "Paper broker ready on {} ({}) with ${:.0} capital via {}",
+                "Paper broker armed on {} ({}) with ${:.0} capital via {}",
                 symbol, timeframe, risk.initial_capital, data_source
             ),
         });
@@ -112,7 +114,7 @@ impl PaperBroker {
 
         Self {
             running: false,
-            feed_mode: LiveFeedMode::SimulatedAccel,
+            feed_mode: LiveFeedMode::SimulatedTicks,
             speed_multiplier: 4,
             symbol,
             timeframe,
@@ -123,6 +125,7 @@ impl PaperBroker {
             peak_equity: risk.initial_capital,
             max_drawdown_pct: 0.0,
             benchmark_base_price: base_price,
+            pending_order: None,
             open_position: None,
             candles,
             indicators,
@@ -152,6 +155,7 @@ impl PaperBroker {
         self.peak_equity = self.risk.initial_capital;
         self.max_drawdown_pct = 0.0;
         self.benchmark_base_price = self.candles.last().map(|c| c.close).unwrap_or(1.0);
+        self.pending_order = None;
         self.open_position = None;
         self.trades.clear();
         self.ticks_processed = 0;
@@ -216,7 +220,7 @@ impl PaperBroker {
                 false
             }
         };
-        let next_c = step_simulated_tick_with_rng(&mut self.rng, &curr_last, is_new_bar, tf_secs);
+        let next_c = step_rehearsal_tick(&mut self.rng, &curr_last, is_new_bar, tf_secs);
         self.process_incoming_candle(next_c, is_new_bar);
     }
 
@@ -235,7 +239,7 @@ impl PaperBroker {
                 high: last.close.max(price),
                 low: last.close.min(price),
                 close: price,
-                volume: 12.5,
+                volume: 1_200.0,
             }
         } else {
             self.subticks_in_bar += 1;
@@ -245,17 +249,17 @@ impl PaperBroker {
                 high: last.high.max(price),
                 low: last.low.min(price),
                 close: price,
-                volume: last.volume + 4.2,
+                volume: last.volume + 350.0,
             }
         };
-        self.data_source = "Coinbase Exchange Real-Time Spot Ticker".to_string();
+        self.data_source = "Live Exchange Real-Time Quote Feed".to_string();
         self.process_incoming_candle(next_c, is_new);
     }
 
     pub fn process_incoming_candle(&mut self, updated_candle: Candle, is_new_bar: bool) {
         if is_new_bar {
             self.candles.push(updated_candle);
-            if self.candles.len() > 260 {
+            if self.candles.len() > 280 {
                 self.candles.remove(0);
                 if let Some(pos) = self.open_position.as_mut() {
                     pos.entry_bar = pos.entry_bar.saturating_sub(1);
@@ -271,34 +275,154 @@ impl PaperBroker {
         let idx = self.candles.len().saturating_sub(1);
         let candle = self.candles[idx];
         let ind = self.indicators[idx].clone();
+        let fee_rate = (self.risk.commission_bps / 10_000.0).max(0.0);
 
-        let fee_rate = (self.risk.fee_bps / 10_000.0).max(0.0);
-        let slip_rate = (self.risk.slippage_bps / 10_000.0).max(0.0);
+        // 1. Execute queued pending order on new bar open (T+1 Open parity with backtester!)
+        if is_new_bar {
+            if let Some(order) = self.pending_order.take() {
+                match order {
+                    PendingOrder::ExitLong { reason, .. } => {
+                        if let Some(pos) = self.open_position.take() {
+                            let impact_bps = estimate_execution_friction_bps(
+                                pos.quantity,
+                                candle.open,
+                                candle.volume,
+                                ind.atr,
+                                &self.risk,
+                            );
+                            let fill =
+                                candle.open * (1.0 - (impact_bps / 10_000.0).clamp(0.0, 0.05));
+                            self.execute_close(
+                                pos,
+                                candle.timestamp,
+                                idx,
+                                fill,
+                                fee_rate,
+                                impact_bps,
+                                format!("{reason} (T+1 Open)"),
+                            );
+                        }
+                    }
+                    PendingOrder::EnterLong {
+                        signal_time,
+                        signal_atr,
+                        reason,
+                        confidence,
+                        stop_atr_multiplier,
+                        target_atr_multiplier,
+                        trailing_stop,
+                    } => {
+                        if self.open_position.is_none() {
+                            let (est_qty, _) = calculate_volatility_adjusted_size(
+                                self.cash,
+                                candle.open,
+                                signal_atr,
+                                stop_atr_multiplier,
+                                &self.risk,
+                            );
+                            let impact_bps = estimate_execution_friction_bps(
+                                est_qty,
+                                candle.open,
+                                candle.volume,
+                                Some(signal_atr),
+                                &self.risk,
+                            );
+                            let fill =
+                                candle.open * (1.0 + (impact_bps / 10_000.0).clamp(0.0, 0.05));
+                            let (qty, stop_loss) = calculate_volatility_adjusted_size(
+                                self.cash,
+                                fill,
+                                signal_atr,
+                                stop_atr_multiplier,
+                                &self.risk,
+                            );
+                            let notional = qty * fill;
+                            let fee = notional * fee_rate;
+                            if qty > 0.0 && notional + fee <= self.cash && notional >= 10.0 {
+                                self.cash -= notional + fee;
+                                let tp = target_atr_multiplier.map(|m| fill + m * signal_atr);
+                                self.open_position = Some(OpenPosition {
+                                    signal_time,
+                                    entry_time: candle.timestamp,
+                                    entry_bar: idx,
+                                    entry_price: fill,
+                                    quantity: qty,
+                                    stop_loss,
+                                    take_profit: tp,
+                                    highest_price: candle.high.max(fill),
+                                    trailing_stop,
+                                    stop_atr_multiplier,
+                                    entry_commission: fee,
+                                    entry_impact_bps: impact_bps,
+                                    entry_reason: reason.clone(),
+                                });
+                                self.push_log(
+                                    "buy",
+                                    format!(
+                                        "FILLED T+1 OPEN: BUY {:.4} {} @ ${:.2} (${:.0}) | Stop ${:.2} | Conf {:.0}% — {}",
+                                        qty,
+                                        self.symbol,
+                                        fill,
+                                        notional,
+                                        stop_loss,
+                                        confidence * 100.0,
+                                        reason
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
+        // 2. Check intrabar protective stops & targets
         if let Some(mut pos) = self.open_position.take() {
-            let mut closed: Option<(f64, String)> = None;
+            let impact_bps = estimate_execution_friction_bps(
+                pos.quantity,
+                candle.close,
+                candle.volume,
+                ind.atr,
+                &self.risk,
+            );
+            let slip_frac = (impact_bps / 10_000.0).clamp(0.0, 0.05);
+            let mut closed: Option<(f64, f64, String)> = None;
+
             if candle.low <= pos.stop_loss {
-                let fill = pos.stop_loss * (1.0 - slip_rate);
+                let raw = pos.stop_loss.min(candle.open);
                 closed = Some((
-                    fill,
+                    raw * (1.0 - slip_frac),
+                    impact_bps,
                     format!("Live ATR stop triggered @ ${:.2}", pos.stop_loss),
                 ));
             } else if let Some(tp) = pos.take_profit {
                 if candle.high >= tp {
-                    let fill = tp * (1.0 - slip_rate);
-                    closed = Some((fill, format!("Live take-profit target hit @ ${:.2}", tp)));
+                    let spread_frac = (self.risk.spread_bps / 10_000.0).max(0.0);
+                    closed = Some((
+                        tp * (1.0 - spread_frac),
+                        self.risk.spread_bps,
+                        format!("Live take-profit target hit @ ${:.2}", tp),
+                    ));
                 }
             }
 
-            if let Some((exit_price, reason)) = closed {
-                self.execute_close(pos, candle.timestamp, idx, exit_price, fee_rate, reason);
+            if let Some((exit_price, imp, reason)) = closed {
+                self.execute_close(
+                    pos,
+                    candle.timestamp,
+                    idx,
+                    exit_price,
+                    fee_rate,
+                    imp,
+                    reason,
+                );
             } else {
                 if candle.high > pos.highest_price {
                     pos.highest_price = candle.high;
                 }
                 if pos.trailing_stop {
                     if let Some(atr) = ind.atr {
-                        let new_stop = pos.highest_price - pos.stop_atr_mult * atr;
+                        let new_stop = pos.highest_price - pos.stop_atr_multiplier * atr;
                         if new_stop > pos.stop_loss {
                             pos.stop_loss = new_stop;
                         }
@@ -308,7 +432,8 @@ impl PaperBroker {
             }
         }
 
-        if is_new_bar || self.subticks_in_bar >= 2 {
+        // 3. Evaluate bar-close signal -> Queue pending order for next bar open
+        if (is_new_bar || self.subticks_in_bar >= 2) && self.pending_order.is_none() {
             let signal = evaluate_signal(
                 self.strategy_id,
                 idx,
@@ -321,60 +446,36 @@ impl PaperBroker {
 
             match signal {
                 SignalAction::ExitLong { reason } => {
-                    if let Some(pos) = self.open_position.take() {
-                        let fill = candle.close * (1.0 - slip_rate);
-                        self.execute_close(pos, candle.timestamp, idx, fill, fee_rate, reason);
+                    if self.open_position.is_some() {
+                        self.push_log("info", format!("Signal queued for T+1 Open EXIT: {reason}"));
+                        self.pending_order = Some(PendingOrder::ExitLong {
+                            signal_time: candle.timestamp,
+                            reason,
+                        });
                     }
                 }
                 SignalAction::EnterLong {
                     reason,
                     confidence,
-                    stop_atr_mult,
-                    target_atr_mult,
+                    stop_atr_multiplier,
+                    target_atr_multiplier,
                     trailing_stop,
                 } => {
                     if self.open_position.is_none() {
                         if let Some(atr) = ind.atr {
-                            let fill = candle.close * (1.0 + slip_rate);
-                            let (qty, stop_loss) = calculate_atr_position_size(
-                                self.cash,
-                                fill,
-                                atr,
-                                stop_atr_mult,
-                                &self.risk,
+                            self.push_log(
+                                "info",
+                                format!("Signal queued for T+1 Open BUY: {reason}"),
                             );
-                            let notional = qty * fill;
-                            let fee = notional * fee_rate;
-                            if qty > 0.0 && notional + fee <= self.cash && notional >= 10.0 {
-                                self.cash -= notional + fee;
-                                let tp = target_atr_mult.map(|m| fill + m * atr);
-                                self.open_position = Some(OpenPosition {
-                                    entry_time: candle.timestamp,
-                                    entry_bar: idx,
-                                    entry_price: fill,
-                                    quantity: qty,
-                                    stop_loss,
-                                    take_profit: tp,
-                                    highest_price: candle.high.max(fill),
-                                    trailing_stop,
-                                    stop_atr_mult,
-                                    entry_fee: fee,
-                                    entry_reason: reason.clone(),
-                                });
-                                self.push_log(
-                                    "buy",
-                                    format!(
-                                        "BUY {:.4} {} @ ${:.2} (${:.0}) | Stop ${:.2} | Conf {:.0}% — {}",
-                                        qty,
-                                        self.symbol,
-                                        fill,
-                                        notional,
-                                        stop_loss,
-                                        confidence * 100.0,
-                                        reason
-                                    ),
-                                );
-                            }
+                            self.pending_order = Some(PendingOrder::EnterLong {
+                                signal_time: candle.timestamp,
+                                signal_atr: atr,
+                                reason,
+                                confidence,
+                                stop_atr_multiplier,
+                                target_atr_multiplier,
+                                trailing_stop,
+                            });
                         }
                     }
                 }
@@ -412,7 +513,7 @@ impl PaperBroker {
 
         if is_new_bar || self.equity_curve.is_empty() {
             self.equity_curve.push(point);
-            if self.equity_curve.len() > 260 {
+            if self.equity_curve.len() > 280 {
                 self.equity_curve.remove(0);
             }
         } else if let Some(last_eq) = self.equity_curve.last_mut() {
@@ -421,6 +522,7 @@ impl PaperBroker {
     }
 
     pub fn flatten_position(&mut self) -> bool {
+        self.pending_order = None;
         let Some(pos) = self.open_position.take() else {
             return false;
         };
@@ -428,20 +530,22 @@ impl PaperBroker {
             return false;
         };
         let idx = self.candles.len().saturating_sub(1);
-        let fee_rate = (self.risk.fee_bps / 10_000.0).max(0.0);
-        let slip_rate = (self.risk.slippage_bps / 10_000.0).max(0.0);
-        let fill = candle.close * (1.0 - slip_rate);
+        let fee_rate = (self.risk.commission_bps / 10_000.0).max(0.0);
+        let impact_bps = (self.risk.spread_bps + self.risk.slippage_bps).max(0.0);
+        let fill = candle.close * (1.0 - impact_bps / 10_000.0);
         self.execute_close(
             pos,
             candle.timestamp,
             idx,
             fill,
             fee_rate,
+            impact_bps,
             "Manual operator flatten / risk override".to_string(),
         );
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn execute_close(
         &mut self,
         pos: OpenPosition,
@@ -449,6 +553,7 @@ impl PaperBroker {
         exit_bar: usize,
         exit_price: f64,
         fee_rate: f64,
+        exit_impact_bps: f64,
         reason: String,
     ) {
         let proceeds = pos.quantity * exit_price;
@@ -457,7 +562,7 @@ impl PaperBroker {
 
         let notional = pos.quantity * pos.entry_price;
         let gross_pnl = proceeds - notional;
-        let fees = pos.entry_fee + exit_fee;
+        let fees = pos.entry_commission + exit_fee;
         let net_pnl = gross_pnl - fees;
         let ret_pct = if notional > 0.0 {
             (net_pnl / notional) * 100.0
@@ -468,16 +573,18 @@ impl PaperBroker {
         self.trades.push(TradeRecord {
             id: self.trades.len() + 1,
             strategy: self.strategy_id.display_name().to_string(),
+            signal_time: pos.signal_time,
             entry_time: pos.entry_time,
             exit_time,
             entry_price: pos.entry_price,
             exit_price,
             quantity: pos.quantity,
             notional,
-            gross_pnl,
-            fees_paid: fees,
-            net_pnl,
-            return_pct: ret_pct,
+            gross_pnl: round2(gross_pnl),
+            fees_paid: round2(fees),
+            slippage_impact_bps: round2(0.5 * (pos.entry_impact_bps + exit_impact_bps)),
+            net_pnl: round2(net_pnl),
+            return_pct: round2(ret_pct),
             bars_held: exit_bar.saturating_sub(pos.entry_bar).max(1),
             entry_reason: pos.entry_reason,
             exit_reason: reason.clone(),
@@ -510,7 +617,7 @@ impl PaperBroker {
 
         let (unrealized_pnl, unrealized_pnl_pct) = if let Some(p) = &self.open_position {
             let cost = p.quantity * p.entry_price;
-            let pnl = pos_val - cost - p.entry_fee;
+            let pnl = pos_val - cost - p.entry_commission;
             let pct = if cost > 0.0 {
                 (pnl / cost) * 100.0
             } else {
@@ -535,7 +642,7 @@ impl PaperBroker {
             .map(|i| i.regime)
             .unwrap_or(MarketRegime::Ranging);
 
-        let tail_start = self.candles.len().saturating_sub(140);
+        let tail_start = self.candles.len().saturating_sub(150);
 
         LiveBotSnapshot {
             running: self.running,
@@ -559,6 +666,7 @@ impl PaperBroker {
             current_regime: regime,
             current_regime_label: regime.label().to_string(),
             ticks_processed: self.ticks_processed,
+            has_pending_order: self.pending_order.is_some(),
             open_position: self.open_position.clone(),
             latest_indicator: latest_ind,
             candles: self.candles[tail_start..].to_vec(),

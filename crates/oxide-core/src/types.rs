@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+/// Standard OHLCV market bar (Unix timestamp in UTC seconds).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Candle {
     pub timestamp: i64,
@@ -8,6 +9,50 @@ pub struct Candle {
     pub low: f64,
     pub close: f64,
     pub volume: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetSector {
+    BroadMarketEtf,
+    InformationTechnology,
+    TechnologySemis,
+    Healthcare,
+    Consumer,
+    CryptoSpot,
+    StressScenario,
+}
+
+impl AssetSector {
+    pub fn label(&self) -> &'static str {
+        match self {
+            AssetSector::BroadMarketEtf => "Broad & Sector ETFs",
+            AssetSector::InformationTechnology => "Information Technology",
+            AssetSector::TechnologySemis => "Tech & Semiconductors",
+            AssetSector::Healthcare => "Healthcare & Biotech",
+            AssetSector::Consumer => "Consumer & Retail",
+            AssetSector::CryptoSpot => "Crypto Spot (24/7)",
+            AssetSector::StressScenario => "Controlled Stress Scenarios",
+        }
+    }
+
+    /// Standard trading days per year used for Sharpe/Sortino/Volatility annualization.
+    pub fn trading_days_per_year(&self) -> f64 {
+        match self {
+            AssetSector::CryptoSpot => 365.25,
+            _ => 252.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MarketInstrument {
+    pub symbol: &'static str,
+    pub name: &'static str,
+    pub sector: AssetSector,
+    pub sector_label: &'static str,
+    pub provider: &'static str,
+    pub trading_days_per_year: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,7 +110,7 @@ impl StrategyId {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct StrategyMeta {
+pub struct StrategyMetadata {
     pub id: StrategyId,
     pub name: &'static str,
     pub category: &'static str,
@@ -77,48 +122,47 @@ pub struct StrategyMeta {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct SymbolOption {
-    pub symbol: &'static str,
-    pub name: &'static str,
-    pub kind: &'static str,
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub struct CatalogResponse {
     pub engine_version: &'static str,
-    pub strategies: Vec<StrategyMeta>,
-    pub default_params: StrategyParams,
-    pub default_risk: RiskConfig,
-    pub symbols: Vec<SymbolOption>,
+    pub execution_model: &'static str,
+    pub strategies: Vec<StrategyMetadata>,
+    pub default_params: StrategyParameters,
+    pub default_risk: ExecutionRiskConfig,
+    pub instruments: Vec<MarketInstrument>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct StrategyParams {
-    pub fast_period: usize,
-    pub slow_period: usize,
-    pub regime_period: usize,
+pub struct StrategyParameters {
+    #[serde(alias = "fast_period")]
+    pub fast_ema_period: usize,
+    #[serde(alias = "slow_period")]
+    pub slow_ema_period: usize,
+    #[serde(alias = "regime_period")]
+    pub macro_sma_period: usize,
     pub rsi_period: usize,
     pub rsi_oversold: f64,
     pub rsi_overbought: f64,
-    pub bb_period: usize,
-    pub bb_std_dev: f64,
+    #[serde(alias = "bb_period")]
+    pub bollinger_period: usize,
+    #[serde(alias = "bb_std_dev")]
+    pub bollinger_std_dev: f64,
     pub donchian_period: usize,
     pub adx_period: usize,
     pub adx_trend_threshold: f64,
 }
 
-impl Default for StrategyParams {
+impl Default for StrategyParameters {
     fn default() -> Self {
         Self {
-            fast_period: 20,
-            slow_period: 50,
-            regime_period: 120,
+            fast_ema_period: 20,
+            slow_ema_period: 50,
+            macro_sma_period: 120,
             rsi_period: 14,
-            rsi_oversold: 32.0,
+            rsi_oversold: 34.0,
             rsi_overbought: 68.0,
-            bb_period: 20,
-            bb_std_dev: 2.0,
+            bollinger_period: 20,
+            bollinger_std_dev: 2.0,
             donchian_period: 20,
             adx_period: 14,
             adx_trend_threshold: 23.0,
@@ -128,29 +172,38 @@ impl Default for StrategyParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct RiskConfig {
+pub struct ExecutionRiskConfig {
     pub initial_capital: f64,
     pub risk_per_trade_pct: f64,
     pub max_position_pct: f64,
     pub atr_period: usize,
-    pub atr_stop_mult: f64,
-    pub take_profit_atr_mult: Option<f64>,
-    pub fee_bps: f64,
+    #[serde(alias = "atr_stop_mult")]
+    pub atr_stop_multiplier: f64,
+    #[serde(alias = "take_profit_atr_mult")]
+    pub take_profit_atr_multiplier: Option<f64>,
+    #[serde(alias = "fee_bps")]
+    pub commission_bps: f64,
+    pub spread_bps: f64,
     pub slippage_bps: f64,
+    pub market_impact_coeff: f64,
+    pub risk_free_rate_pct: f64,
     pub max_drawdown_circuit_breaker_pct: f64,
 }
 
-impl Default for RiskConfig {
+impl Default for ExecutionRiskConfig {
     fn default() -> Self {
         Self {
             initial_capital: 10_000.0,
-            risk_per_trade_pct: 1.5,
+            risk_per_trade_pct: 2.0,
             max_position_pct: 95.0,
             atr_period: 14,
-            atr_stop_mult: 2.2,
-            take_profit_atr_mult: Some(4.5),
-            fee_bps: 5.0,
-            slippage_bps: 2.0,
+            atr_stop_multiplier: 2.8,
+            take_profit_atr_multiplier: Some(5.0),
+            commission_bps: 4.0,
+            spread_bps: 1.5,
+            slippage_bps: 1.5,
+            market_impact_coeff: 12.0,
+            risk_free_rate_pct: 3.5,
             max_drawdown_circuit_breaker_pct: 22.0,
         }
     }
@@ -162,11 +215,29 @@ pub enum SignalAction {
     EnterLong {
         reason: String,
         confidence: f64,
-        stop_atr_mult: f64,
-        target_atr_mult: Option<f64>,
+        stop_atr_multiplier: f64,
+        target_atr_multiplier: Option<f64>,
         trailing_stop: bool,
     },
     ExitLong {
+        reason: String,
+    },
+}
+
+/// Order generated at the close of bar `T` and queued for execution at `bar[T + 1].open`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum PendingOrder {
+    EnterLong {
+        signal_time: i64,
+        signal_atr: f64,
+        reason: String,
+        confidence: f64,
+        stop_atr_multiplier: f64,
+        target_atr_multiplier: Option<f64>,
+        trailing_stop: bool,
+    },
+    ExitLong {
+        signal_time: i64,
         reason: String,
     },
 }
@@ -196,6 +267,7 @@ pub struct IndicatorPoint {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenPosition {
+    pub signal_time: i64,
     pub entry_time: i64,
     pub entry_bar: usize,
     pub entry_price: f64,
@@ -204,8 +276,9 @@ pub struct OpenPosition {
     pub take_profit: Option<f64>,
     pub highest_price: f64,
     pub trailing_stop: bool,
-    pub stop_atr_mult: f64,
-    pub entry_fee: f64,
+    pub stop_atr_multiplier: f64,
+    pub entry_commission: f64,
+    pub entry_impact_bps: f64,
     pub entry_reason: String,
 }
 
@@ -213,6 +286,7 @@ pub struct OpenPosition {
 pub struct TradeRecord {
     pub id: usize,
     pub strategy: String,
+    pub signal_time: i64,
     pub entry_time: i64,
     pub exit_time: i64,
     pub entry_price: f64,
@@ -221,6 +295,7 @@ pub struct TradeRecord {
     pub notional: f64,
     pub gross_pnl: f64,
     pub fees_paid: f64,
+    pub slippage_impact_bps: f64,
     pub net_pnl: f64,
     pub return_pct: f64,
     pub bars_held: usize,
@@ -238,15 +313,40 @@ pub struct EquityPoint {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RollingMetricPoint {
+    pub timestamp: i64,
+    pub rolling_sharpe: Option<f64>,
+    pub rolling_volatility_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MonthlyReturnRow {
+    pub year: i32,
+    pub months: [Option<f64>; 12],
+    pub ytd_pct: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PerformanceMetrics {
     pub total_return_pct: f64,
     pub benchmark_return_pct: f64,
     pub alpha_pct: f64,
+    pub beta: f64,
+    pub information_ratio: f64,
     pub cagr_pct: f64,
+    pub annualized_volatility_pct: f64,
     pub sharpe_ratio: f64,
+    pub probabilistic_sharpe_pct: f64,
+    pub deflated_sharpe_pct: f64,
     pub sortino_ratio: f64,
     pub calmar_ratio: f64,
     pub max_drawdown_pct: f64,
+    pub max_drawdown_duration_bars: usize,
+    pub ulcer_index: f64,
+    pub var_95_pct: f64,
+    pub cvar_95_pct: f64,
+    pub return_skewness: f64,
+    pub excess_kurtosis: f64,
     pub win_rate_pct: f64,
     pub profit_factor: f64,
     pub expectancy_usd: f64,
@@ -256,6 +356,7 @@ pub struct PerformanceMetrics {
     pub exposure_pct: f64,
     pub final_equity: f64,
     pub total_fees_usd: f64,
+    pub avg_impact_bps: f64,
     pub circuit_breaker_triggered: bool,
 }
 
@@ -294,15 +395,54 @@ pub struct MonteCarloReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParameterSensitivityCell {
+    pub fast_ema_period: usize,
+    pub atr_stop_multiplier: f64,
+    pub total_return_pct: f64,
+    pub sharpe_ratio: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParameterSensitivityReport {
+    pub cells: Vec<ParameterSensitivityCell>,
+    pub profitable_neighbors_pct: f64,
+    pub plateau_verdict: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ValidationCheckResult {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub passed: bool,
+    pub measured_value: String,
+    pub standard_requirement: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EngineValidationReport {
+    pub all_passed: bool,
+    pub passed_count: usize,
+    pub total_checks: usize,
+    pub checks: Vec<ValidationCheckResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BacktestResult {
     pub symbol: String,
+    pub instrument_name: String,
+    pub sector_label: String,
     pub timeframe: String,
     pub data_source: String,
+    pub execution_model: String,
     pub strategy_id: StrategyId,
     pub strategy_name: String,
     pub metrics: PerformanceMetrics,
     pub walk_forward: WalkForwardReport,
     pub monte_carlo: MonteCarloReport,
+    pub sensitivity: ParameterSensitivityReport,
+    pub monthly_returns: Vec<MonthlyReturnRow>,
+    pub rolling_metrics: Vec<RollingMetricPoint>,
     pub candles: Vec<Candle>,
     pub indicators: Vec<IndicatorPoint>,
     pub equity_curve: Vec<EquityPoint>,
@@ -323,6 +463,7 @@ pub struct StrategyComparisonEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StrategyComparisonResult {
     pub symbol: String,
+    pub instrument_name: String,
     pub timeframe: String,
     pub data_source: String,
     pub benchmark_return_pct: f64,
@@ -332,6 +473,6 @@ pub struct StrategyComparisonResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LiveFeedMode {
-    SimulatedAccel,
-    CoinbaseLive,
+    SimulatedTicks,
+    LiveExchangeQuote,
 }

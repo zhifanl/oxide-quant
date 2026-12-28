@@ -3,9 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OxideQuant — Institutional Rust Quantitative Trading &amp; Research Terminal</title>
-  <meta name="description" content="Event-driven quantitative trading engine, walk-forward validator, Monte Carlo simulator, and live paper-trading terminal built in pure Rust + WebAssembly." />
+  <title>OxideQuant — Institutional Rust Quantitative Trading &amp; Tear-Sheet Terminal</title>
+  <meta name="description" content="Event-driven Rust + WebAssembly quantitative trading engine with real multi-sector equities &amp; crypto data, T+1 open execution, TradingView multi-pane charts, Deflated Sharpe, and 8-point industry validation." />
   <link rel="stylesheet" href="./styles.css" />
+  <script src="./vendor/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -23,16 +24,16 @@
             OxideQuant
             <span class="runtime-badge" id="runtime-badge">RUST ENGINE</span>
           </div>
-          <div class="brand-sub" id="global-datasource">Initializing deterministic quant kernel…</div>
+          <div class="brand-sub" id="global-datasource">Loading multi-sector market data…</div>
         </div>
       </div>
 
       <nav class="mode-tabs" role="tablist">
         <button class="mode-tab active" data-tab="lab" id="tab-btn-lab">
-          <span class="tab-dot lab-dot"></span> Research Lab
+          <span class="tab-dot lab-dot"></span> Tear-Sheet Lab
         </button>
         <button class="mode-tab" data-tab="risk" id="tab-btn-risk">
-          <span class="tab-dot risk-dot"></span> Walk-Forward &amp; Risk
+          <span class="tab-dot risk-dot"></span> Walk-Forward &amp; Sensitivity
         </button>
         <button class="mode-tab" data-tab="arena" id="tab-btn-arena">
           <span class="tab-dot arena-dot"></span> Strategy Arena (5)
@@ -41,15 +42,19 @@
           <span class="tab-dot live-dot" id="nav-live-dot"></span> Live Paper Bot
           <span class="nav-pill" id="nav-live-pill">IDLE</span>
         </button>
+        <button class="mode-tab" data-tab="audit" id="tab-btn-audit">
+          <span class="tab-dot audit-dot"></span> Validation Audit
+          <span class="nav-pill pass" id="nav-audit-pill">8/8</span>
+        </button>
       </nav>
 
       <div class="topbar-right">
-        <div class="regime-chip" id="header-regime-chip" title="Live market structure classified via Wilder's ADX, Bollinger Bandwidth Squeeze, and Macro SMA">
+        <div class="regime-chip" id="header-regime-chip" title="Point-in-time market regime classified via Wilder's ADX, Bollinger Bandwidth Squeeze, and Macro SMA">
           <span class="regime-label">REGIME</span>
           <strong id="header-regime-val">Detecting…</strong>
         </div>
-        <button class="btn-guide" id="btn-open-guide" title="Understand the OxideQuant architecture, strategies &amp; quant metrics">
-          ? How It Works
+        <button class="btn-guide" id="btn-open-guide" title="Architecture, data sources, execution math &amp; open-source licenses">
+          ? Guide &amp; Architecture
         </button>
       </div>
     </header>
@@ -59,38 +64,53 @@
       <aside class="sidebar" id="control-sidebar">
         <div class="panel-section">
           <div class="section-header">
-            <span>1. MARKET &amp; HORIZON</span>
-            <button class="ghost-mini" id="btn-new-seed" title="Generate a fresh Markov multi-regime random market path">🎲 Reseed</button>
+            <span>1. REAL MULTI-SECTOR DATA</span>
+            <span class="micro-badge" id="sector-pill">Equities</span>
           </div>
 
-          <label class="field-label" for="select-symbol">Instrument (Live Exchange or Sim)</label>
+          <label class="field-label" for="select-symbol">Curated Universe (IT, Tech, Healthcare, Consumer, ETFs, Crypto)</label>
           <select id="select-symbol" class="control-select"></select>
+
+          <!-- Custom Any-Ticker Lookup + CSV Upload -->
+          <div class="custom-ticker-row mt-8">
+            <input type="text" id="input-custom-ticker" class="control-input" placeholder="Any ticker (e.g. TSLA, GOOGL, PFE)" maxlength="16" />
+            <button class="btn-secondary compact-btn" id="btn-load-ticker" title="Fetch live adjusted OHLCV bars for any US stock, ETF, or crypto pair">Load</button>
+          </div>
 
           <div class="row-2col mt-8">
             <div>
               <label class="field-label">Timeframe</label>
               <div class="seg-group" id="tf-group">
                 <button class="seg-btn" data-tf="15m">15m</button>
-                <button class="seg-btn active" data-tf="1h">1H</button>
-                <button class="seg-btn" data-tf="6h">6H</button>
-                <button class="seg-btn" data-tf="1d">1D</button>
+                <button class="seg-btn" data-tf="1h">1H</button>
+                <button class="seg-btn active" data-tf="1d">1D</button>
               </div>
             </div>
             <div>
-              <label class="field-label" for="select-limit">Sample Size</label>
+              <label class="field-label" for="select-limit">History Depth</label>
               <select id="select-limit" class="control-select">
-                <option value="240">240 Bars</option>
-                <option value="360" selected>360 Bars</option>
-                <option value="520">520 Bars</option>
+                <option value="252">~1 Yr (252B)</option>
+                <option value="400" selected>~1.6 Yr (400B)</option>
+                <option value="650">~2.6 Yr (650B)</option>
               </select>
             </div>
           </div>
+
+          <details class="byok-details mt-8">
+            <summary class="subtle-link">＋ CSV Upload or Optional Twelve Data Key</summary>
+            <div class="byok-body">
+              <label class="field-label" for="input-csv-file">Import OHLCV CSV (Yahoo / TradingView / Broker)</label>
+              <input type="file" id="input-csv-file" accept=".csv,text/csv" class="file-input" />
+              <label class="field-label mt-8" for="input-td-key">Optional Twelve Data API Key (stored in browser only)</label>
+              <input type="password" id="input-td-key" class="control-input" placeholder="Optional key for global tickers" />
+            </div>
+          </details>
         </div>
 
         <!-- Strategy Cards -->
         <div class="panel-section">
           <div class="section-header">
-            <span>2. ALPHA STRATEGY (5 MODELS)</span>
+            <span>2. QUANT STRATEGY (5 MODELS)</span>
           </div>
           <div class="strategy-list" id="strategy-cards"></div>
 
@@ -102,10 +122,10 @@
           </div>
         </div>
 
-        <!-- Risk & Execution Parameters -->
+        <!-- Risk & Microstructure Parameters -->
         <div class="panel-section">
           <div class="section-header">
-            <span>3. ATR RISK &amp; CIRCUIT BREAKER</span>
+            <span>3. RISK &amp; MICROSTRUCTURE</span>
             <button class="ghost-mini" id="btn-reset-params">Reset</button>
           </div>
 
@@ -119,34 +139,42 @@
 
           <div class="slider-field">
             <div class="slider-top">
-              <span title="Turtle Risk Parity: % of equity risked between entry and ATR stop-loss">ATR Risk / Trade</span>
-              <strong id="val-risk-pct">1.50%</strong>
+              <span title="Turtle Risk Parity: % of equity risked between T+1 Open fill and ATR stop-loss">ATR Risk / Trade</span>
+              <strong id="val-risk-pct">2.00%</strong>
             </div>
-            <input type="range" id="param-risk-pct" min="0.5" max="5.0" step="0.25" value="1.5" />
+            <input type="range" id="param-risk-pct" min="0.5" max="5.0" step="0.25" value="2.0" />
           </div>
 
           <div class="slider-field">
             <div class="slider-top">
-              <span title="Stop-loss distance in multiples of Wilder's 14-bar ATR">ATR Stop Distance</span>
-              <strong id="val-atr-mult">2.2x ATR</strong>
+              <span title="Stop-loss distance in multiples of Wilder's 14-bar ATR">ATR Stop Multiplier</span>
+              <strong id="val-atr-mult">2.8x ATR</strong>
             </div>
-            <input type="range" id="param-atr-mult" min="1.2" max="4.0" step="0.2" value="2.2" />
+            <input type="range" id="param-atr-mult" min="1.2" max="4.0" step="0.2" value="2.8" />
           </div>
 
           <div class="slider-field">
             <div class="slider-top">
-              <span title="Portfolio kill-switch: halts trading if drawdown exceeds limit">Max-DD Kill Switch</span>
+              <span title="Commission + Bid-Ask Half-Spread + Base Slippage (+ dynamic √Volume Market Impact)">Fee + Spread + Impact</span>
+              <strong id="val-fee-bps">4 + 3 bps + √Vol</strong>
+            </div>
+            <input type="range" id="param-fee-bps" min="0" max="25" step="1" value="4" />
+          </div>
+
+          <div class="slider-field">
+            <div class="slider-top">
+              <span title="Annual risk-free T-bill rate subtracted when computing Excess Sharpe &amp; Sortino">Risk-Free Rate (Rf)</span>
+              <strong id="val-rf">3.5%</strong>
+            </div>
+            <input type="range" id="param-rf" min="0.0" max="6.0" step="0.5" value="3.5" />
+          </div>
+
+          <div class="slider-field">
+            <div class="slider-top">
+              <span title="Portfolio kill-switch: liquidates and halts new entries if drawdown exceeds limit">Max-DD Circuit Breaker</span>
               <strong id="val-kill-dd">22%</strong>
             </div>
             <input type="range" id="param-kill-dd" min="8" max="50" step="2" value="22" />
-          </div>
-
-          <div class="slider-field">
-            <div class="slider-top">
-              <span title="Realistic exchange fee + execution slippage deducted on every fill">Fee + Slippage</span>
-              <strong id="val-fee-bps">5 + 2 bps</strong>
-            </div>
-            <input type="range" id="param-fee-bps" min="0" max="25" step="1" value="5" />
           </div>
         </div>
 
@@ -166,9 +194,9 @@
             </div>
 
             <div class="slider-field">
-              <div class="slider-top"><span>RSI Oversold / Overbought</span><strong id="val-rsi-thresh">32 / 68</strong></div>
+              <div class="slider-top"><span>RSI Oversold / Overbought</span><strong id="val-rsi-thresh">34 / 68</strong></div>
               <div class="dual-range">
-                <input type="range" id="param-rsi-os" min="15" max="45" step="1" value="32" />
+                <input type="range" id="param-rsi-os" min="15" max="45" step="1" value="34" />
                 <input type="range" id="param-rsi-ob" min="55" max="85" step="1" value="68" />
               </div>
             </div>
@@ -192,128 +220,127 @@
 
         <div class="sidebar-cta">
           <button class="btn-primary full-width" id="btn-run-primary">
-            ⚡ Run Quant Simulation
+            ⚡ Run Institutional Backtest
           </button>
         </div>
       </aside>
 
       <!-- Main Stage -->
       <main class="stage">
-        <!-- ==================== TAB 1: BACKTEST & RESEARCH LAB ==================== -->
+        <!-- ==================== TAB 1: TEAR-SHEET & RESEARCH LAB ==================== -->
         <section id="view-lab" class="tab-view active">
           <div class="context-strip">
             <div>
-              <strong>Event-Driven Backtest Lab</strong> — Simulates bar-by-bar execution with zero look-ahead bias, ATR volatility position sizing, intrabar stop resolution, and a <strong>70/30 Out-of-Sample split</strong> (amber dashed line).
+              <strong id="strip-instrument-title">SPY — SPDR S&amp;P 500 ETF Trust</strong> · Strict <code>T+1 Next-Bar Open</code> execution · Annualized at <code id="strip-ann-factor">√252</code> · Scroll to zoom &amp; drag to pan charts.
             </div>
             <div class="strip-actions">
-              <button class="ghost-mini" id="btn-export-csv" title="Download executed trade blotter as CSV">⬇ Export CSV</button>
-              <button class="ghost-mini" id="btn-export-json" title="Download full quant tear-sheet JSON">⬇ Tear-Sheet JSON</button>
+              <button class="ghost-mini" id="btn-palette-toggle" title="Toggle colorblind-safe Blue/Orange vs Emerald/Rose diverging palette">🎨 Colorblind Safe: OFF</button>
+              <button class="ghost-mini" id="btn-export-csv" title="Download trade audit blotter as CSV">⬇ CSV</button>
+              <button class="ghost-mini" id="btn-export-json" title="Download complete quant tear-sheet JSON">⬇ Tear-Sheet JSON</button>
             </div>
           </div>
 
-          <!-- KPI Strip -->
+          <!-- 6 Primary Institutional Vital-Stats Cards -->
           <div class="kpi-grid">
-            <div class="kpi-card" title="Total net return after deducting exchange fees and slippage, compared against passive Buy &amp; Hold">
+            <div class="kpi-card" title="Total net return after commission, bid-ask spread, and square-root volume market impact">
               <div class="kpi-label">Net Return &amp; Equity</div>
               <div class="kpi-value" id="kpi-return">—</div>
-              <div class="kpi-sub" id="kpi-alpha">Benchmark: —</div>
+              <div class="kpi-sub" id="kpi-alpha">B&amp;H: — | Alpha: —</div>
             </div>
-            <div class="kpi-card" title="Annualized excess return per unit of volatility (Sharpe) and downside-only volatility (Sortino)">
-              <div class="kpi-label">Sharpe Ratio <span class="kpi-badge" id="kpi-sharpe-badge">—</span></div>
+            <div class="kpi-card" title="Annualized Excess Sharpe over Risk-Free Rate, plus Bailey &amp; López de Prado Deflated Sharpe (DSR %) penalizing multiple-testing &amp; tail kurtosis">
+              <div class="kpi-label">Excess Sharpe <span class="kpi-badge" id="kpi-dsr-badge">DSR —</span></div>
               <div class="kpi-value" id="kpi-sharpe">—</div>
-              <div class="kpi-sub" id="kpi-sortino">Sortino: — | CAGR: —</div>
+              <div class="kpi-sub" id="kpi-sortino">Sortino: — | Vol: —</div>
             </div>
-            <div class="kpi-card" title="Worst peak-to-trough portfolio equity decline and Calmar ratio (CAGR / Max Drawdown)">
+            <div class="kpi-card" title="CAGR, Beta against underlying asset Buy &amp; Hold, and active Information Ratio">
+              <div class="kpi-label">CAGR &amp; Market Beta</div>
+              <div class="kpi-value" id="kpi-cagr">—</div>
+              <div class="kpi-sub" id="kpi-beta-ir">Beta: — | Info Ratio: —</div>
+            </div>
+            <div class="kpi-card" title="Worst peak-to-trough decline, longest underwater recovery in bars, and Ulcer Index">
               <div class="kpi-label">Max Drawdown</div>
               <div class="kpi-value negative" id="kpi-dd">—</div>
-              <div class="kpi-sub" id="kpi-calmar">Calmar Ratio: —</div>
+              <div class="kpi-sub" id="kpi-dd-dur">Longest Underwater: —</div>
             </div>
-            <div class="kpi-card" title="Percentage of profitable trades and fraction of total bars spent holding an active position">
-              <div class="kpi-label">Win Rate &amp; Activity</div>
-              <div class="kpi-value" id="kpi-winrate">—</div>
-              <div class="kpi-sub" id="kpi-trades">0 trades | Exposure: —</div>
+            <div class="kpi-card" title="95% Historical Value-at-Risk (VaR) and Expected Shortfall (CVaR 95%) per bar">
+              <div class="kpi-label">Tail Risk (95% CVaR)</div>
+              <div class="kpi-value negative" id="kpi-cvar">—</div>
+              <div class="kpi-sub" id="kpi-var-skew">VaR95: — | Skew: —</div>
             </div>
-            <div class="kpi-card" title="Gross winning dollars divided by gross losing dollars (>1.25 indicates robust positive expectancy)">
-              <div class="kpi-label">Profit Factor</div>
-              <div class="kpi-value" id="kpi-pf">—</div>
-              <div class="kpi-sub" id="kpi-expectancy">Expectancy: — / trade</div>
-            </div>
-            <div class="kpi-card" title="Performance on the unseen final 30% Out-of-Sample window — guards against overfitting">
-              <div class="kpi-label">Unseen OOS (30%) <span class="kpi-badge" id="kpi-oos-badge">—</span></div>
-              <div class="kpi-value" id="kpi-oos-sharpe">—</div>
-              <div class="kpi-sub" id="kpi-fees">Friction Paid: —</div>
+            <div class="kpi-card" title="Win rate, Profit Factor (gross wins / gross losses), per-trade expectancy, and realized execution friction">
+              <div class="kpi-label">Win Rate &amp; Profit Factor</div>
+              <div class="kpi-value" id="kpi-win-pf">—</div>
+              <div class="kpi-sub" id="kpi-trades-fees">0 trades | Friction: —</div>
             </div>
           </div>
 
-          <!-- Candlestick & Signal Overlay Chart -->
+          <!-- TradingView Lightweight Charts v5 Multi-Pane Master Chart -->
           <div class="chart-card">
             <div class="chart-header">
               <div>
-                <h2 class="chart-title" id="lab-price-title">Price Action, Volume, Overlays &amp; Trade Signals</h2>
+                <h2 class="chart-title" id="lab-price-title">Synchronized Multi-Pane Price, Overlays, Volume &amp; Wilder's RSI</h2>
                 <div class="chart-legend">
                   <span class="leg-item"><i class="swatch sw-fast"></i>Fast EMA</span>
                   <span class="leg-item"><i class="swatch sw-slow"></i>Slow EMA</span>
-                  <span class="leg-item"><i class="swatch sw-bb"></i>Bollinger / Donchian Channel</span>
-                  <span class="leg-item"><i class="swatch sw-oos"></i>70/30 OOS Split</span>
-                  <span class="leg-item"><i class="swatch sw-buy"></i>▲ Buy</span>
-                  <span class="leg-item"><i class="swatch sw-sell"></i>▼ Exit</span>
+                  <span class="leg-item"><i class="swatch sw-bb"></i>Upper / Lower Channel</span>
+                  <span class="leg-item"><i class="swatch sw-buy"></i>▲ T+1 Buy Fill</span>
+                  <span class="leg-item"><i class="swatch sw-sell"></i>▼ Exit Fill</span>
                 </div>
               </div>
               <div class="chart-controls">
-                <div class="seg-group" id="zoom-group">
-                  <button class="seg-btn" data-zoom="110">110B</button>
-                  <button class="seg-btn active" data-zoom="200">200B</button>
-                  <button class="seg-btn" data-zoom="0">All</button>
-                </div>
+                <button class="ghost-mini" id="btn-fit-price">⊡ Fit Full History</button>
               </div>
             </div>
-            <div class="canvas-wrap tall">
-              <canvas id="canvas-price"></canvas>
-              <div class="chart-hud" id="hud-price">Hover chart to inspect OHLCV, indicators &amp; execution markers</div>
+            <div class="tv-chart-wrap tall-multipane">
+              <div id="tv-price-chart" class="tv-container"></div>
+              <div class="chart-hud" id="hud-price">Move crosshair over chart to inspect synchronized OHLCV, EMAs &amp; RSI</div>
             </div>
           </div>
 
-          <!-- Equity Curve + Underwater Drawdown Split -->
-          <div class="charts-row-2">
-            <div class="chart-card">
-              <div class="chart-header">
-                <div>
-                  <h2 class="chart-title">Portfolio Equity vs. Buy &amp; Hold (Shaded = Unseen 30% OOS)</h2>
-                  <div class="chart-legend">
-                    <span class="leg-item"><i class="swatch sw-eq"></i>Strategy Equity</span>
-                    <span class="leg-item"><i class="swatch sw-bench"></i>Buy &amp; Hold</span>
-                    <span class="leg-item"><i class="swatch sw-oos"></i>Out-of-Sample Window</span>
-                  </div>
+          <!-- Synchronized Equity (Log/Linear) + Underwater Drawdown + Rolling Sharpe -->
+          <div class="chart-card">
+            <div class="chart-header">
+              <div>
+                <h2 class="chart-title">Synchronized Cumulative Equity vs. Benchmark, Underwater Drawdown &amp; Rolling Sharpe</h2>
+                <div class="chart-legend">
+                  <span class="leg-item"><i class="swatch sw-eq"></i>Strategy Equity (Pane 1)</span>
+                  <span class="leg-item"><i class="swatch sw-bench"></i>Buy &amp; Hold Benchmark</span>
+                  <span class="leg-item"><i class="swatch sw-dd"></i>Underwater Drawdown % (Pane 2)</span>
+                  <span class="leg-item"><i class="swatch sw-fast"></i>Rolling 50-Bar Sharpe (Pane 3)</span>
                 </div>
               </div>
-              <div class="canvas-wrap medium">
-                <canvas id="canvas-equity"></canvas>
-                <div class="chart-hud" id="hud-equity"></div>
+              <div class="chart-controls">
+                <div class="seg-group" id="scale-mode-group" title="Toggle logarithmic vs linear equity scale">
+                  <button class="seg-btn active" data-scale="normal">Linear</button>
+                  <button class="seg-btn" data-scale="log">Log Scale</button>
+                </div>
               </div>
             </div>
-
-            <div class="chart-card">
-              <div class="chart-header">
-                <div>
-                  <h2 class="chart-title">Underwater Drawdown (%) &amp; Wilder's RSI</h2>
-                  <div class="chart-legend">
-                    <span class="leg-item"><i class="swatch sw-dd"></i>Drawdown %</span>
-                    <span class="leg-item"><i class="swatch sw-rsi"></i>RSI (30 / 70 Thresholds)</span>
-                  </div>
-                </div>
-              </div>
-              <div class="canvas-wrap medium">
-                <canvas id="canvas-drawdown"></canvas>
-              </div>
+            <div class="tv-chart-wrap equity-multipane">
+              <div id="tv-equity-chart" class="tv-container"></div>
+              <div class="chart-hud" id="hud-equity">Synchronized Tear-Sheet Performance</div>
             </div>
           </div>
 
-          <!-- Trade Blotter -->
+          <!-- QuantStats Monthly Returns Heatmap -->
           <div class="table-card">
             <div class="chart-header">
               <div>
-                <h2 class="chart-title">Execution Audit Blotter</h2>
-                <span class="subtle-text">Every fill sized via Turtle ATR risk parity (`risk_dollars / stop_distance`) with fee &amp; slippage deducted</span>
+                <h2 class="chart-title">Monthly Returns Heatmap (%) &amp; Compounded YTD</h2>
+                <span class="subtle-text">Diverging quantile-scaled color map with right-aligned tabular figures</span>
+              </div>
+            </div>
+            <div class="heatmap-scroll">
+              <table class="heatmap-table" id="monthly-heatmap-table"></table>
+            </div>
+          </div>
+
+          <!-- Execution Audit Blotter -->
+          <div class="table-card">
+            <div class="chart-header">
+              <div>
+                <h2 class="chart-title">Execution Audit Blotter (T+1 Open Fills)</h2>
+                <span class="subtle-text">Every trade shows Signal Bar Timestamp → Next-Bar Open Fill Timestamp, ATR-sized units, and dynamic market impact</span>
               </div>
               <div class="seg-group" id="trade-filter-group">
                 <button class="seg-btn active" data-filter="all">All</button>
@@ -326,13 +353,14 @@
                 <thead>
                   <tr>
                     <th>#</th>
-                    <th>Entry Time</th>
-                    <th>Entry → Exit</th>
-                    <th>Units (Notional)</th>
-                    <th>Hold</th>
-                    <th>Net PnL</th>
-                    <th>Return</th>
-                    <th>Quant Entry Thesis &amp; Exit Trigger</th>
+                    <th>Signal → T+1 Fill</th>
+                    <th class="num-col">Entry → Exit</th>
+                    <th class="num-col">Units (Notional)</th>
+                    <th class="num-col">Hold</th>
+                    <th class="num-col">Impact</th>
+                    <th class="num-col">Net PnL</th>
+                    <th class="num-col">Return</th>
+                    <th>Quant Thesis &amp; Exit Trigger</th>
                   </tr>
                 </thead>
                 <tbody id="blotter-tbody"></tbody>
@@ -341,12 +369,12 @@
           </div>
         </section>
 
-        <!-- ==================== TAB 2: WALK-FORWARD & MONTE CARLO RISK LAB ==================== -->
+        <!-- ==================== TAB 2: WALK-FORWARD, SENSITIVITY & MONTE CARLO ==================== -->
         <section id="view-risk" class="tab-view">
           <div class="arena-banner risk-banner">
             <div>
-              <h2>Anti-Overfitting &amp; Tail-Risk Validation Suite</h2>
-              <p>Institutional quants never trust raw in-sample backtests alone. This suite validates unseen <strong>70/30 Out-of-Sample generalization</strong> and runs <strong>250 Monte Carlo trade-sequence resamplings</strong> to quantify worst-case tail drawdowns.</p>
+              <h2>Anti-Overfitting, Parameter Plateau &amp; Tail-Risk Suite</h2>
+              <p>Validates unseen <strong>70/30 Out-of-Sample generalization</strong>, probes a <strong>3×3 Parameter Perturbation Grid</strong> to verify your settings sit on a robust plateau (not an overfit island), and bootstraps <strong>250 Monte Carlo trade paths</strong>.</p>
             </div>
             <div class="verdict-box" id="wf-verdict-box">
               <span class="verdict-label">WALK-FORWARD VERDICT</span>
@@ -366,9 +394,9 @@
               <div class="kpi-sub" id="wf-oos-sub">Sharpe: — | DD: —</div>
             </div>
             <div class="kpi-card">
-              <div class="kpi-label">OOS Stability Score</div>
-              <div class="kpi-value" id="wf-score">—</div>
-              <div class="kpi-sub" id="wf-trades-split">IS / OOS Trades: —</div>
+              <div class="kpi-label">Parameter Plateau Stability</div>
+              <div class="kpi-value" id="sens-score">—</div>
+              <div class="kpi-sub" id="sens-verdict">3×3 Perturbation Grid</div>
             </div>
             <div class="kpi-card">
               <div class="kpi-label">Monte Carlo Median (P50)</div>
@@ -383,25 +411,39 @@
             <div class="kpi-card">
               <div class="kpi-label">95% Tail Max Drawdown</div>
               <div class="kpi-value negative" id="mc-tail-dd">—</div>
-              <div class="kpi-sub">250 Bootstrap Paths</div>
+              <div class="kpi-sub">250 Resampled Sequences</div>
             </div>
           </div>
 
           <div class="callout-note" id="wf-summary-text">—</div>
 
-          <div class="chart-card">
-            <div class="chart-header">
-              <div>
-                <h2 class="chart-title">250-Path Bootstrapped Monte Carlo Equity Fan (P5 / P25 / P50 / P75 / P95)</h2>
-                <div class="chart-legend">
-                  <span class="leg-item"><i class="swatch sw-eq"></i>Median Trajectory (P50)</span>
-                  <span class="leg-item"><i class="swatch sw-fast"></i>Interquartile Band (P25–P75)</span>
-                  <span class="leg-item"><i class="swatch sw-bb"></i>90% Confidence Envelope (P5–P95)</span>
+          <div class="charts-row-2">
+            <!-- 250-Path Monte Carlo Fan -->
+            <div class="chart-card">
+              <div class="chart-header">
+                <div>
+                  <h2 class="chart-title">250-Path Bootstrapped Monte Carlo Equity Fan</h2>
+                  <div class="chart-legend">
+                    <span class="leg-item"><i class="swatch sw-eq"></i>Median (P50)</span>
+                    <span class="leg-item"><i class="swatch sw-fast"></i>Interquartile (P25–P75)</span>
+                    <span class="leg-item"><i class="swatch sw-bb"></i>90% Envelope (P5–P95)</span>
+                  </div>
                 </div>
               </div>
+              <div class="canvas-wrap medium-tall">
+                <canvas id="canvas-mc"></canvas>
+              </div>
             </div>
-            <div class="canvas-wrap tall">
-              <canvas id="canvas-mc"></canvas>
+
+            <!-- 3x3 Parameter Sensitivity Surface + Trade Return Distribution -->
+            <div class="chart-card">
+              <div class="chart-header">
+                <div>
+                  <h2 class="chart-title">3×3 Parameter Sensitivity Surface (Fast EMA × ATR Stop)</h2>
+                  <span class="subtle-text">Robust strategies remain profitable across neighboring parameter perturbations</span>
+                </div>
+              </div>
+              <div id="sensitivity-grid-wrap" class="sens-grid-wrap"></div>
             </div>
           </div>
         </section>
@@ -410,8 +452,8 @@
         <section id="view-arena" class="tab-view">
           <div class="arena-banner">
             <div>
-              <h2>5-Strategy Quantitative Arena</h2>
-              <p>Benchmarks all 5 mathematical paradigms head-to-head on identical OHLCV data, fee/slippage friction, and ATR risk limits—reporting both full-period Sharpe and unseen Out-of-Sample Sharpe.</p>
+              <h2>5-Strategy Multi-Sector Quantitative Arena</h2>
+              <p>Benchmarks all 5 strategies head-to-head on identical real OHLCV bars, `T+1` open execution, spread/impact friction, and ATR risk parity.</p>
             </div>
             <button class="btn-primary" id="btn-refresh-arena">↻ Re-Run 5-Way Benchmark</button>
           </div>
@@ -423,14 +465,14 @@
                 <div class="chart-legend" id="arena-legend"></div>
               </div>
             </div>
-            <div class="canvas-wrap tall">
-              <canvas id="canvas-arena"></canvas>
+            <div class="tv-chart-wrap tall">
+              <div id="tv-arena-chart" class="tv-container"></div>
             </div>
           </div>
 
           <div class="table-card">
             <div class="chart-header">
-              <h2 class="chart-title">Risk-Adjusted Leaderboard (Ranked by Sharpe Ratio)</h2>
+              <h2 class="chart-title">Risk-Adjusted Leaderboard (Ranked by Excess Sharpe Ratio)</h2>
             </div>
             <div class="table-scroll">
               <table class="quant-table">
@@ -438,14 +480,15 @@
                   <tr>
                     <th>Rank</th>
                     <th>Strategy &amp; Paradigm</th>
-                    <th>Net Return</th>
-                    <th>Alpha vs B&amp;H</th>
-                    <th>Sharpe</th>
-                    <th>Unseen OOS Sharpe</th>
-                    <th>Max DD</th>
-                    <th>Win Rate</th>
-                    <th>Profit Factor</th>
-                    <th>Trades</th>
+                    <th class="num-col">Net Return</th>
+                    <th class="num-col">Alpha</th>
+                    <th class="num-col">Sharpe</th>
+                    <th class="num-col">DSR %</th>
+                    <th class="num-col">OOS Sharpe</th>
+                    <th class="num-col">Max DD</th>
+                    <th class="num-col">Win Rate</th>
+                    <th class="num-col">Profit Factor</th>
+                    <th class="num-col">Trades</th>
                     <th>Action</th>
                   </tr>
                 </thead>
@@ -466,31 +509,30 @@
                   <span class="live-badge" id="live-state-badge">PAUSED</span>
                   <span class="live-price-ticker" id="live-spot-price">$—</span>
                 </div>
-                <div class="subtle-text" id="live-source-label">Paper execution broker initialized</div>
+                <div class="subtle-text" id="live-source-label">Paper execution broker ready</div>
               </div>
             </div>
 
             <div class="live-controls">
-              <button class="btn-success" id="btn-live-toggle">▶ Start Live Bot</button>
-              <button class="btn-secondary" id="btn-live-step" title="Advance 1 full bar immediately">⏭ Step +1 Bar</button>
+              <button class="btn-success" id="btn-live-toggle">▶ Start Forward Bot</button>
+              <button class="btn-secondary" id="btn-live-step" title="Advance 1 completed bar immediately">⏭ Step +1 Bar</button>
 
-              <div class="seg-group" id="live-feed-group" title="Switch between accelerated tick stream and real-time Coinbase Exchange spot ticker">
-                <button class="seg-btn active" data-feed="simulated_accel">⚡ Sim Stream</button>
-                <button class="seg-btn" data-feed="coinbase_live">🌐 Coinbase Live</button>
+              <div class="seg-group" id="live-feed-group" title="Switch between accelerated rehearsal stream and live exchange quote polling">
+                <button class="seg-btn active" data-feed="simulated_ticks">⚡ Rehearsal Ticks</button>
+                <button class="seg-btn" data-feed="live_exchange_quote">🌐 Live Market Quote</button>
               </div>
 
-              <div class="seg-group" id="live-speed-group" title="Simulation tick speed">
+              <div class="seg-group" id="live-speed-group" title="Rehearsal tick speed">
                 <button class="seg-btn" data-speed="1">1x</button>
                 <button class="seg-btn active" data-speed="4">4x</button>
                 <button class="seg-btn" data-speed="12">12x</button>
               </div>
 
-              <button class="btn-danger-outline" id="btn-live-flatten" title="Emergency close open position at market">Flatten</button>
-              <button class="btn-ghost" id="btn-live-reset" title="Reset paper capital &amp; session">↺ Reset</button>
+              <button class="btn-danger-outline" id="btn-live-flatten" title="Close open position immediately">Flatten</button>
+              <button class="btn-ghost" id="btn-live-reset" title="Reset paper capital &amp; reload live market">↺ Reset</button>
             </div>
           </div>
 
-          <!-- Live Portfolio & Telemetry Strip -->
           <div class="kpi-grid">
             <div class="kpi-card">
               <div class="kpi-label">Live Portfolio Equity</div>
@@ -502,10 +544,10 @@
               <div class="kpi-value" id="live-cash">$10,000.00</div>
               <div class="alloc-bar"><div class="alloc-fill" id="live-alloc-fill" style="width:0%"></div></div>
             </div>
-            <div class="kpi-card" id="live-pos-card">
+            <div class="kpi-card">
               <div class="kpi-label">Active Position &amp; Stop</div>
               <div class="kpi-value" id="live-pos-status">FLAT (100% Cash)</div>
-              <div class="kpi-sub" id="live-pos-stop">Scanning for high-conviction setup</div>
+              <div class="kpi-sub" id="live-pos-stop">Scanning bars for setup</div>
             </div>
             <div class="kpi-card">
               <div class="kpi-label">Unrealized Open PnL</div>
@@ -524,45 +566,30 @@
             </div>
           </div>
 
-          <!-- Live Charts -->
           <div class="charts-row-2 live-charts-grid">
             <div class="chart-card">
               <div class="chart-header">
-                <div>
-                  <h2 class="chart-title">Live Feed, Ratcheting ATR Stop &amp; Signals</h2>
-                  <div class="chart-legend">
-                    <span class="leg-item"><i class="swatch sw-fast"></i>Fast EMA</span>
-                    <span class="leg-item"><i class="swatch sw-slow"></i>Slow EMA</span>
-                    <span class="leg-item"><i class="swatch sw-sell"></i>Dashed Red = Active ATR Stop-Loss</span>
-                  </div>
-                </div>
+                <h2 class="chart-title">Live Price Action &amp; Ratcheting ATR Stop Price Line</h2>
               </div>
-              <div class="canvas-wrap medium-tall">
-                <canvas id="canvas-live-price"></canvas>
+              <div class="tv-chart-wrap medium-tall">
+                <div id="tv-live-price-chart" class="tv-container"></div>
               </div>
             </div>
 
             <div class="chart-card">
               <div class="chart-header">
-                <div>
-                  <h2 class="chart-title">Real-Time Session Equity Curve</h2>
-                  <div class="chart-legend">
-                    <span class="leg-item"><i class="swatch sw-eq"></i>Bot Equity</span>
-                    <span class="leg-item"><i class="swatch sw-bench"></i>Spot Benchmark</span>
-                  </div>
-                </div>
+                <h2 class="chart-title">Real-Time Session Equity vs. Spot Benchmark</h2>
               </div>
-              <div class="canvas-wrap medium-tall">
-                <canvas id="canvas-live-equity"></canvas>
+              <div class="tv-chart-wrap medium-tall">
+                <div id="tv-live-equity-chart" class="tv-container"></div>
               </div>
             </div>
           </div>
 
-          <!-- Live Event Log & Closed Session Trades -->
           <div class="charts-row-2">
             <div class="table-card">
               <div class="chart-header">
-                <h2 class="chart-title">Live Engine Execution Stream</h2>
+                <h2 class="chart-title">Live Execution Audit Stream</h2>
               </div>
               <div class="event-stream" id="live-log-stream"></div>
             </div>
@@ -576,8 +603,8 @@
                   <thead>
                     <tr>
                       <th>#</th>
-                      <th>Entry → Exit</th>
-                      <th>Net PnL</th>
+                      <th class="num-col">Entry → Exit</th>
+                      <th class="num-col">Net PnL</th>
                       <th>Trigger</th>
                     </tr>
                   </thead>
@@ -587,17 +614,48 @@
             </div>
           </div>
         </section>
+
+        <!-- ==================== TAB 5: INDUSTRY VALIDATION AUDIT ==================== -->
+        <section id="view-audit" class="tab-view">
+          <div class="arena-banner audit-banner">
+            <div>
+              <h2>Automated Quantitative Engine Validation Audit</h2>
+              <p>Executes 8 mathematical and microstructure unit invariants directly inside the active Rust engine to prove compliance with institutional backtesting standards.</p>
+            </div>
+            <button class="btn-primary" id="btn-rerun-audit">✓ Re-Run Live Engine Audit</button>
+          </div>
+
+          <div class="table-card">
+            <div class="chart-header">
+              <h2 class="chart-title" id="audit-summary-heading">Industry-Standard Invariant Verification</h2>
+            </div>
+            <div class="table-scroll" style="max-height:none;">
+              <table class="quant-table">
+                <thead>
+                  <tr>
+                    <th>Status</th>
+                    <th>Domain</th>
+                    <th>Validation Invariant</th>
+                    <th>Measured Proof</th>
+                    <th>Industry Standard Requirement</th>
+                  </tr>
+                </thead>
+                <tbody id="audit-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
       </main>
     </div>
   </div>
 
-  <!-- Interactive Architecture & Quant Guide Modal -->
+  <!-- Architecture, Zero-Pipeline Data & License Attribution Modal -->
   <div class="modal-backdrop" id="guide-modal" aria-hidden="true">
     <div class="modal-card" role="dialog" aria-modal="true">
       <div class="modal-header">
         <div>
-          <h2>How OxideQuant Works — Architecture &amp; Quantitative Design</h2>
-          <p class="subtle-text">Inspired by institutional Rust trading engines (<code>NautilusTrader</code> &amp; <code>barter-rs</code>) with 100% research-to-live parity.</p>
+          <h2>OxideQuant — Real-World Quant Architecture &amp; Zero-Pipeline Data</h2>
+          <p class="subtle-text">Deterministic Rust + WebAssembly quantitative research engine with TradingView Lightweight Charts™ v5.</p>
         </div>
         <button class="btn-ghost" id="btn-close-guide">✕ Close</button>
       </div>
@@ -605,51 +663,51 @@
       <div class="pipeline-flow">
         <div class="pipe-step">
           <span class="pipe-num">01</span>
-          <strong>Market Feed</strong>
-          <span>Live Coinbase OHLCV / Spot or Markov Multi-Regime Sim</span>
+          <strong>Zero-Pipeline Data</strong>
+          <span>Live Adjusted Equities/ETFs CDN, Binance Vision, Coinbase &amp; CSV</span>
         </div>
         <div class="pipe-arrow">→</div>
         <div class="pipe-step">
           <span class="pipe-num">02</span>
-          <strong>Feature &amp; Regime</strong>
+          <strong>Point-in-Time Features</strong>
           <span>EMA, Wilder RSI/ATR/ADX, MACD, BB Squeeze, Lagged Donchian</span>
         </div>
         <div class="pipe-arrow">→</div>
         <div class="pipe-step">
           <span class="pipe-num">03</span>
-          <strong>5 Alpha Models</strong>
-          <span>Trend, Mean-Reversion, Breakout, Squeeze &amp; Regime Ensemble</span>
+          <strong>T+1 Open Execution</strong>
+          <span>Bar-T Close signals queue strictly for Bar-(T+1) Open fills</span>
         </div>
         <div class="pipe-arrow">→</div>
         <div class="pipe-step">
           <span class="pipe-num">04</span>
-          <strong>ATR Risk Engine</strong>
-          <span>Turtle Volatility Sizing + Max-Drawdown Circuit Breaker</span>
+          <strong>Microstructure Cost</strong>
+          <span>Commission + Half-Spread + Dynamic √Volume Market Impact</span>
         </div>
         <div class="pipe-arrow">→</div>
         <div class="pipe-step">
           <span class="pipe-num">05</span>
-          <strong>Execution &amp; OOS</strong>
-          <span>Fee + Slippage Fills, 70/30 Walk-Forward &amp; 250x Monte Carlo</span>
+          <strong>Statistical Audit</strong>
+          <span>Deflated Sharpe (DSR), 70/30 OOS, 3×3 Plateau &amp; 8 Invariants</span>
         </div>
       </div>
 
       <div class="guide-grid">
         <div class="guide-box">
-          <h3>🦀 Dual Rust Runtime (Server + WebAssembly)</h3>
-          <p><code>oxide-core</code> is a deterministic pure-Rust quant kernel with zero OS dependencies. Locally, <code>oxide-server</code> runs it inside a multi-threaded Tokio + Axum server. On GitHub Pages or Vercel, <code>oxide-wasm</code> compiles the exact same Rust crate to WebAssembly so backtests, Monte Carlo, and live paper trading execute directly in your browser at native speed.</p>
+          <h3>🌐 Zero-Pipeline Multi-Sector Real Market Data</h3>
+          <p>No database, Airflow, or ETL server to maintain. OxideQuant queries live split- and dividend-adjusted bars on demand across <strong>IT, Tech/Semis, Healthcare, Consumer, Broad ETFs, and 24/7 Crypto</strong> directly from CORS-enabled public market CDNs, backed by verified bundled historical snapshots and custom CSV / Twelve Data BYOK support.</p>
         </div>
         <div class="guide-box">
-          <h3>🛡 Volatility-Targeted ATR Position Sizing</h3>
-          <p>Fixed-dollar sizing blows up during volatility spikes. OxideQuant sizes every order inversely to Wilder's ATR: <code>Units = (Equity × Risk%) / (ATR × StopMult)</code>. High volatility automatically shrinks position exposure while quiet trends allow controlled compounding.</p>
+          <h3>⚖️ Real-World Microstructure &amp; Zero Look-Ahead</h3>
+          <p>Signals computed from <code>Bar[T].close</code> never fill at <code>Bar[T].close</code>; they enter a <code>PendingOrder</code> queue and fill at <code>Bar[T+1].open</code> plus half-spread and square-root volume impact. Overnight gaps below ATR stops fill honestly at the gapped open price.</p>
         </div>
         <div class="guide-box">
-          <h3>🔬 Anti-Overfitting: 70/30 Walk-Forward &amp; Monte Carlo</h3>
-          <p>Complex strategies often memorize historical noise. OxideQuant reserves the final <strong>30% of bars as an unseen Out-of-Sample window</strong> (shaded on the equity chart) and bootstraps <strong>250 resampled trade paths</strong> to expose 95th-percentile tail drawdowns.</p>
+          <h3>📉 Deflated Sharpe (DSR) &amp; 252 vs. 365 Annualization</h3>
+          <p>Equities &amp; ETFs annualize at <code>√252</code> trading days while 24/7 crypto annualizes at <code>√365.25</code>. Excess Sharpe subtracts the risk-free rate, and López de Prado's <strong>Deflated Sharpe Ratio (DSR %)</strong> adjusts for sample length, skewness, fat tails, and testing 5 strategies.</p>
         </div>
         <div class="guide-box">
-          <h3>📊 Reading Key Quant Tear-Sheet Metrics</h3>
-          <p><strong>Sharpe / Sortino:</strong> Risk-adjusted return (&gt;1.0 solid, &gt;1.5 institutional). <strong>Profit Factor:</strong> Gross wins ÷ gross losses (&gt;1.3 healthy). <strong>Alpha:</strong> Excess return over passive Buy &amp; Hold after realistic fee &amp; slippage deduction.</p>
+          <h3>📜 Open-Source Charting Attribution</h3>
+          <p>Financial time-series charts are powered by <strong>Lightweight Charts™ by TradingView</strong> (v5.4.0, licensed under the Apache License, Version 2.0; Copyright © TradingView, Inc. — <a href="https://www.tradingview.com/" target="_blank" rel="noopener" style="color:#38bdf8;">tradingview.com</a>).</p>
         </div>
       </div>
     </div>

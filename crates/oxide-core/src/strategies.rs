@@ -1,100 +1,59 @@
-use crate::domain::{
-    Candle, CatalogResponse, IndicatorPoint, MarketRegime, OpenPosition, RiskConfig, SignalAction,
-    StrategyId, StrategyMeta, StrategyParams, SymbolOption,
+use crate::types::{
+    Candle, ExecutionRiskConfig, IndicatorPoint, MarketRegime, OpenPosition, SignalAction,
+    StrategyId, StrategyMetadata, StrategyParameters,
 };
 
-pub fn default_catalog() -> CatalogResponse {
-    CatalogResponse {
-        engine_version: env!("CARGO_PKG_VERSION"),
-        strategies: strategy_catalog(),
-        default_params: StrategyParams::default(),
-        default_risk: RiskConfig::default(),
-        symbols: vec![
-            SymbolOption {
-                symbol: "BTC-USD",
-                name: "Bitcoin / USD",
-                kind: "Live Coinbase",
-            },
-            SymbolOption {
-                symbol: "ETH-USD",
-                name: "Ethereum / USD",
-                kind: "Live Coinbase",
-            },
-            SymbolOption {
-                symbol: "SOL-USD",
-                name: "Solana / USD",
-                kind: "Live Coinbase",
-            },
-            SymbolOption {
-                symbol: "QUANT-MULTI",
-                name: "Markov Multi-Regime Benchmark",
-                kind: "Synthetic Sim",
-            },
-            SymbolOption {
-                symbol: "QUANT-TREND",
-                name: "Momentum & Pullback Benchmark",
-                kind: "Synthetic Sim",
-            },
-            SymbolOption {
-                symbol: "QUANT-RANGE",
-                name: "Ornstein-Uhlenbeck Range Sim",
-                kind: "Synthetic Sim",
-            },
-        ],
-    }
-}
-
-pub fn strategy_catalog() -> Vec<StrategyMeta> {
+pub fn strategy_catalog() -> Vec<StrategyMetadata> {
     vec![
-        StrategyMeta {
+        StrategyMetadata {
             id: StrategyId::RegimeEnsemble,
             name: "Adaptive Regime Ensemble",
             category: "Multi-Regime Hybrid ★",
             summary: "Routes dynamically between negatively correlated Trend/Breakout and Mean-Reversion sub-models using Wilder's ADX, Bollinger Squeeze, and Macro SMA.",
-            entry_rule: "Trending Bull (ADX >= threshold): Donchian breakout or EMA crossover. Squeeze: MACD expansion. Ranging (ADX < threshold): Bollinger/RSI oversold reversal.",
-            exit_rule: "Ratcheting ATR trailing stop in directional trends; rapid profit-taking at the 20-SMA midline in range-bound regimes.",
-            expected_profile: "Win Rate 50-64% | Smoothest Blended Sharpe & Lowest Regime Drift",
+            entry_rule: "Trending Bull (ADX >= threshold): Donchian breakout or EMA crossover. Squeeze: MACD expansion. Ranging (ADX < threshold): Bollinger/RSI oversold bounce.",
+            exit_rule: "Queued for T+1 Open on EMA cross / channel exit, or intrabar ratcheting ATR trailing stop (trend) / 20-SMA midline (range).",
+            expected_profile: "Win Rate 50-64% | Smoothest Blended Sharpe Across Sector Regimes",
             ideal_regime: "All Regimes (Adaptive)",
         },
-        StrategyMeta {
+        StrategyMetadata {
             id: StrategyId::EmaRegime,
             name: "Dual EMA + Macro Regime",
             category: "Systematic Trend Following",
-            summary: "Captures sustained directional trends while filtering out secular bear-market whipsaws using a 120-bar macro moving average baseline.",
-            entry_rule: "Enter Long when Fast EMA crosses or reclaims above Slow EMA while Close trades above the Macro Regime SMA.",
-            exit_rule: "Exit on fresh Fast/Slow bearish EMA cross, macro regime breakdown, or ratcheting 2.2x ATR trailing stop.",
-            expected_profile: "Win Rate 40-50% | High Payoff Ratio (2.2x-3.5x Winners vs Losers)",
-            ideal_regime: "Sustained Bull Trends",
+            summary: "Captures sustained directional momentum while filtering out bear-market whipsaws via a 120-bar macro moving average filter.",
+            entry_rule: "Signal at bar T close when Fast EMA crosses or reclaims above Slow EMA above Macro SMA; executes at bar T+1 Open.",
+            exit_rule: "Exit at T+1 Open on bearish EMA cross / macro breakdown, or intrabar via ratcheting ATR trailing stop.",
+            expected_profile: "Win Rate 40-52% | High Payoff Ratio (2.2x-3.5x Winners vs Losers)",
+            ideal_regime: "Sustained Equities & Crypto Trends",
         },
-        StrategyMeta {
+        StrategyMetadata {
             id: StrategyId::BbRsiReversion,
             name: "Bollinger + RSI Reversion",
             category: "Statistical Mean Reversion",
-            summary: "Exploits short-horizon liquidity flushes by buying multi-sigma oversold dips in structurally healthy markets and exiting on mean snap-back.",
-            entry_rule: "Buy when Low pierces Lower Bollinger Band (Z-Score <= -1.85), Wilder's RSI is oversold, and a bullish stabilization candle prints.",
-            exit_rule: "Take profit at Bollinger Midline (20-SMA), RSI momentum recovery, 18-bar time-stop, or protective ATR hard stop.",
-            expected_profile: "Win Rate 64-78% | Short Holding Horizon & High Capital Efficiency",
-            ideal_regime: "Sideways / Range-Bound Markets",
+            summary: "Exploits short-horizon liquidity overreactions by buying multi-sigma oversold dips in structurally intact markets and exiting on mean snap-back.",
+            entry_rule: "Buy at T+1 Open after price pierces Lower Bollinger Band (or Z-Score <= -1.65) with oversold Wilder's RSI and bullish stabilization.",
+            exit_rule: "Take profit at 20-SMA Bollinger Midline, RSI recovery, 18-bar time-stop, or protective ATR hard stop.",
+            expected_profile: "Win Rate 62-78% | Short Holding Horizon & High Capital Efficiency",
+            ideal_regime: "Sideways / Mean-Reverting Equities & ETFs",
         },
-        StrategyMeta {
+        StrategyMetadata {
             id: StrategyId::DonchianTurtle,
             name: "Donchian ATR Breakout",
             category: "Momentum / Turtle System",
             summary: "Modernized Richard Dennis Turtle Trading channel breakout using lag-safe N-bar highs, RSI momentum confirmation, and ATR volatility sizing.",
-            entry_rule: "Enter Long when Close breaks above prior N-bar Donchian High with RSI confirming healthy momentum (50 < RSI < 78).",
+            entry_rule: "Enter at T+1 Open when Close breaks above prior N-bar Donchian High with healthy RSI momentum (50 < RSI < 78).",
             exit_rule: "Exit when Close drops below the Donchian Channel Midline or hits the ratcheting ATR trailing stop.",
             expected_profile: "Win Rate 38-52% | Captures Fat-Tail Asymmetric Breakouts",
-            ideal_regime: "Breakout Expansions",
+            ideal_regime: "Breakout Expansions (NVDA, BTC, Momentum Leaders)",
         },
-        StrategyMeta {
+        StrategyMetadata {
             id: StrategyId::MacdSqueeze,
             name: "MACD Volatility Squeeze",
             category: "Volatility Compression Breakout",
             summary: "Identifies low-volatility Bollinger Bandwidth compressions ('coiling springs') and enters as MACD histogram momentum expands upward.",
-            entry_rule: "Enter Long after recent Bollinger Bandwidth Squeeze (<82% of 50-bar avg) when MACD Histogram turns positive and expands above Fast EMA.",
-            exit_rule: "Exit when MACD Histogram turns negative below signal line with price losing Fast EMA, or via ratcheting ATR trailing stop.",
-            expected_profile: "Win Rate 46-58% | High Risk-Reward Post-Consolidation Explosions",
-            ideal_regime: "Volatility Compression -> Expansion",
+            entry_rule: "Enter at T+1 Open after Bollinger Bandwidth Squeeze (<84% of 50-bar mean) when MACD Histogram turns positive and expands above Fast EMA.",
+            exit_rule: "Exit when MACD Histogram flips negative below Fast EMA or hits ratcheting ATR trailing stop.",
+            expected_profile: "Win Rate 46-58% | High Risk-Reward Post-Consolidation Breakouts",
+            ideal_regime: "Earnings / Consolidation -> Trend Expansion",
         },
     ]
 }
@@ -104,8 +63,8 @@ pub fn evaluate_signal(
     idx: usize,
     candles: &[Candle],
     indicators: &[IndicatorPoint],
-    params: &StrategyParams,
-    risk: &RiskConfig,
+    params: &StrategyParameters,
+    risk: &ExecutionRiskConfig,
     open_pos: Option<&OpenPosition>,
 ) -> SignalAction {
     if idx < 3 || idx >= candles.len() {
@@ -116,25 +75,25 @@ pub fn evaluate_signal(
     }
 
     match strategy {
-        StrategyId::EmaRegime => eval_ema_regime(idx, candles, indicators, risk, open_pos),
+        StrategyId::EmaRegime => evaluate_ema_regime(idx, candles, indicators, risk, open_pos),
         StrategyId::BbRsiReversion => {
-            eval_bb_rsi_reversion(idx, candles, indicators, params, risk, open_pos)
+            evaluate_bb_rsi_reversion(idx, candles, indicators, params, risk, open_pos)
         }
         StrategyId::DonchianTurtle => {
-            eval_donchian_turtle(idx, candles, indicators, risk, open_pos)
+            evaluate_donchian_turtle(idx, candles, indicators, risk, open_pos)
         }
-        StrategyId::MacdSqueeze => eval_macd_squeeze(idx, candles, indicators, risk, open_pos),
+        StrategyId::MacdSqueeze => evaluate_macd_squeeze(idx, candles, indicators, risk, open_pos),
         StrategyId::RegimeEnsemble => {
-            eval_regime_ensemble(idx, candles, indicators, params, risk, open_pos)
+            evaluate_regime_ensemble(idx, candles, indicators, params, risk, open_pos)
         }
     }
 }
 
-fn eval_ema_regime(
+fn evaluate_ema_regime(
     idx: usize,
     candles: &[Candle],
     indicators: &[IndicatorPoint],
-    risk: &RiskConfig,
+    risk: &ExecutionRiskConfig,
     open_pos: Option<&OpenPosition>,
 ) -> SignalAction {
     let c = &candles[idx];
@@ -164,7 +123,7 @@ fn eval_ema_regime(
             if c.close < macro_sma * 0.965 {
                 return SignalAction::ExitLong {
                     reason: format!(
-                        "Macro regime breakdown (Close {:.2} < 96.5% of Regime SMA {:.2})",
+                        "Macro regime breakdown (Close {:.2} < 96.5% of Macro SMA {:.2})",
                         c.close, macro_sma
                     ),
                 };
@@ -195,8 +154,8 @@ fn eval_ema_regime(
         return SignalAction::EnterLong {
             reason,
             confidence: if fresh_cross { 0.84 } else { 0.74 },
-            stop_atr_mult: risk.atr_stop_mult,
-            target_atr_mult: None,
+            stop_atr_multiplier: risk.atr_stop_multiplier,
+            target_atr_multiplier: None,
             trailing_stop: true,
         };
     }
@@ -204,12 +163,12 @@ fn eval_ema_regime(
     SignalAction::Hold
 }
 
-fn eval_bb_rsi_reversion(
+fn evaluate_bb_rsi_reversion(
     idx: usize,
     candles: &[Candle],
     indicators: &[IndicatorPoint],
-    params: &StrategyParams,
-    risk: &RiskConfig,
+    params: &StrategyParameters,
+    risk: &ExecutionRiskConfig,
     open_pos: Option<&OpenPosition>,
 ) -> SignalAction {
     let c = &candles[idx];
@@ -243,20 +202,20 @@ fn eval_bb_rsi_reversion(
         return SignalAction::Hold;
     }
 
-    let no_freefall = ind.sma_regime.map(|m| c.close >= m * 0.90).unwrap_or(true);
+    let no_freefall = ind.sma_regime.map(|m| c.close >= m * 0.88).unwrap_or(true);
 
     let prev_ind = &indicators[idx - 1];
     let prev_pierced = prev_ind
         .bb_lower
-        .map(|p_low| candles[idx - 1].low <= p_low * 1.002)
+        .map(|p_low| candles[idx - 1].low <= p_low * 1.004)
         .unwrap_or(false);
-    let band_pierced = c.low <= bb_low * 1.002 || z <= -1.65 || prev_pierced;
+    let band_pierced = c.low <= bb_low * 1.004 || z <= -1.55 || prev_pierced;
     let prev_rsi_os = prev_ind
         .rsi
-        .map(|pr| pr <= params.rsi_oversold + 2.0)
+        .map(|pr| pr <= params.rsi_oversold + 3.0)
         .unwrap_or(false);
-    let rsi_oversold = rsi <= params.rsi_oversold + 4.0 || prev_rsi_os;
-    let below_mean = c.close < bb_mid * 0.993;
+    let rsi_oversold = rsi <= params.rsi_oversold + 5.0 || prev_rsi_os;
+    let below_mean = c.close < bb_mid * 0.994;
     let bullish_stabilization = c.close >= c.open;
 
     if no_freefall && below_mean && band_pierced && rsi_oversold && bullish_stabilization {
@@ -266,8 +225,8 @@ fn eval_bb_rsi_reversion(
                 rsi, z, bb_low
             ),
             confidence: 0.74 + (-z - 1.5).clamp(0.0, 0.21),
-            stop_atr_mult: risk.atr_stop_mult.max(1.8),
-            target_atr_mult: risk.take_profit_atr_mult.or(Some(3.2)),
+            stop_atr_multiplier: risk.atr_stop_multiplier.max(1.8),
+            target_atr_multiplier: risk.take_profit_atr_multiplier.or(Some(3.2)),
             trailing_stop: false,
         };
     }
@@ -275,11 +234,11 @@ fn eval_bb_rsi_reversion(
     SignalAction::Hold
 }
 
-fn eval_donchian_turtle(
+fn evaluate_donchian_turtle(
     idx: usize,
     candles: &[Candle],
     indicators: &[IndicatorPoint],
-    risk: &RiskConfig,
+    risk: &ExecutionRiskConfig,
     open_pos: Option<&OpenPosition>,
 ) -> SignalAction {
     let c = &candles[idx];
@@ -310,8 +269,8 @@ fn eval_donchian_turtle(
                 d_up, rsi
             ),
             confidence: 0.83,
-            stop_atr_mult: risk.atr_stop_mult,
-            target_atr_mult: None,
+            stop_atr_multiplier: risk.atr_stop_multiplier,
+            target_atr_multiplier: None,
             trailing_stop: true,
         };
     }
@@ -319,11 +278,11 @@ fn eval_donchian_turtle(
     SignalAction::Hold
 }
 
-fn eval_macd_squeeze(
+fn evaluate_macd_squeeze(
     idx: usize,
     candles: &[Candle],
     indicators: &[IndicatorPoint],
-    risk: &RiskConfig,
+    risk: &ExecutionRiskConfig,
     open_pos: Option<&OpenPosition>,
 ) -> SignalAction {
     let c = &candles[idx];
@@ -348,8 +307,7 @@ fn eval_macd_squeeze(
         return SignalAction::Hold;
     }
 
-    // Check if any of the last 4 bars was in a Bollinger Bandwidth Squeeze
-    let recent_squeeze = (idx.saturating_sub(3)..=idx).any(|k| indicators[k].is_squeeze);
+    let recent_squeeze = (idx.saturating_sub(4)..=idx).any(|k| indicators[k].is_squeeze);
     let macro_ok = ind.sma_regime.map(|m| c.close >= m * 0.97).unwrap_or(true);
     let rsi = ind.rsi.unwrap_or(55.0);
 
@@ -368,8 +326,8 @@ fn eval_macd_squeeze(
                 fast
             ),
             confidence: 0.81,
-            stop_atr_mult: risk.atr_stop_mult,
-            target_atr_mult: None,
+            stop_atr_multiplier: risk.atr_stop_multiplier,
+            target_atr_multiplier: None,
             trailing_stop: true,
         };
     }
@@ -377,12 +335,12 @@ fn eval_macd_squeeze(
     SignalAction::Hold
 }
 
-fn eval_regime_ensemble(
+fn evaluate_regime_ensemble(
     idx: usize,
     candles: &[Candle],
     indicators: &[IndicatorPoint],
-    params: &StrategyParams,
-    risk: &RiskConfig,
+    params: &StrategyParameters,
+    risk: &ExecutionRiskConfig,
     open_pos: Option<&OpenPosition>,
 ) -> SignalAction {
     let c = &candles[idx];
@@ -419,7 +377,7 @@ fn eval_regime_ensemble(
             }
             return SignalAction::Hold;
         }
-        return eval_bb_rsi_reversion(idx, candles, indicators, params, risk, Some(pos));
+        return evaluate_bb_rsi_reversion(idx, candles, indicators, params, risk, Some(pos));
     }
 
     match ind.regime {
@@ -427,16 +385,16 @@ fn eval_regime_ensemble(
             if let SignalAction::EnterLong {
                 reason,
                 confidence,
-                stop_atr_mult,
-                target_atr_mult,
+                stop_atr_multiplier,
+                target_atr_multiplier,
                 trailing_stop,
-            } = eval_donchian_turtle(idx, candles, indicators, risk, None)
+            } = evaluate_donchian_turtle(idx, candles, indicators, risk, None)
             {
                 return SignalAction::EnterLong {
                     reason: format!("[Bull Trend ADX {:.1}] {}", ind.adx.unwrap_or(25.0), reason),
                     confidence: (confidence + 0.05).min(0.95),
-                    stop_atr_mult,
-                    target_atr_mult,
+                    stop_atr_multiplier,
+                    target_atr_multiplier,
                     trailing_stop,
                 };
             }
@@ -444,16 +402,16 @@ fn eval_regime_ensemble(
             if let SignalAction::EnterLong {
                 reason,
                 confidence,
-                stop_atr_mult,
-                target_atr_mult,
+                stop_atr_multiplier,
+                target_atr_multiplier,
                 trailing_stop,
-            } = eval_ema_regime(idx, candles, indicators, risk, None)
+            } = evaluate_ema_regime(idx, candles, indicators, risk, None)
             {
                 return SignalAction::EnterLong {
                     reason: format!("[Bull Trend ADX {:.1}] {}", ind.adx.unwrap_or(25.0), reason),
                     confidence,
-                    stop_atr_mult,
-                    target_atr_mult,
+                    stop_atr_multiplier,
+                    target_atr_multiplier,
                     trailing_stop,
                 };
             }
@@ -463,16 +421,16 @@ fn eval_regime_ensemble(
             if let SignalAction::EnterLong {
                 reason,
                 confidence,
-                stop_atr_mult,
-                target_atr_mult,
+                stop_atr_multiplier,
+                target_atr_multiplier,
                 trailing_stop,
-            } = eval_macd_squeeze(idx, candles, indicators, risk, None)
+            } = evaluate_macd_squeeze(idx, candles, indicators, risk, None)
             {
                 return SignalAction::EnterLong {
                     reason: format!("[Coiling Squeeze] {}", reason),
                     confidence: (confidence + 0.04).min(0.94),
-                    stop_atr_mult,
-                    target_atr_mult,
+                    stop_atr_multiplier,
+                    target_atr_multiplier,
                     trailing_stop,
                 };
             }
@@ -482,16 +440,16 @@ fn eval_regime_ensemble(
             if let SignalAction::EnterLong {
                 reason,
                 confidence,
-                stop_atr_mult,
-                target_atr_mult,
+                stop_atr_multiplier,
+                target_atr_multiplier,
                 trailing_stop,
-            } = eval_bb_rsi_reversion(idx, candles, indicators, params, risk, None)
+            } = evaluate_bb_rsi_reversion(idx, candles, indicators, params, risk, None)
             {
                 return SignalAction::EnterLong {
                     reason: format!("[Ranging ADX {:.1}] {}", ind.adx.unwrap_or(16.0), reason),
                     confidence,
-                    stop_atr_mult,
-                    target_atr_mult,
+                    stop_atr_multiplier,
+                    target_atr_multiplier,
                     trailing_stop,
                 };
             }
@@ -499,15 +457,15 @@ fn eval_regime_ensemble(
         }
         MarketRegime::TrendingBear | MarketRegime::HighVolatility => {
             if let (Some(rsi), Some(z), Some(bb_low)) = (ind.rsi, ind.z_score, ind.bb_lower) {
-                if rsi <= 22.0 && z <= -2.30 && c.close > c.open {
+                if rsi <= 24.0 && z <= -2.15 && c.close > c.open {
                     return SignalAction::EnterLong {
                         reason: format!(
                             "[Defensive Capitulation] Extreme RSI {:.1} & Z {:.2}σ below BB {:.2}",
                             rsi, z, bb_low
                         ),
                         confidence: 0.72,
-                        stop_atr_mult: 1.6,
-                        target_atr_mult: Some(2.4),
+                        stop_atr_multiplier: 1.7,
+                        target_atr_multiplier: Some(2.6),
                         trailing_stop: false,
                     };
                 }

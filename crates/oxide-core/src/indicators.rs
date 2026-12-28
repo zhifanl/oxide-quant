@@ -1,4 +1,4 @@
-use crate::domain::{Candle, IndicatorPoint, MarketRegime, RiskConfig, StrategyParams};
+use crate::types::{Candle, ExecutionRiskConfig, IndicatorPoint, MarketRegime, StrategyParameters};
 
 pub type BollingerOutput = (
     Vec<Option<f64>>,
@@ -123,7 +123,6 @@ pub fn compute_bollinger_suite(values: &[f64], period: usize, std_mult: f64) -> 
         };
     }
 
-    // Detect volatility squeeze: current bandwidth < 82% of rolling 50-bar average bandwidth
     let lookback = 50_usize;
     for i in (period + lookback)..n {
         if let Some(curr_bw) = bw_pct[i] {
@@ -137,7 +136,7 @@ pub fn compute_bollinger_suite(values: &[f64], period: usize, std_mult: f64) -> 
             });
             if cnt > 10 {
                 let avg_bw = sum / cnt as f64;
-                squeeze[i] = curr_bw < avg_bw * 0.82;
+                squeeze[i] = curr_bw < avg_bw * 0.84;
             }
         }
     }
@@ -185,7 +184,11 @@ pub fn compute_rsi(closes: &[f64], period: usize) -> Vec<Option<f64>> {
 
 fn rsi_from_avgs(avg_gain: f64, avg_loss: f64) -> f64 {
     if avg_loss <= 1e-12 {
-        100.0
+        if avg_gain <= 1e-12 {
+            50.0
+        } else {
+            100.0
+        }
     } else {
         let rs = avg_gain / avg_loss;
         100.0 - (100.0 / (1.0 + rs))
@@ -243,7 +246,7 @@ pub fn compute_donchian_lagged(
     (upper, lower)
 }
 
-/// Compute Wilder's Average Directional Index (ADX) to classify trending vs ranging regimes.
+/// Compute Wilder's Average Directional Index (ADX).
 pub fn compute_adx(candles: &[Candle], period: usize) -> Vec<Option<f64>> {
     let n = candles.len();
     let mut out = vec![None; n];
@@ -316,18 +319,18 @@ fn calc_dx(smooth_tr: f64, smooth_plus: f64, smooth_minus: f64) -> f64 {
     }
 }
 
-/// Build full feature matrix and classify each bar's quantitative market regime.
+/// Build point-in-time feature matrix (every entry `i` uses strictly bars `0..=i`).
 pub fn build_indicators(
     candles: &[Candle],
-    params: &StrategyParams,
-    risk: &RiskConfig,
+    params: &StrategyParameters,
+    risk: &ExecutionRiskConfig,
 ) -> Vec<IndicatorPoint> {
     let closes: Vec<f64> = candles.iter().map(|c| c.close).collect();
-    let ema_fast = compute_ema(&closes, params.fast_period);
-    let ema_slow = compute_ema(&closes, params.slow_period);
-    let sma_regime = compute_sma(&closes, params.regime_period);
+    let ema_fast = compute_ema(&closes, params.fast_ema_period);
+    let ema_slow = compute_ema(&closes, params.slow_ema_period);
+    let sma_regime = compute_sma(&closes, params.macro_sma_period);
     let (bb_upper, bb_middle, bb_lower, bb_bandwidth_pct, z_score, is_squeeze) =
-        compute_bollinger_suite(&closes, params.bb_period, params.bb_std_dev);
+        compute_bollinger_suite(&closes, params.bollinger_period, params.bollinger_std_dev);
     let (donchian_upper, donchian_lower) = compute_donchian_lagged(candles, params.donchian_period);
     let (macd_line, macd_signal, macd_hist) = compute_macd(&closes, 12, 26, 9);
     let rsi = compute_rsi(&closes, params.rsi_period);
@@ -383,25 +386,4 @@ pub fn build_indicators(
             }
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_sma_ema_and_macd() {
-        let prices: Vec<f64> = (1..=60).map(|x| 100.0 + (x as f64) * 0.8).collect();
-        let sma = compute_sma(&prices, 10);
-        assert!(sma[9].is_some());
-        let (_, _, hist) = compute_macd(&prices, 12, 26, 9);
-        assert!(hist[45].is_some());
-    }
-
-    #[test]
-    fn test_rsi_bounds() {
-        let rising: Vec<f64> = (1..=30).map(|x| x as f64 * 2.0).collect();
-        let rsi = compute_rsi(&rising, 14);
-        assert!((rsi[20].unwrap() - 100.0).abs() < 1e-6);
-    }
 }

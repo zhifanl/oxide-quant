@@ -47,6 +47,7 @@ fi
 rm -rf dist
 mkdir -p dist/pkg
 cp web/index.html web/styles.css web/app.js dist/
+cp -r web/vendor web/data dist/
 touch dist/.nojekyll
 
 wasm-bindgen \

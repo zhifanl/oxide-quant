@@ -1,9 +1,10 @@
 use oxide_core::{
     backtest::{compare_all_strategies, run_backtest},
     broker::PaperBroker,
-    domain::{Candle, LiveFeedMode, RiskConfig, StrategyId, StrategyParams},
-    strategies::default_catalog,
-    synthetic::{default_seed_for, generate_synthetic_candles},
+    catalog::default_catalog,
+    stress_scenarios::{default_seed_for, generate_stress_scenario_candles},
+    types::{Candle, ExecutionRiskConfig, LiveFeedMode, StrategyId, StrategyParameters},
+    validation::run_engine_validation_suite,
 };
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
@@ -16,9 +17,9 @@ struct WasmBacktestInput {
     candles: Vec<Candle>,
     strategy_id: StrategyId,
     #[serde(default)]
-    params: StrategyParams,
+    params: StrategyParameters,
     #[serde(default)]
-    risk: RiskConfig,
+    risk: ExecutionRiskConfig,
 }
 
 #[derive(Deserialize)]
@@ -28,9 +29,9 @@ struct WasmCompareInput {
     data_source: String,
     candles: Vec<Candle>,
     #[serde(default)]
-    params: StrategyParams,
+    params: StrategyParameters,
     #[serde(default)]
-    risk: RiskConfig,
+    risk: ExecutionRiskConfig,
 }
 
 #[derive(Deserialize)]
@@ -42,9 +43,9 @@ struct WasmBrokerInit {
     #[serde(default = "default_strategy")]
     strategy_id: StrategyId,
     #[serde(default)]
-    params: StrategyParams,
+    params: StrategyParameters,
     #[serde(default)]
-    risk: RiskConfig,
+    risk: ExecutionRiskConfig,
     seed: Option<u64>,
 }
 
@@ -53,8 +54,8 @@ struct WasmBrokerConfigUpdate {
     strategy_id: Option<StrategyId>,
     feed_mode: Option<LiveFeedMode>,
     speed_multiplier: Option<u32>,
-    params: Option<StrategyParams>,
-    risk: Option<RiskConfig>,
+    params: Option<StrategyParameters>,
+    risk: Option<ExecutionRiskConfig>,
 }
 
 fn default_strategy() -> StrategyId {
@@ -67,20 +68,25 @@ pub fn wasm_catalog_json() -> String {
 }
 
 #[wasm_bindgen]
-pub fn wasm_generate_synthetic_json(
-    symbol: &str,
+pub fn wasm_run_validation_suite_json() -> String {
+    serde_json::to_string(&run_engine_validation_suite()).unwrap_or_else(|_| "{}".to_string())
+}
+
+#[wasm_bindgen]
+pub fn wasm_generate_stress_candles_json(
+    scenario: &str,
     timeframe: &str,
     limit: usize,
     seed: f64,
     anchor_ts: f64,
 ) -> String {
-    let upper = symbol.to_uppercase();
+    let upper = scenario.to_uppercase();
     let opt_seed = if seed > 0.0 { Some(seed as u64) } else { None };
     let actual_seed = opt_seed.unwrap_or_else(|| default_seed_for(&upper, timeframe));
-    let candles = generate_synthetic_candles(
+    let candles = generate_stress_scenario_candles(
         &upper,
         timeframe,
-        limit.clamp(120, 600),
+        limit.clamp(120, 800),
         actual_seed,
         anchor_ts as i64,
     );

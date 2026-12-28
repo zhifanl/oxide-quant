@@ -1,4 +1,4 @@
-mod exchange;
+mod market_provider;
 
 use axum::{
     extract::State,
@@ -7,16 +7,17 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use exchange::{fetch_live_spot_price, load_market_candles};
+use market_provider::{fetch_live_spot_price, load_market_candles};
 use oxide_core::{
     backtest::{compare_all_strategies, run_backtest},
     broker::{LiveBotSnapshot, PaperBroker},
-    domain::{
-        BacktestResult, CatalogResponse, LiveFeedMode, RiskConfig, StrategyComparisonResult,
-        StrategyId, StrategyParams,
+    catalog::default_catalog,
+    stress_scenarios::default_seed_for,
+    types::{
+        BacktestResult, Candle, CatalogResponse, EngineValidationReport, ExecutionRiskConfig,
+        LiveFeedMode, StrategyComparisonResult, StrategyId, StrategyParameters,
     },
-    strategies::default_catalog,
-    synthetic::default_seed_for,
+    validation::run_engine_validation_suite,
 };
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
@@ -28,6 +29,9 @@ use tower_http::cors::CorsLayer;
 const INDEX_HTML_EMBED: &str = include_str!("../../../web/index.html");
 const STYLES_CSS_EMBED: &str = include_str!("../../../web/styles.css");
 const APP_JS_EMBED: &str = include_str!("../../../web/app.js");
+const LWC_JS_EMBED: &str =
+    include_str!("../../../web/vendor/lightweight-charts.standalone.production.js");
+const SNAPSHOTS_JSON_EMBED: &str = include_str!("../../../web/data/real_snapshots.json");
 
 #[derive(Clone)]
 struct AppState {
@@ -51,12 +55,15 @@ struct BacktestRequest {
     #[serde(default = "default_limit")]
     limit: usize,
     seed: Option<u64>,
+    twelve_data_key: Option<String>,
+    custom_candles: Option<Vec<Candle>>,
+    custom_source: Option<String>,
     #[serde(default = "default_strategy")]
     strategy_id: StrategyId,
     #[serde(default)]
-    params: StrategyParams,
+    params: StrategyParameters,
     #[serde(default)]
-    risk: RiskConfig,
+    risk: ExecutionRiskConfig,
 }
 
 #[derive(Deserialize)]
@@ -68,10 +75,13 @@ struct CompareRequest {
     #[serde(default = "default_limit")]
     limit: usize,
     seed: Option<u64>,
+    twelve_data_key: Option<String>,
+    custom_candles: Option<Vec<Candle>>,
+    custom_source: Option<String>,
     #[serde(default)]
-    params: StrategyParams,
+    params: StrategyParameters,
     #[serde(default)]
-    risk: RiskConfig,
+    risk: ExecutionRiskConfig,
 }
 
 #[derive(Deserialize)]
@@ -82,18 +92,19 @@ struct LiveControlRequest {
     strategy_id: Option<StrategyId>,
     feed_mode: Option<LiveFeedMode>,
     speed_multiplier: Option<u32>,
-    params: Option<StrategyParams>,
-    risk: Option<RiskConfig>,
+    twelve_data_key: Option<String>,
+    params: Option<StrategyParameters>,
+    risk: Option<ExecutionRiskConfig>,
 }
 
 fn default_symbol() -> String {
-    "BTC-USD".to_string()
+    "SPY".to_string()
 }
 fn default_timeframe() -> String {
-    "1h".to_string()
+    "1d".to_string()
 }
 fn default_limit() -> usize {
-    360
+    400
 }
 fn default_strategy() -> StrategyId {
     StrategyId::RegimeEnsemble
@@ -103,7 +114,7 @@ fn default_strategy() -> StrategyId {
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
     let http_client = reqwest::Client::builder()
-        .user_agent("OxideQuant-Rust-Engine/0.2")
+        .user_agent("OxideQuant-Rust-Engine/1.0")
         .build()
         .expect("Failed to build HTTP client");
 
@@ -119,16 +130,23 @@ async fn main() {
         )
         .init();
 
-    tracing::info!("Initializing OxideQuant v0.2 paper-trading broker...");
-    let init_ds = load_market_candles(&http_client, "BTC-USD", "1h", 180, None).await;
+    tracing::info!("Running 8-point quantitative engine validation audit...");
+    let audit = run_engine_validation_suite();
+    tracing::info!(
+        "Engine audit passed: {}/{} industry-standard checks",
+        audit.passed_count,
+        audit.total_checks
+    );
+
+    let init_ds = load_market_candles(&http_client, "BTC-USD", "1h", 200, None, None).await;
     let broker = PaperBroker::new(
         init_ds.symbol,
         init_ds.timeframe,
         init_ds.source,
         init_ds.candles,
         StrategyId::RegimeEnsemble,
-        StrategyParams::default(),
-        RiskConfig::default(),
+        StrategyParameters::default(),
+        ExecutionRiskConfig::default(),
         default_seed_for("BTC-USD", "1h"),
     );
     let live_bot = Arc::new(RwLock::new(broker));
@@ -143,8 +161,14 @@ async fn main() {
         .route("/", get(serve_index))
         .route("/styles.css", get(serve_css))
         .route("/app.js", get(serve_js))
+        .route(
+            "/vendor/lightweight-charts.standalone.production.js",
+            get(serve_lwc_js),
+        )
+        .route("/data/real_snapshots.json", get(serve_snapshots_json))
         .route("/api/health", get(api_health))
         .route("/api/catalog", get(api_catalog))
+        .route("/api/validate", get(api_validate))
         .route("/api/backtest", post(api_backtest))
         .route("/api/compare", post(api_compare))
         .route("/api/live/status", get(api_live_status))
@@ -171,15 +195,16 @@ async fn main() {
 }
 
 async fn run_headless_cli(client: &reqwest::Client, args: &[String]) {
-    let symbol = flag_value(args, "--symbol").unwrap_or_else(|| "QUANT-MULTI".to_string());
-    let timeframe = flag_value(args, "--timeframe").unwrap_or_else(|| "1h".to_string());
+    let symbol = flag_value(args, "--symbol").unwrap_or_else(|| "SPY".to_string());
+    let timeframe = flag_value(args, "--timeframe").unwrap_or_else(|| "1d".to_string());
     let limit: usize = flag_value(args, "--limit")
         .and_then(|v| v.parse().ok())
         .unwrap_or(400);
 
-    let ds = load_market_candles(client, &symbol, &timeframe, limit, Some(42)).await;
-    let params = StrategyParams::default();
-    let risk = RiskConfig::default();
+    let audit = run_engine_validation_suite();
+    let ds = load_market_candles(client, &symbol, &timeframe, limit, Some(42), None).await;
+    let params = StrategyParameters::default();
+    let risk = ExecutionRiskConfig::default();
     let cmp = compare_all_strategies(
         &ds.symbol,
         &ds.timeframe,
@@ -189,42 +214,56 @@ async fn run_headless_cli(client: &reqwest::Client, args: &[String]) {
         &risk,
     );
 
-    println!("==========================================================================================");
+    println!("==================================================================================================");
     println!(
-        " OXIDEQUANT v{} — HEADLESS QUANTITATIVE RESEARCH REPORT",
+        " OXIDEQUANT v{} — INSTITUTIONAL QUANTITATIVE RESEARCH REPORT",
         env!("CARGO_PKG_VERSION")
     );
     println!(
-        " Market: {} ({}) | Bars: {} | Source: {}",
+        " Validation Suite: {}/{} PASSED | Execution: T+1 Next-Bar Open + Spread & Sqrt Volume Impact",
+        audit.passed_count, audit.total_checks
+    );
+    println!(
+        " Market: {} — {} ({}) | Bars: {} | Source: {}",
         cmp.symbol,
+        cmp.instrument_name,
         cmp.timeframe,
         ds.candles.len(),
         cmp.data_source
     );
     println!(
-        " Buy & Hold Benchmark: {:+.2}% | Capital: ${:.0} | Friction: {:.0}+{:.0} bps",
-        cmp.benchmark_return_pct, risk.initial_capital, risk.fee_bps, risk.slippage_bps
+        " Buy & Hold Benchmark: {:+.2}% | Capital: ${:.0} | Rf: {:.1}% | Fee+Spread: {:.1}+{:.1} bps",
+        cmp.benchmark_return_pct,
+        risk.initial_capital,
+        risk.risk_free_rate_pct,
+        risk.commission_bps,
+        risk.spread_bps
     );
-    println!("==========================================================================================");
+    println!("==================================================================================================");
     println!(
-        "{:<4} {:<27} {:>10} {:>9} {:>8} {:>9} {:>9} {:>8}",
-        "Rank", "Strategy", "Net Ret", "Sharpe", "Max DD", "WinRate", "OOS Shp", "Trades"
+        "{:<4} {:<27} {:>9} {:>8} {:>8} {:>8} {:>8} {:>8} {:>7}",
+        "Rank", "Strategy", "Net Ret", "Sharpe", "DSR%", "Max DD", "WinRate", "OOS Shp", "Trades"
     );
-    println!("------------------------------------------------------------------------------------------");
+    println!("--------------------------------------------------------------------------------------------------");
     for (idx, e) in cmp.entries.iter().enumerate() {
         println!(
-            "#{:<3} {:<27} {:>+9.2}% {:>9.2} {:>7.2}% {:>8.1}% {:>9.2} {:>8}",
+            "#{:<3} {:<27} {:>+8.2}% {:>8.2} {:>7.1}% {:>7.2}% {:>7.1}% {:>8.2} {:>7}",
             idx + 1,
             e.strategy_name,
             e.metrics.total_return_pct,
             e.metrics.sharpe_ratio,
+            e.metrics.deflated_sharpe_pct,
             e.metrics.max_drawdown_pct,
             e.metrics.win_rate_pct,
             e.oos_sharpe,
             e.metrics.total_trades
         );
     }
-    println!("==========================================================================================");
+    println!("==================================================================================================");
+
+    if !audit.all_passed {
+        std::process::exit(1);
+    }
 }
 
 fn flag_value(args: &[String], flag: &str) -> Option<String> {
@@ -250,7 +289,7 @@ fn spawn_live_worker(state: Arc<RwLock<PaperBroker>>, client: reqwest::Client) {
             }
 
             match feed_mode {
-                LiveFeedMode::SimulatedAccel => {
+                LiveFeedMode::SimulatedTicks => {
                     let delay_ms = (1200 / speed as u64).max(80);
                     sleep(Duration::from_millis(delay_ms)).await;
                     let mut guard = state.write().await;
@@ -258,8 +297,8 @@ fn spawn_live_worker(state: Arc<RwLock<PaperBroker>>, client: reqwest::Client) {
                         guard.step_simulated(false);
                     }
                 }
-                LiveFeedMode::CoinbaseLive => {
-                    sleep(Duration::from_millis(2000)).await;
+                LiveFeedMode::LiveExchangeQuote => {
+                    sleep(Duration::from_millis(2500)).await;
                     let spot = fetch_live_spot_price(&client, &symbol).await;
                     let mut guard = state.write().await;
                     if !guard.running {
@@ -307,6 +346,31 @@ async fn serve_js() -> Response {
         .into_response()
 }
 
+async fn serve_lwc_js() -> Response {
+    let js = tokio::fs::read_to_string("web/vendor/lightweight-charts.standalone.production.js")
+        .await
+        .unwrap_or_else(|_| LWC_JS_EMBED.to_string());
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        js,
+    )
+        .into_response()
+}
+
+async fn serve_snapshots_json() -> Response {
+    let json = tokio::fs::read_to_string("web/data/real_snapshots.json")
+        .await
+        .unwrap_or_else(|_| SNAPSHOTS_JSON_EMBED.to_string());
+    (
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        json,
+    )
+        .into_response()
+}
+
 async fn api_health() -> Json<HealthResponse> {
     Json(HealthResponse {
         status: "ok",
@@ -319,16 +383,36 @@ async fn api_catalog() -> Json<CatalogResponse> {
     Json(default_catalog())
 }
 
+async fn api_validate() -> Json<EngineValidationReport> {
+    Json(run_engine_validation_suite())
+}
+
 async fn api_backtest(
     State(state): State<AppState>,
     Json(req): Json<BacktestRequest>,
 ) -> Json<BacktestResult> {
+    if let Some(candles) = req.custom_candles.filter(|c| c.len() >= 30) {
+        let src = req
+            .custom_source
+            .unwrap_or_else(|| "Uploaded Custom OHLCV CSV".to_string());
+        return Json(run_backtest(
+            &req.symbol,
+            &req.timeframe,
+            &src,
+            &candles,
+            req.strategy_id,
+            &req.params,
+            &req.risk,
+        ));
+    }
+
     let dataset = load_market_candles(
         &state.http_client,
         &req.symbol,
         &req.timeframe,
         req.limit,
         req.seed,
+        req.twelve_data_key.as_deref(),
     )
     .await;
 
@@ -347,12 +431,27 @@ async fn api_compare(
     State(state): State<AppState>,
     Json(req): Json<CompareRequest>,
 ) -> Json<StrategyComparisonResult> {
+    if let Some(candles) = req.custom_candles.filter(|c| c.len() >= 30) {
+        let src = req
+            .custom_source
+            .unwrap_or_else(|| "Uploaded Custom OHLCV CSV".to_string());
+        return Json(compare_all_strategies(
+            &req.symbol,
+            &req.timeframe,
+            &src,
+            &candles,
+            &req.params,
+            &req.risk,
+        ));
+    }
+
     let dataset = load_market_candles(
         &state.http_client,
         &req.symbol,
         &req.timeframe,
         req.limit,
         req.seed,
+        req.twelve_data_key.as_deref(),
     )
     .await;
 
@@ -375,7 +474,6 @@ async fn api_live_control(
     State(state): State<AppState>,
     Json(req): Json<LiveControlRequest>,
 ) -> Result<Json<LiveBotSnapshot>, (StatusCode, String)> {
-    // Pre-fetch dataset outside write lock if symbol/timeframe reset is requested
     let needs_reload = match req.action.as_str() {
         "reset" => true,
         "configure" => {
@@ -408,7 +506,17 @@ async fn api_live_control(
                     .unwrap_or_else(|| guard.timeframe.clone()),
             )
         };
-        Some(load_market_candles(&state.http_client, &target_sym, &target_tf, 180, None).await)
+        Some(
+            load_market_candles(
+                &state.http_client,
+                &target_sym,
+                &target_tf,
+                200,
+                None,
+                req.twelve_data_key.as_deref(),
+            )
+            .await,
+        )
     } else {
         None
     };

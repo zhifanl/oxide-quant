@@ -35,8 +35,8 @@ jobs:
       - name: Run unit & quantitative invariant tests
         run: cargo test --workspace
 
-      - name: Run headless CLI quantitative benchmark smoke test
-        run: cargo run -p oxide-server -- --cli --symbol QUANT-MULTI --timeframe 1h --limit 360
+      - name: Run headless CLI quantitative benchmark & 8-point audit on real SPY data
+        run: cargo run -p oxide-server -- --cli --symbol SPY --timeframe 1d --limit 400
 
       - name: Verify WebAssembly bundle build
         run: bash ./scripts/build-wasm.sh

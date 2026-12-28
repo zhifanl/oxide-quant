@@ -1,8 +1,10 @@
 pub mod analytics;
 pub mod backtest;
 pub mod broker;
-pub mod domain;
+pub mod catalog;
 pub mod indicators;
 pub mod prng;
 pub mod strategies;
-pub mod synthetic;
+pub mod stress_scenarios;
+pub mod types;
+pub mod validation;

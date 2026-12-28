@@ -1,25 +1,32 @@
 (() => {
+  const LWC = window.LightweightCharts;
+
   const state = {
     runtimeMode: "detecting", // "server" | "wasm"
     wasm: null,
     wasmBroker: null,
     wasmCandleCache: new Map(),
+    bundledSnapshots: null,
     wasmLiveLoopTimer: null,
     activeTab: "lab",
     catalog: null,
-    symbol: "BTC-USD",
-    timeframe: "1h",
-    limit: 360,
+    symbol: "SPY",
+    timeframe: "1d",
+    limit: 400,
     seed: null,
+    customCandles: null,
+    customSource: null,
+    twelveDataKey: localStorage.getItem("oxide_td_api_key") || "",
     strategyId: "regime_ensemble",
-    zoomBars: 200,
     tradeFilter: "all",
+    colorblindSafe: false,
+    equityLogScale: false,
     backtestResult: null,
     arenaResult: null,
+    validationReport: null,
     liveSnapshot: null,
-    hoverPriceIdx: null,
-    hoverEquityIdx: null,
     serverPollTimer: null,
+    charts: {},
   };
 
   const STRAT_COLORS = {
@@ -30,9 +37,12 @@
     macd_squeeze: "#ec4899",
   };
 
-  const TF_SECONDS = { "15m": 900, "1h": 3600, "6h": 21600, "1d": 86400 };
+  const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
   const $ = (id) => document.getElementById(id);
+
+  const posHex = () => (state.colorblindSafe ? "#38bdf8" : "#10b981");
+  const negHex = () => (state.colorblindSafe ? "#fb923c" : "#f43f5e");
 
   const fmtUsd = (v, digits = 2) => {
     if (v == null || Number.isNaN(v)) return "—";
@@ -45,7 +55,7 @@
 
   const fmtPrice = (v) => {
     if (v == null || Number.isNaN(v)) return "—";
-    const digits = v >= 1000 ? 2 : v >= 10 ? 3 : 4;
+    const digits = v >= 1000 ? 2 : v >= 10 ? 2 : 4;
     return `$${v.toLocaleString("en-US", {
       minimumFractionDigits: digits,
       maximumFractionDigits: digits,
@@ -61,6 +71,9 @@
   const fmtTime = (ts) => {
     if (!ts) return "—";
     const d = new Date(ts * 1000);
+    if (state.timeframe === "1d") {
+      return d.toISOString().slice(0, 10);
+    }
     return d.toLocaleString("en-US", {
       month: "short",
       day: "2-digit",
@@ -70,10 +83,9 @@
     });
   };
 
-  /* =================== DUAL RUNTIME ENGINE ADAPTER =================== */
+  /* =================== DUAL RUNTIME & ZERO-PIPELINE DATA =================== */
 
   async function initRuntimeEngine() {
-    // 1. Probe Native Rust Axum Server first
     try {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 1400);
@@ -86,16 +98,19 @@
           const badge = $("runtime-badge");
           badge.textContent = "🦀 NATIVE RUST SERVER";
           badge.classList.remove("wasm");
-          const catRes = await fetch("./api/catalog");
+          const [catRes, valRes] = await Promise.all([
+            fetch("./api/catalog"),
+            fetch("./api/validate"),
+          ]);
           state.catalog = await catRes.json();
+          state.validationReport = await valRes.json();
           return;
         }
       }
     } catch (_) {
-      // Not served by Axum backend; boot Browser WebAssembly Engine
+      // Static hosting detected -> boot Browser Rust WebAssembly Engine
     }
 
-    // 2. Boot Browser Rust WebAssembly Engine (`./pkg/oxide_wasm.js`)
     const wasmMod = await import("./pkg/oxide_wasm.js");
     await wasmMod.default();
     state.wasm = wasmMod;
@@ -106,15 +121,15 @@
     badge.classList.add("wasm");
 
     state.catalog = JSON.parse(wasmMod.wasm_catalog_json());
+    state.validationReport = JSON.parse(wasmMod.wasm_run_validation_suite_json());
 
-    // Initialize stateful WASM PaperBroker
-    const ds = await loadWasmMarketDataset(state.symbol, state.timeframe, 180, null);
+    const liveInitDs = await loadWasmMarketDataset("BTC-USD", "1h", 200);
     state.wasmBroker = new wasmMod.WasmPaperBroker(
       JSON.stringify({
-        symbol: ds.symbol,
-        timeframe: ds.timeframe,
-        data_source: ds.source,
-        candles: ds.candles,
+        symbol: liveInitDs.symbol,
+        timeframe: liveInitDs.timeframe,
+        data_source: liveInitDs.source,
+        candles: liveInitDs.candles,
         strategy_id: state.strategyId,
         params: readParamsFromUI(),
         risk: readRiskFromUI(),
@@ -123,110 +138,266 @@
     state.liveSnapshot = JSON.parse(state.wasmBroker.snapshot_json());
   }
 
-  async function loadWasmMarketDataset(symbol, timeframe, limit, seed) {
-    const upper = symbol.toUpperCase();
+  async function getBundledSnapshots() {
+    if (state.bundledSnapshots) return state.bundledSnapshots;
+    try {
+      const res = await fetch("./data/real_snapshots.json");
+      if (res.ok) {
+        const data = await res.json();
+        state.bundledSnapshots = data.symbols || {};
+        return state.bundledSnapshots;
+      }
+    } catch (_) {}
+    state.bundledSnapshots = {};
+    return state.bundledSnapshots;
+  }
+
+  function isCryptoSymbol(sym) {
+    return sym.endsWith("-USD") || sym.endsWith("USDT");
+  }
+
+  async function loadWasmMarketDataset(symbol, timeframe, limit) {
+    const upper = symbol.trim().toUpperCase();
     const nowSec = Math.floor(Date.now() / 1000);
 
-    if (upper.startsWith("QUANT-")) {
+    if (upper.startsWith("STRESS-")) {
       const candles = JSON.parse(
-        state.wasm.wasm_generate_synthetic_json(
+        state.wasm.wasm_generate_stress_candles_json(
           upper,
           timeframe,
           limit,
-          seed != null ? Number(seed) : 0,
+          state.seed || 0,
           nowSec
         )
       );
       return {
         symbol: upper,
         timeframe,
-        source: `Markov Multi-Regime WASM Sim${seed ? ` (seed #${seed})` : ""}`,
+        source: "Controlled Multi-Regime Stress Scenario (WASM)",
         candles,
       };
     }
 
-    const cacheKey = `${upper}:${timeframe}:${limit}`;
+    const cacheKey = `${upper}:${timeframe}:${limit}:${state.twelveDataKey ? "td" : "pub"}`;
     const cached = state.wasmCandleCache.get(cacheKey);
-    if (cached && Date.now() - cached.fetchedAt < 45_000) {
+    if (cached && Date.now() - cached.fetchedAt < 60_000) {
       return cached.dataset;
     }
 
-    try {
-      const gran = TF_SECONDS[timeframe] || 3600;
-      const batches = Math.min(2, Math.ceil(limit / 300));
-      const allRows = [];
-      for (let b = 0; b < batches; b++) {
-        const endMs = Date.now() - gran * 300 * b * 1000;
-        const startMs = endMs - gran * 300 * 1000;
-        const url = `https://api.exchange.coinbase.com/products/${upper}/candles?granularity=${gran}&start=${new Date(
-          startMs
-        ).toISOString()}&end=${new Date(endMs).toISOString()}`;
-        const resp = await fetch(url);
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const rows = await resp.json();
-        allRows.push(...rows);
+    // 1. Digital Assets -> Binance Vision Global Market Data CDN -> Coinbase Exchange
+    if (isCryptoSymbol(upper)) {
+      try {
+        const pair = upper.endsWith("-USD") ? `${upper.slice(0, -4)}USDT` : upper.replace("-", "");
+        const interval = timeframe === "15m" ? "15m" : timeframe === "1h" ? "1h" : "1d";
+        const resp = await fetch(
+          `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=${interval}&limit=${Math.min(
+            1000,
+            limit
+          )}`
+        );
+        if (resp.ok) {
+          const rows = await resp.json();
+          const candles = dedupSortCandles(
+            rows.map((r) => ({
+              timestamp: Math.floor(r[0] / 1000),
+              open: parseFloat(r[1]),
+              high: parseFloat(r[2]),
+              low: parseFloat(r[3]),
+              close: parseFloat(r[4]),
+              volume: parseFloat(r[5]),
+            }))
+          );
+          if (candles.length >= 60) {
+            const ds = {
+              symbol: upper,
+              timeframe,
+              source: "Binance Vision Public Market Data CDN (Live → WASM)",
+              candles,
+            };
+            state.wasmCandleCache.set(cacheKey, { fetchedAt: Date.now(), dataset: ds });
+            return ds;
+          }
+        }
+      } catch (_) {}
+
+      try {
+        const gran = timeframe === "15m" ? 900 : timeframe === "1h" ? 3600 : 86400;
+        const batches = Math.min(2, Math.ceil(limit / 300));
+        const all = [];
+        for (let b = 0; b < batches; b++) {
+          const endMs = Date.now() - gran * 300 * b * 1000;
+          const startMs = endMs - gran * 300 * 1000;
+          const resp = await fetch(
+            `https://api.exchange.coinbase.com/products/${upper}/candles?granularity=${gran}&start=${new Date(
+              startMs
+            ).toISOString()}&end=${new Date(endMs).toISOString()}`
+          );
+          if (!resp.ok) break;
+          const rows = await resp.json();
+          for (const r of rows) {
+            all.push({
+              timestamp: Math.floor(r[0]),
+              low: r[1],
+              high: r[2],
+              open: r[3],
+              close: r[4],
+              volume: r[5],
+            });
+          }
+        }
+        const candles = dedupSortCandles(all).slice(-limit);
+        if (candles.length >= 60) {
+          const ds = {
+            symbol: upper,
+            timeframe,
+            source: "Coinbase Exchange Public Feed (Live → WASM)",
+            candles,
+          };
+          state.wasmCandleCache.set(cacheKey, { fetchedAt: Date.now(), dataset: ds });
+          return ds;
+        }
+      } catch (_) {}
+    } else {
+      // 2. US Equities & Sector ETFs -> Optional Twelve Data BYOK -> CNBC Harmony Split/Dividend-Adjusted CDN
+      if (state.twelveDataKey) {
+        try {
+          const iv = timeframe === "15m" ? "15min" : timeframe === "1h" ? "1h" : "1day";
+          const resp = await fetch(
+            `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(
+              upper
+            )}&interval=${iv}&outputsize=${limit}&apikey=${encodeURIComponent(state.twelveDataKey)}`
+          );
+          if (resp.ok) {
+            const d = await resp.json();
+            if (Array.isArray(d.values) && d.values.length >= 50) {
+              const candles = dedupSortCandles(
+                d.values.map((v) => ({
+                  timestamp: Math.floor(new Date(v.datetime.replace(" ", "T") + "Z").getTime() / 1000),
+                  open: parseFloat(v.open),
+                  high: parseFloat(v.high),
+                  low: parseFloat(v.low),
+                  close: parseFloat(v.close),
+                  volume: parseFloat(v.volume || "0"),
+                }))
+              );
+              const ds = {
+                symbol: upper,
+                timeframe,
+                source: "Twelve Data API (Live Adjusted Equities → WASM)",
+                candles,
+              };
+              state.wasmCandleCache.set(cacheKey, { fetchedAt: Date.now(), dataset: ds });
+              return ds;
+            }
+          }
+        } catch (_) {}
       }
 
-      const byTs = new Map();
-      for (const r of allRows) {
-        byTs.set(Math.floor(r[0]), {
-          timestamp: Math.floor(r[0]),
-          low: r[1],
-          high: r[2],
-          open: r[3],
-          close: r[4],
-          volume: r[5],
-        });
-      }
-      let candles = Array.from(byTs.values()).sort((a, b) => a.timestamp - b.timestamp);
-      if (candles.length > limit) {
-        candles = candles.slice(candles.length - limit);
-      }
-      if (candles.length >= 100) {
-        const dataset = {
-          symbol: upper,
-          timeframe,
-          source: "Coinbase Exchange Live Feed (Browser → Rust WASM)",
-          candles,
-        };
-        state.wasmCandleCache.set(cacheKey, { fetchedAt: Date.now(), dataset });
-        return dataset;
-      }
-    } catch (_) {
-      // Fallback to calibrated Rust WASM synthetic feed
+      try {
+        const iv = timeframe === "15m" ? "15M" : timeframe === "1h" ? "60M" : "1D";
+        const lookbackDays =
+          timeframe === "15m" ? 35 : timeframe === "1h" ? 130 : Math.max(540, Math.ceil((limit * 370) / 240));
+        const fmtStamp = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
+        const startStr = `${fmtStamp(new Date(Date.now() - lookbackDays * 86400_000))}000000`;
+        const endStr = `${fmtStamp(new Date(Date.now() + 86400_000))}235959`;
+        const resp = await fetch(
+          `https://ts-api.cnbc.com/harmony/app/bars/${encodeURIComponent(
+            upper
+          )}/${iv}/${startStr}/${endStr}/adjusted/EST5EDT.json`
+        );
+        if (resp.ok) {
+          const json = await resp.json();
+          const bd = json.barData || {};
+          const rawBars = bd.priceBars || [];
+          const candles = dedupSortCandles(
+            rawBars
+              .map((b) => ({
+                timestamp: Math.floor(Number(b.tradeTimeinMills) / 1000),
+                open: parseFloat(b.open),
+                high: parseFloat(b.high),
+                low: parseFloat(b.low),
+                close: parseFloat(b.close),
+                volume: parseFloat(b.volume || 0),
+              }))
+              .filter((c) => Number.isFinite(c.close) && c.close > 0 && Number.isFinite(c.timestamp))
+          ).slice(-limit);
+
+          if (candles.length >= 50) {
+            const name = bd.companyName ? `${bd.companyName} · ` : "";
+            const ds = {
+              symbol: upper,
+              timeframe,
+              source: `${name}Live Adjusted Equities Feed (Browser → WASM)`,
+              candles,
+            };
+            state.wasmCandleCache.set(cacheKey, { fetchedAt: Date.now(), dataset: ds });
+            return ds;
+          }
+        }
+      } catch (_) {}
     }
 
-    const candles = JSON.parse(
-      state.wasm.wasm_generate_synthetic_json(
-        upper,
-        timeframe,
-        limit,
-        seed != null ? Number(seed) : 0,
-        nowSec
-      )
+    // 3. Verified Bundled Real Historical Snapshot (`./data/real_snapshots.json`)
+    const snaps = await getBundledSnapshots();
+    if (snaps[upper] && snaps[upper].length >= 50) {
+      const candles = snaps[upper].slice(-limit).map((r) => ({
+        timestamp: Math.floor(r[0]),
+        open: r[1],
+        high: r[2],
+        low: r[3],
+        close: r[4],
+        volume: r[5],
+      }));
+      return {
+        symbol: upper,
+        timeframe: "1d",
+        source: "Bundled Verified Historical Market Snapshot (Adjusted Daily)",
+        candles,
+      };
+    }
+
+    const fallback = JSON.parse(
+      state.wasm.wasm_generate_stress_candles_json(upper, timeframe, limit, 0, nowSec)
     );
     return {
       symbol: upper,
       timeframe,
-      source: "Calibrated WASM Market Simulator (offline fallback)",
-      candles,
+      source: "Offline Fallback Series (Ticker Unreachable)",
+      candles: fallback,
     };
   }
 
-  /* =================== UI STATE & CONTROLS =================== */
+  function dedupSortCandles(arr) {
+    const byTs = new Map();
+    for (const c of arr) {
+      if (c && Number.isFinite(c.timestamp) && Number.isFinite(c.close) && c.close > 0) {
+        byTs.set(c.timestamp, {
+          timestamp: c.timestamp,
+          open: c.open,
+          high: Math.max(c.high, c.open, c.close),
+          low: Math.min(c.low, c.open, c.close),
+          close: c.close,
+          volume: Number.isFinite(c.volume) ? Math.max(0, c.volume) : 0,
+        });
+      }
+    }
+    return Array.from(byTs.values()).sort((a, b) => a.timestamp - b.timestamp);
+  }
+
+  /* =================== PARAMETERS & UI CONTROLS =================== */
 
   function readParamsFromUI() {
     const fast = Number($("param-fast-ema").value);
     const slow = Math.max(Number($("param-slow-ema").value), fast + 5);
     return {
-      fast_period: fast,
-      slow_period: slow,
-      regime_period: 120,
+      fast_ema_period: fast,
+      slow_ema_period: slow,
+      macro_sma_period: 120,
       rsi_period: 14,
       rsi_oversold: Number($("param-rsi-os").value),
       rsi_overbought: Number($("param-rsi-ob").value),
-      bb_period: 20,
-      bb_std_dev: Number($("param-bb-std").value),
+      bollinger_period: 20,
+      bollinger_std_dev: Number($("param-bb-std").value),
       donchian_period: Number($("param-donchian").value),
       adx_period: 14,
       adx_trend_threshold: Number($("param-adx").value),
@@ -240,10 +411,13 @@
       risk_per_trade_pct: Number($("param-risk-pct").value),
       max_position_pct: 95.0,
       atr_period: 14,
-      atr_stop_mult: Number($("param-atr-mult").value),
-      take_profit_atr_mult: 4.5,
-      fee_bps: fee,
-      slippage_bps: fee > 0 ? 2.0 : 0.0,
+      atr_stop_multiplier: Number($("param-atr-mult").value),
+      take_profit_atr_multiplier: 4.5,
+      commission_bps: fee,
+      spread_bps: fee > 0 ? 1.5 : 0.0,
+      slippage_bps: fee > 0 ? 1.5 : 0.0,
+      market_impact_coeff: fee > 0 ? 12.0 : 0.0,
+      risk_free_rate_pct: Number($("param-rf").value),
       max_drawdown_circuit_breaker_pct: Number($("param-kill-dd").value),
     };
   }
@@ -252,9 +426,10 @@
     $("val-capital").textContent = fmtUsd(Number($("param-capital").value), 0);
     $("val-risk-pct").textContent = `${Number($("param-risk-pct").value).toFixed(2)}%`;
     $("val-atr-mult").textContent = `${Number($("param-atr-mult").value).toFixed(1)}x ATR`;
-    $("val-kill-dd").textContent = `${$("param-kill-dd").value}%`;
     const fee = Number($("param-fee-bps").value);
-    $("val-fee-bps").textContent = `${fee} + ${fee > 0 ? 2 : 0} bps`;
+    $("val-fee-bps").textContent = fee > 0 ? `${fee} + 3 bps + √Vol` : "0 bps (Frictionless)";
+    $("val-rf").textContent = `${Number($("param-rf").value).toFixed(1)}%`;
+    $("val-kill-dd").textContent = `${$("param-kill-dd").value}%`;
     $("val-ema").textContent = `${$("param-fast-ema").value} / ${$("param-slow-ema").value}`;
     $("val-rsi-thresh").textContent = `${$("param-rsi-os").value} / ${$("param-rsi-ob").value}`;
     $("val-bb-std").textContent = `${Number($("param-bb-std").value).toFixed(1)}σ`;
@@ -263,6 +438,7 @@
   }
 
   async function init() {
+    $("input-td-key").value = state.twelveDataKey;
     bindEvents();
     syncSliderLabels();
 
@@ -273,29 +449,41 @@
       return;
     }
 
-    renderSymbolOptions();
+    renderInstrumentDropdown();
     renderStrategyCards();
+    renderAuditUI();
+    initTradingViewCharts();
 
     await runBacktest();
     if (state.runtimeMode === "server") {
       await pollLiveStatus();
-      state.serverPollTimer = setInterval(pollLiveStatus, 1000);
+      state.serverPollTimer = setInterval(pollLiveStatus, 1200);
     } else {
       renderLiveStatusUI();
     }
 
-    window.addEventListener("resize", () => requestAnimationFrame(redrawAllCharts));
+    window.addEventListener("resize", () => requestAnimationFrame(resizeAllCharts));
   }
 
-  function renderSymbolOptions() {
+  function renderInstrumentDropdown() {
     const sel = $("select-symbol");
     sel.innerHTML = "";
-    for (const item of state.catalog.symbols) {
-      const opt = document.createElement("option");
-      opt.value = item.symbol;
-      opt.textContent = `${item.symbol} — ${item.name} [${item.kind}]`;
-      if (item.symbol === state.symbol) opt.selected = true;
-      sel.appendChild(opt);
+    const groups = new Map();
+    for (const inst of state.catalog.instruments) {
+      if (!groups.has(inst.sector_label)) groups.set(inst.sector_label, []);
+      groups.get(inst.sector_label).push(inst);
+    }
+    for (const [sectorLabel, list] of groups.entries()) {
+      const og = document.createElement("optgroup");
+      og.label = sectorLabel;
+      for (const inst of list) {
+        const opt = document.createElement("option");
+        opt.value = inst.symbol;
+        opt.textContent = `${inst.symbol} — ${inst.name}`;
+        if (inst.symbol === state.symbol) opt.selected = true;
+        og.appendChild(opt);
+      }
+      sel.appendChild(og);
     }
   }
 
@@ -332,8 +520,306 @@
     }
   }
 
+  /* =================== TRADINGVIEW LIGHTWEIGHT CHARTS v5 SETUP =================== */
+
+  function baseTvOptions() {
+    return {
+      layout: {
+        background: { type: LWC.ColorType.Solid, color: "#0b101b" },
+        textColor: "#94a3b8",
+        fontFamily: "'JetBrains Mono', 'SF Mono', monospace",
+        fontSize: 11,
+        attributionLogo: true,
+        panes: {
+          separatorColor: "#1f2a40",
+          separatorHoverColor: "#3b82f6",
+          enableResize: true,
+        },
+      },
+      grid: {
+        vertLines: { color: "rgba(31, 42, 64, 0.45)" },
+        horzLines: { color: "rgba(31, 42, 64, 0.45)" },
+      },
+      crosshair: {
+        mode: LWC.CrosshairMode.Normal,
+      },
+      rightPriceScale: {
+        borderColor: "#1f2a40",
+      },
+      timeScale: {
+        borderColor: "#1f2a40",
+        timeVisible: true,
+        secondsVisible: false,
+      },
+    };
+  }
+
+  function initTradingViewCharts() {
+    // 1. Multi-Pane Master Price + Volume + RSI Chart
+    const priceEl = $("tv-price-chart");
+    const priceChart = LWC.createChart(priceEl, baseTvOptions());
+
+    const candleSeries = priceChart.addSeries(
+      LWC.CandlestickSeries,
+      {
+        upColor: posHex(),
+        downColor: negHex(),
+        borderUpColor: posHex(),
+        borderDownColor: negHex(),
+        wickUpColor: posHex(),
+        wickDownColor: negHex(),
+      },
+      0
+    );
+    const fastEmaSeries = priceChart.addSeries(
+      LWC.LineSeries,
+      { color: "#38bdf8", lineWidth: 2, priceLineVisible: false, lastValueVisible: false },
+      0
+    );
+    const slowEmaSeries = priceChart.addSeries(
+      LWC.LineSeries,
+      { color: "#a78bfa", lineWidth: 2, priceLineVisible: false, lastValueVisible: false },
+      0
+    );
+    const upperBandSeries = priceChart.addSeries(
+      LWC.LineSeries,
+      {
+        color: "rgba(148, 163, 184, 0.48)",
+        lineWidth: 1,
+        lineStyle: LWC.LineStyle.Dashed,
+        priceLineVisible: false,
+        lastValueVisible: false,
+      },
+      0
+    );
+    const lowerBandSeries = priceChart.addSeries(
+      LWC.LineSeries,
+      {
+        color: "rgba(148, 163, 184, 0.48)",
+        lineWidth: 1,
+        lineStyle: LWC.LineStyle.Dashed,
+        priceLineVisible: false,
+        lastValueVisible: false,
+      },
+      0
+    );
+    const markersPlugin = LWC.createSeriesMarkers(candleSeries, []);
+
+    const volumeSeries = priceChart.addSeries(
+      LWC.HistogramSeries,
+      { priceFormat: { type: "volume" }, priceLineVisible: false, lastValueVisible: false },
+      1
+    );
+    const rsiSeries = priceChart.addSeries(
+      LWC.LineSeries,
+      { color: "#f59e0b", lineWidth: 1.6, priceLineVisible: false },
+      2
+    );
+
+    if (typeof priceChart.panes === "function") {
+      const panes = priceChart.panes();
+      if (panes[0]?.setStretchFactor) {
+        panes[0].setStretchFactor(3.2);
+        panes[1]?.setStretchFactor(0.9);
+        panes[2]?.setStretchFactor(1.0);
+      }
+    }
+
+    // 2. Multi-Pane Cumulative Equity + Underwater Drawdown + Rolling Sharpe Chart
+    const eqEl = $("tv-equity-chart");
+    const equityChart = LWC.createChart(eqEl, baseTvOptions());
+
+    const stratEqSeries = equityChart.addSeries(
+      LWC.AreaSeries,
+      {
+        lineColor: posHex(),
+        topColor: "rgba(16, 185, 129, 0.28)",
+        bottomColor: "rgba(16, 185, 129, 0.01)",
+        lineWidth: 2,
+      },
+      0
+    );
+    const benchEqSeries = equityChart.addSeries(
+      LWC.LineSeries,
+      {
+        color: "#94a3b8",
+        lineWidth: 1.5,
+        lineStyle: LWC.LineStyle.Dashed,
+        priceLineVisible: false,
+      },
+      0
+    );
+    const drawdownSeries = equityChart.addSeries(
+      LWC.AreaSeries,
+      {
+        lineColor: negHex(),
+        topColor: "rgba(244, 63, 94, 0.04)",
+        bottomColor: "rgba(244, 63, 94, 0.34)",
+        lineWidth: 1.6,
+        invertFilledArea: true,
+      },
+      1
+    );
+    const rollingSharpeSeries = equityChart.addSeries(
+      LWC.BaselineSeries,
+      {
+        baseValue: { type: "price", price: 0 },
+        topLineColor: "#38bdf8",
+        topFillColor1: "rgba(56, 189, 248, 0.22)",
+        topFillColor2: "rgba(56, 189, 248, 0.02)",
+        bottomLineColor: "#fb923c",
+        bottomFillColor1: "rgba(251, 146, 60, 0.02)",
+        bottomFillColor2: "rgba(251, 146, 60, 0.22)",
+        lineWidth: 1.5,
+      },
+      2
+    );
+
+    if (typeof equityChart.panes === "function") {
+      const panes = equityChart.panes();
+      if (panes[0]?.setStretchFactor) {
+        panes[0].setStretchFactor(2.4);
+        panes[1]?.setStretchFactor(1.0);
+        panes[2]?.setStretchFactor(1.0);
+      }
+    }
+
+    // Lock time scales & crosshairs between Master Price Chart and Equity/Drawdown/Sharpe Chart
+    let syncingRange = false;
+    priceChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+      if (!range || syncingRange) return;
+      syncingRange = true;
+      equityChart.timeScale().setVisibleLogicalRange(range);
+      syncingRange = false;
+    });
+    equityChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+      if (!range || syncingRange) return;
+      syncingRange = true;
+      priceChart.timeScale().setVisibleLogicalRange(range);
+      syncingRange = false;
+    });
+
+    priceChart.subscribeCrosshairMove((param) => {
+      if (!param || !param.time || !state.backtestResult) return;
+      const bar = param.seriesData.get(candleSeries);
+      const rsi = param.seriesData.get(rsiSeries);
+      if (bar) {
+        $("hud-price").textContent = `${fmtTime(param.time)} | O ${fmtPrice(
+          bar.open
+        )}  H ${fmtPrice(bar.high)}  L ${fmtPrice(bar.low)}  C ${fmtPrice(bar.close)}${
+          rsi && rsi.value != null ? ` | RSI ${rsi.value.toFixed(1)}` : ""
+        }`;
+      }
+    });
+
+    equityChart.subscribeCrosshairMove((param) => {
+      if (!param || !param.time) return;
+      const eq = param.seriesData.get(stratEqSeries);
+      const bm = param.seriesData.get(benchEqSeries);
+      const dd = param.seriesData.get(drawdownSeries);
+      if (eq) {
+        $("hud-equity").textContent = `${fmtTime(param.time)} | Strategy: ${fmtUsd(
+          eq.value,
+          0
+        )} | Benchmark: ${bm ? fmtUsd(bm.value, 0) : "—"} | Drawdown: ${
+          dd ? `${dd.value.toFixed(2)}%` : "0.00%"
+        }`;
+      }
+    });
+
+    // 3. Arena Chart
+    const arenaChart = LWC.createChart($("tv-arena-chart"), baseTvOptions());
+
+    // 4. Live Bot Charts
+    const livePriceChart = LWC.createChart($("tv-live-price-chart"), baseTvOptions());
+    const liveCandleSeries = livePriceChart.addSeries(LWC.CandlestickSeries, {
+      upColor: posHex(),
+      downColor: negHex(),
+      borderUpColor: posHex(),
+      borderDownColor: negHex(),
+      wickUpColor: posHex(),
+      wickDownColor: negHex(),
+    });
+    const liveFastSeries = livePriceChart.addSeries(LWC.LineSeries, {
+      color: "#38bdf8",
+      lineWidth: 1.8,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    const liveSlowSeries = livePriceChart.addSeries(LWC.LineSeries, {
+      color: "#a78bfa",
+      lineWidth: 1.8,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    const liveMarkersPlugin = LWC.createSeriesMarkers(liveCandleSeries, []);
+
+    const liveEqChart = LWC.createChart($("tv-live-equity-chart"), baseTvOptions());
+    const liveStratEq = liveEqChart.addSeries(LWC.AreaSeries, {
+      lineColor: posHex(),
+      topColor: "rgba(16, 185, 129, 0.25)",
+      bottomColor: "rgba(16, 185, 129, 0.01)",
+      lineWidth: 2,
+    });
+    const liveBenchEq = liveEqChart.addSeries(LWC.LineSeries, {
+      color: "#94a3b8",
+      lineWidth: 1.4,
+      lineStyle: LWC.LineStyle.Dashed,
+      priceLineVisible: false,
+    });
+
+    state.charts = {
+      priceChart,
+      candleSeries,
+      fastEmaSeries,
+      slowEmaSeries,
+      upperBandSeries,
+      lowerBandSeries,
+      markersPlugin,
+      volumeSeries,
+      rsiSeries,
+      equityChart,
+      stratEqSeries,
+      benchEqSeries,
+      drawdownSeries,
+      rollingSharpeSeries,
+      arenaChart,
+      arenaSeriesList: [],
+      livePriceChart,
+      liveCandleSeries,
+      liveFastSeries,
+      liveSlowSeries,
+      liveMarkersPlugin,
+      livePriceLines: [],
+      liveEqChart,
+      liveStratEq,
+      liveBenchEq,
+    };
+  }
+
+  function resizeAllCharts() {
+    const pairs = [
+      ["tv-price-chart", state.charts.priceChart],
+      ["tv-equity-chart", state.charts.equityChart],
+      ["tv-arena-chart", state.charts.arenaChart],
+      ["tv-live-price-chart", state.charts.livePriceChart],
+      ["tv-live-equity-chart", state.charts.liveEqChart],
+    ];
+    for (const [id, ch] of pairs) {
+      const el = $(id);
+      if (el && ch) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 20 && r.height > 20) {
+          ch.resize(Math.floor(r.width), Math.floor(r.height));
+        }
+      }
+    }
+    if (state.activeTab === "risk") drawMonteCarloCanvas();
+  }
+
+  /* =================== EVENTS =================== */
+
   function bindEvents() {
-    // Tabs
     document.querySelectorAll(".mode-tab").forEach((btn) => {
       btn.addEventListener("click", async () => {
         document.querySelectorAll(".mode-tab").forEach((b) => b.classList.remove("active"));
@@ -345,39 +831,84 @@
         if (state.activeTab === "arena" && !state.arenaResult) {
           await runArenaComparison();
         }
-        requestAnimationFrame(redrawAllCharts);
+        requestAnimationFrame(() => {
+          resizeAllCharts();
+          if (state.activeTab === "lab") updateLabTradingViewCharts();
+          else if (state.activeTab === "arena") updateArenaTradingViewChart();
+          else if (state.activeTab === "live") updateLiveTradingViewCharts();
+        });
       });
     });
 
-    // Guide Modal
     $("btn-open-guide").addEventListener("click", () => $("guide-modal").classList.add("open"));
     $("btn-close-guide").addEventListener("click", () => $("guide-modal").classList.remove("open"));
     $("guide-modal").addEventListener("click", (e) => {
       if (e.target === $("guide-modal")) $("guide-modal").classList.remove("open");
     });
 
-    // Exports
+    $("btn-fit-price").addEventListener("click", () => {
+      state.charts.priceChart?.timeScale().fitContent();
+      state.charts.equityChart?.timeScale().fitContent();
+    });
+
+    document.querySelectorAll("#scale-mode-group .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#scale-mode-group .seg-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.equityLogScale = btn.dataset.scale === "log";
+        state.charts.equityChart?.priceScale("right", 0).applyOptions({
+          mode: state.equityLogScale
+            ? LWC.PriceScaleMode.Logarithmic
+            : LWC.PriceScaleMode.Normal,
+        });
+      });
+    });
+
+    $("btn-palette-toggle").addEventListener("click", () => {
+      state.colorblindSafe = !state.colorblindSafe;
+      document.body.classList.toggle("cb-safe", state.colorblindSafe);
+      $("btn-palette-toggle").textContent = `🎨 Colorblind Safe: ${
+        state.colorblindSafe ? "ON" : "OFF"
+      }`;
+      applyChartPalette();
+      renderBacktestUI();
+    });
+
     $("btn-export-csv").addEventListener("click", exportBlotterCsv);
     $("btn-export-json").addEventListener("click", exportTearsheetJson);
 
     $("select-symbol").addEventListener("change", async (e) => {
       state.symbol = e.target.value;
-      state.seed = null;
-      await triggerActiveRefresh(true);
+      state.customCandles = null;
+      state.customSource = null;
+      $("input-custom-ticker").value = "";
+      await triggerActiveRefresh();
     });
+
+    const loadCustomTicker = async () => {
+      const raw = $("input-custom-ticker").value.trim().toUpperCase();
+      if (!raw) return;
+      state.symbol = raw;
+      state.customCandles = null;
+      state.customSource = null;
+      await triggerActiveRefresh();
+    };
+    $("btn-load-ticker").addEventListener("click", loadCustomTicker);
+    $("input-custom-ticker").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") loadCustomTicker();
+    });
+
+    $("input-td-key").addEventListener("change", (e) => {
+      state.twelveDataKey = e.target.value.trim();
+      localStorage.setItem("oxide_td_api_key", state.twelveDataKey);
+      state.wasmCandleCache.clear();
+    });
+
+    $("input-csv-file").addEventListener("change", handleCsvUpload);
 
     $("select-limit").addEventListener("change", async (e) => {
       state.limit = Number(e.target.value);
-      await triggerActiveRefresh(false);
-    });
-
-    $("btn-new-seed").addEventListener("click", async () => {
-      if (!state.symbol.startsWith("QUANT-")) {
-        state.symbol = "QUANT-MULTI";
-        $("select-symbol").value = "QUANT-MULTI";
-      }
-      state.seed = Math.floor(Math.random() * 900000) + 1000;
-      await triggerActiveRefresh(false);
+      await triggerActiveRefresh();
     });
 
     document.querySelectorAll("#tf-group .seg-btn").forEach((btn) => {
@@ -385,17 +916,8 @@
         document.querySelectorAll("#tf-group .seg-btn").forEach((b) => b.classList.remove("active"));
         btn.classList.add("active");
         state.timeframe = btn.dataset.tf;
-        await triggerActiveRefresh(true);
-      });
-    });
-
-    document.querySelectorAll("#zoom-group .seg-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll("#zoom-group .seg-btn").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        state.zoomBars = Number(btn.dataset.zoom);
-        state.hoverPriceIdx = null;
-        drawLabCharts();
+        state.customCandles = null;
+        await triggerActiveRefresh();
       });
     });
 
@@ -412,8 +934,9 @@
       "param-capital",
       "param-risk-pct",
       "param-atr-mult",
-      "param-kill-dd",
       "param-fee-bps",
+      "param-rf",
+      "param-kill-dd",
       "param-fast-ema",
       "param-slow-ema",
       "param-rsi-os",
@@ -424,28 +947,30 @@
     ];
     sliderIds.forEach((id) => {
       $(id).addEventListener("input", syncSliderLabels);
-      $(id).addEventListener("change", () => triggerActiveRefresh(false));
+      $(id).addEventListener("change", () => triggerActiveRefresh());
     });
 
     $("btn-reset-params").addEventListener("click", async () => {
       $("param-capital").value = 10000;
-      $("param-risk-pct").value = 1.5;
-      $("param-atr-mult").value = 2.2;
+      $("param-risk-pct").value = 2.0;
+      $("param-atr-mult").value = 2.8;
+      $("param-fee-bps").value = 4;
+      $("param-rf").value = 3.5;
       $("param-kill-dd").value = 22;
-      $("param-fee-bps").value = 5;
       $("param-fast-ema").value = 20;
       $("param-slow-ema").value = 50;
-      $("param-rsi-os").value = 32;
+      $("param-rsi-os").value = 34;
       $("param-rsi-ob").value = 68;
       $("param-bb-std").value = 2.0;
       $("param-donchian").value = 20;
       $("param-adx").value = 23;
       syncSliderLabels();
-      await triggerActiveRefresh(false);
+      await triggerActiveRefresh();
     });
 
-    $("btn-run-primary").addEventListener("click", () => triggerActiveRefresh(true));
+    $("btn-run-primary").addEventListener("click", () => triggerActiveRefresh());
     $("btn-refresh-arena").addEventListener("click", runArenaComparison);
+    $("btn-rerun-audit").addEventListener("click", rerunValidationAudit);
 
     // Live Bot Controls
     $("btn-live-toggle").addEventListener("click", async () => {
@@ -464,9 +989,7 @@
         risk: readRiskFromUI(),
       })
     );
-
     $("btn-live-flatten").addEventListener("click", () => sendLiveControl({ action: "flatten" }));
-
     $("btn-live-reset").addEventListener("click", () =>
       sendLiveControl({
         action: "reset",
@@ -493,61 +1016,77 @@
         await sendLiveControl({ action: "configure", speed_multiplier: Number(btn.dataset.speed) });
       });
     });
-
-    setupCanvasHover(
-      "canvas-price",
-      (ratio) => {
-        if (!state.backtestResult) return;
-        const slice = getZoomedSlice(state.backtestResult.candles);
-        if (!slice.items.length) return;
-        state.hoverPriceIdx = Math.min(
-          slice.items.length - 1,
-          Math.max(0, Math.floor(ratio * slice.items.length))
-        );
-        drawLabCharts();
-      },
-      () => {
-        state.hoverPriceIdx = null;
-        drawLabCharts();
-      }
-    );
-
-    setupCanvasHover(
-      "canvas-equity",
-      (ratio) => {
-        if (!state.backtestResult) return;
-        const eq = state.backtestResult.equity_curve;
-        if (!eq.length) return;
-        state.hoverEquityIdx = Math.min(eq.length - 1, Math.max(0, Math.floor(ratio * eq.length)));
-        drawEquityChart();
-      },
-      () => {
-        state.hoverEquityIdx = null;
-        drawEquityChart();
-      }
-    );
   }
 
-  function setupCanvasHover(canvasId, onMove, onLeave) {
-    const canvas = $(canvasId);
-    canvas.addEventListener("mousemove", (e) => {
-      const rect = canvas.getBoundingClientRect();
-      const padL = 12;
-      const padR = 68;
-      const plotW = Math.max(10, rect.width - padL - padR);
-      const ratio = (e.clientX - rect.left - padL) / plotW;
-      onMove(Math.max(0, Math.min(0.9999, ratio)));
+  function applyChartPalette() {
+    const up = posHex();
+    const dn = negHex();
+    state.charts.candleSeries?.applyOptions({
+      upColor: up,
+      downColor: dn,
+      borderUpColor: up,
+      borderDownColor: dn,
+      wickUpColor: up,
+      wickDownColor: dn,
     });
-    canvas.addEventListener("mouseleave", onLeave);
+    state.charts.stratEqSeries?.applyOptions({
+      lineColor: up,
+      topColor: state.colorblindSafe ? "rgba(56, 189, 248, 0.28)" : "rgba(16, 185, 129, 0.28)",
+    });
+    state.charts.drawdownSeries?.applyOptions({
+      lineColor: dn,
+      bottomColor: state.colorblindSafe ? "rgba(251, 146, 60, 0.34)" : "rgba(244, 63, 94, 0.34)",
+    });
+  }
+
+  async function handleCsvUpload(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    const lines = text.trim().split(/\r?\n/);
+    if (lines.length < 35) return;
+
+    const header = lines[0].toLowerCase().split(",");
+    const idxDate = header.findIndex((h) => h.includes("date") || h.includes("time"));
+    const idxOpen = header.findIndex((h) => h.includes("open"));
+    const idxHigh = header.findIndex((h) => h.includes("high"));
+    const idxLow = header.findIndex((h) => h.includes("low"));
+    const idxClose = header.findIndex((h) => h.includes("adj close") || h === "close");
+    const idxVol = header.findIndex((h) => h.includes("vol"));
+
+    const parsed = [];
+    for (let i = 1; i < lines.length; i++) {
+      const cols = lines[i].split(",");
+      if (cols.length < 5) continue;
+      const rawT = cols[idxDate >= 0 ? idxDate : 0]?.trim();
+      const ts = /^\d{9,13}$/.test(rawT)
+        ? Number(rawT) > 1e11
+          ? Math.floor(Number(rawT) / 1000)
+          : Number(rawT)
+        : Math.floor(new Date(rawT).getTime() / 1000);
+      const open = parseFloat(cols[idxOpen >= 0 ? idxOpen : 1]);
+      const high = parseFloat(cols[idxHigh >= 0 ? idxHigh : 2]);
+      const low = parseFloat(cols[idxLow >= 0 ? idxLow : 3]);
+      const close = parseFloat(cols[idxClose >= 0 ? idxClose : 4]);
+      const volume = idxVol >= 0 ? parseFloat(cols[idxVol] || "0") : 0;
+      if (Number.isFinite(ts) && Number.isFinite(close) && close > 0) {
+        parsed.push({ timestamp: ts, open, high, low, close, volume });
+      }
+    }
+
+    const candles = dedupSortCandles(parsed);
+    if (candles.length >= 35) {
+      const symName = file.name.replace(/\.csv$/i, "").toUpperCase().slice(0, 14);
+      state.symbol = symName;
+      state.customCandles = candles;
+      state.customSource = `Imported CSV (${file.name} · ${candles.length} bars)`;
+      await triggerActiveRefresh();
+    }
   }
 
   async function triggerActiveRefresh() {
-    if (state.activeTab === "lab" || state.activeTab === "risk") {
-      await runBacktest();
-      state.arenaResult = null;
-    } else if (state.activeTab === "arena") {
-      await runArenaComparison();
-      await runBacktest();
+    if (state.activeTab === "arena") {
+      await Promise.all([runArenaComparison(), runBacktest()]);
     } else if (state.activeTab === "live") {
       await sendLiveControl({
         action: "configure",
@@ -556,16 +1095,20 @@
         strategy_id: state.strategyId,
         params: readParamsFromUI(),
         risk: readRiskFromUI(),
+        twelve_data_key: state.twelveDataKey || null,
       });
+    } else {
+      await runBacktest();
+      state.arenaResult = null;
     }
   }
 
-  /* =================== ENGINE CALLS (SERVER OR WASM) =================== */
+  /* =================== ENGINE CALLS =================== */
 
   async function runBacktest() {
     const btn = $("btn-run-primary");
-    const prevLabel = btn.textContent;
-    btn.textContent = "⏳ Computing…";
+    const prev = btn.textContent;
+    btn.textContent = "⏳ Running T+1 Simulation…";
 
     try {
       const params = readParamsFromUI();
@@ -580,6 +1123,9 @@
             timeframe: state.timeframe,
             limit: state.limit,
             seed: state.seed,
+            twelve_data_key: state.twelveDataKey || null,
+            custom_candles: state.customCandles,
+            custom_source: state.customSource,
             strategy_id: state.strategyId,
             params,
             risk,
@@ -587,8 +1133,16 @@
         });
         state.backtestResult = await res.json();
       } else {
-        const ds = await loadWasmMarketDataset(state.symbol, state.timeframe, state.limit, state.seed);
-        const outJson = state.wasm.wasm_run_backtest_json(
+        const ds = state.customCandles
+          ? {
+              symbol: state.symbol,
+              timeframe: state.timeframe,
+              source: state.customSource,
+              candles: state.customCandles,
+            }
+          : await loadWasmMarketDataset(state.symbol, state.timeframe, state.limit);
+
+        const out = state.wasm.wasm_run_backtest_json(
           JSON.stringify({
             symbol: ds.symbol,
             timeframe: ds.timeframe,
@@ -599,13 +1153,13 @@
             risk,
           })
         );
-        state.backtestResult = JSON.parse(outJson);
+        state.backtestResult = JSON.parse(out);
       }
 
       renderBacktestUI();
       renderRiskLabUI();
     } finally {
-      btn.textContent = prevLabel;
+      btn.textContent = prev;
     }
   }
 
@@ -625,14 +1179,25 @@
             timeframe: state.timeframe,
             limit: state.limit,
             seed: state.seed,
+            twelve_data_key: state.twelveDataKey || null,
+            custom_candles: state.customCandles,
+            custom_source: state.customSource,
             params,
             risk,
           }),
         });
         state.arenaResult = await res.json();
       } else {
-        const ds = await loadWasmMarketDataset(state.symbol, state.timeframe, state.limit, state.seed);
-        const outJson = state.wasm.wasm_compare_strategies_json(
+        const ds = state.customCandles
+          ? {
+              symbol: state.symbol,
+              timeframe: state.timeframe,
+              source: state.customSource,
+              candles: state.customCandles,
+            }
+          : await loadWasmMarketDataset(state.symbol, state.timeframe, state.limit);
+
+        const out = state.wasm.wasm_compare_strategies_json(
           JSON.stringify({
             symbol: ds.symbol,
             timeframe: ds.timeframe,
@@ -642,12 +1207,22 @@
             risk,
           })
         );
-        state.arenaResult = JSON.parse(outJson);
+        state.arenaResult = JSON.parse(out);
       }
       renderArenaUI();
     } finally {
       btn.textContent = "↻ Re-Run 5-Way Benchmark";
     }
+  }
+
+  async function rerunValidationAudit() {
+    if (state.runtimeMode === "server") {
+      const res = await fetch("./api/validate");
+      state.validationReport = await res.json();
+    } else {
+      state.validationReport = JSON.parse(state.wasm.wasm_run_validation_suite_json());
+    }
+    renderAuditUI();
   }
 
   async function pollLiveStatus() {
@@ -656,9 +1231,7 @@
       const res = await fetch("./api/live/status");
       state.liveSnapshot = await res.json();
       renderLiveStatusUI();
-    } catch (_) {
-      // Ignore transient network hiccup
-    }
+    } catch (_) {}
   }
 
   async function sendLiveControl(payload) {
@@ -675,16 +1248,15 @@
       return;
     }
 
-    // Browser WASM Stateful PaperBroker control
     if (!state.wasmBroker) return;
     const cur = state.liveSnapshot;
     const symChanged = payload.symbol && payload.symbol.toUpperCase() !== cur.symbol;
     const tfChanged = payload.timeframe && payload.timeframe !== cur.timeframe;
 
-    if (payload.action === "reset" || ((payload.action === "configure") && (symChanged || tfChanged))) {
+    if (payload.action === "reset" || (payload.action === "configure" && (symChanged || tfChanged))) {
       const nextSym = (payload.symbol || cur.symbol).toUpperCase();
       const nextTf = payload.timeframe || cur.timeframe;
-      const ds = await loadWasmMarketDataset(nextSym, nextTf, 180, null);
+      const ds = await loadWasmMarketDataset(nextSym, nextTf, 200);
       const snap = state.wasmBroker.reload_market(
         JSON.stringify({
           symbol: ds.symbol,
@@ -731,22 +1303,34 @@
 
     const feed = state.liveSnapshot.feed_mode;
     const speed = Math.max(1, state.liveSnapshot.speed_multiplier || 4);
-    const delay = feed === "coinbase_live" ? 2000 : Math.max(85, Math.floor(1200 / speed));
+    const delay = feed === "live_exchange_quote" ? 2500 : Math.max(85, Math.floor(1200 / speed));
 
     state.wasmLiveLoopTimer = setTimeout(async () => {
       if (!state.liveSnapshot || !state.liveSnapshot.running) return;
-      if (feed === "coinbase_live" && !state.liveSnapshot.symbol.startsWith("QUANT-")) {
+      const sym = state.liveSnapshot.symbol;
+
+      if (feed === "live_exchange_quote" && !sym.startsWith("STRESS-")) {
         try {
-          const r = await fetch(
-            `https://api.exchange.coinbase.com/products/${state.liveSnapshot.symbol}/ticker`
-          );
-          if (!r.ok) throw new Error("ticker error");
-          const data = await r.json();
-          const price = parseFloat(data.price);
-          if (Number.isFinite(price)) {
+          let price = NaN;
+          if (isCryptoSymbol(sym)) {
+            const pair = sym.endsWith("-USD") ? `${sym.slice(0, -4)}USDT` : sym.replace("-", "");
+            const r = await fetch(
+              `https://data-api.binance.vision/api/v3/ticker/price?symbol=${pair}`
+            );
+            if (r.ok) {
+              const d = await r.json();
+              price = parseFloat(d.price);
+            }
+          } else {
+            const ds = await loadWasmMarketDataset(sym, "15m", 5);
+            price = ds.candles[ds.candles.length - 1]?.close;
+          }
+          if (Number.isFinite(price) && price > 0) {
             state.liveSnapshot = JSON.parse(
               state.wasmBroker.ingest_spot_tick(price, Math.floor(Date.now() / 1000))
             );
+          } else {
+            state.liveSnapshot = JSON.parse(state.wasmBroker.step_simulated(false));
           }
         } catch (_) {
           state.liveSnapshot = JSON.parse(state.wasmBroker.step_simulated(false));
@@ -765,9 +1349,11 @@
     const r = state.backtestResult;
     if (!r) return;
     const m = r.metrics;
-    const wf = r.walk_forward;
 
+    $("sector-pill").textContent = r.sector_label;
     $("global-datasource").textContent = `${r.symbol} (${r.timeframe}) · ${r.data_source}`;
+    $("strip-instrument-title").textContent = `${r.symbol} — ${r.instrument_name}`;
+    $("strip-ann-factor").textContent = isCryptoSymbol(r.symbol) ? "√365.25 (24/7)" : "√252 (Equities)";
     $("lab-price-title").textContent = `${r.symbol} (${r.timeframe}) — ${r.strategy_name}`;
 
     const lastInd = r.indicators[r.indicators.length - 1];
@@ -791,96 +1377,176 @@
 
     const shEl = $("kpi-sharpe");
     shEl.textContent = m.sharpe_ratio.toFixed(2);
-    shEl.className = `kpi-value ${m.sharpe_ratio >= 1.0 ? "positive" : m.sharpe_ratio < 0 ? "negative" : ""}`;
-    const badge = $("kpi-sharpe-badge");
-    if (m.sharpe_ratio >= 1.5) {
-      badge.textContent = "INSTITUTIONAL";
-      badge.style.color = "#10b981";
-    } else if (m.sharpe_ratio >= 0.8) {
-      badge.textContent = "ROBUST";
-      badge.style.color = "#38bdf8";
-    } else if (m.sharpe_ratio >= 0.0) {
-      badge.textContent = "MODERATE";
-      badge.style.color = "#94a3b8";
-    } else {
-      badge.textContent = "UNDERWATER";
-      badge.style.color = "#fb7185";
-    }
-    $("kpi-sortino").textContent = `Sortino: ${m.sortino_ratio.toFixed(2)} | CAGR: ${fmtPct(m.cagr_pct)}`;
+    shEl.className = `kpi-value ${m.sharpe_ratio >= 0.8 ? "positive" : m.sharpe_ratio < 0 ? "negative" : ""}`;
+    const dsrBadge = $("kpi-dsr-badge");
+    dsrBadge.textContent = `DSR ${m.deflated_sharpe_pct.toFixed(0)}%`;
+    dsrBadge.style.color = m.deflated_sharpe_pct >= 75 ? posHex() : "#94a3b8";
+    $("kpi-sortino").textContent = `Sortino: ${m.sortino_ratio.toFixed(2)} | Vol: ${m.annualized_volatility_pct.toFixed(1)}%`;
+
+    const cagrEl = $("kpi-cagr");
+    cagrEl.textContent = fmtPct(m.cagr_pct);
+    cagrEl.className = `kpi-value ${m.cagr_pct >= 0 ? "positive" : "negative"}`;
+    $("kpi-beta-ir").textContent = `Beta: ${m.beta.toFixed(2)} | IR: ${m.information_ratio.toFixed(2)}`;
 
     $("kpi-dd").textContent = `-${m.max_drawdown_pct.toFixed(2)}%`;
-    $("kpi-calmar").textContent = m.circuit_breaker_triggered
-      ? "⚠ Kill-Switch Halted"
-      : `Calmar Ratio: ${m.calmar_ratio.toFixed(2)}`;
+    $("kpi-dd-dur").textContent = `Underwater: ${m.max_drawdown_duration_bars}b | Ulcer: ${m.ulcer_index.toFixed(2)}`;
 
-    $("kpi-winrate").textContent = `${m.win_rate_pct.toFixed(1)}%`;
-    $("kpi-trades").textContent = `${m.total_trades} trades | Exposure: ${m.exposure_pct.toFixed(0)}%`;
+    $("kpi-cvar").textContent = `${m.cvar_95_pct.toFixed(2)}%`;
+    $("kpi-var-skew").textContent = `VaR95: ${m.var_95_pct.toFixed(2)}% | Skew: ${m.return_skewness.toFixed(2)}`;
 
-    const pfEl = $("kpi-pf");
-    pfEl.textContent = m.profit_factor.toFixed(2);
-    pfEl.className = `kpi-value ${m.profit_factor >= 1.25 ? "positive" : m.profit_factor < 1.0 ? "negative" : ""}`;
-    $("kpi-expectancy").textContent = `Expectancy: ${fmtUsd(m.expectancy_usd)} / trade`;
+    const wpEl = $("kpi-win-pf");
+    wpEl.textContent = `${m.win_rate_pct.toFixed(1)}% · PF ${m.profit_factor.toFixed(2)}`;
+    wpEl.className = `kpi-value ${m.profit_factor >= 1.2 ? "positive" : m.profit_factor < 1.0 && m.total_trades > 0 ? "negative" : ""}`;
+    $("kpi-trades-fees").textContent = `${m.total_trades} trades | Friction: ${fmtUsd(m.total_fees_usd)} (${m.avg_impact_bps.toFixed(1)}bp)`;
 
-    const oosM = wf.out_of_sample_metrics;
-    const oosEl = $("kpi-oos-sharpe");
-    oosEl.textContent = `${fmtPct(oosM.total_return_pct)} (Shp ${oosM.sharpe_ratio.toFixed(2)})`;
-    oosEl.className = `kpi-value ${oosM.total_return_pct >= 0 ? "positive" : "negative"}`;
-    oosEl.style.fontSize = "15px";
-    const oosBadge = $("kpi-oos-badge");
-    oosBadge.textContent = wf.verdict.replace("_", " ");
-    oosBadge.style.color =
-      wf.verdict === "ROBUST_EDGE" || wf.verdict === "CONSISTENT" ? "#10b981" : "#fbbf24";
-    $("kpi-fees").textContent = `Friction Paid: ${fmtUsd(m.total_fees_usd)}`;
-
+    renderMonthlyHeatmap(r.monthly_returns);
     renderBlotterTable();
-    if (state.activeTab === "lab") drawLabCharts();
+    if (state.activeTab === "lab") updateLabTradingViewCharts();
   }
 
-  function renderRiskLabUI() {
+  function updateLabTradingViewCharts() {
     const r = state.backtestResult;
-    if (!r) return;
-    const wf = r.walk_forward;
-    const mc = r.monte_carlo;
-    const isM = wf.in_sample_metrics;
-    const oosM = wf.out_of_sample_metrics;
+    const ch = state.charts;
+    if (!r || !ch.priceChart || !r.candles.length) return;
 
-    const vBadge = $("wf-verdict-badge");
-    vBadge.textContent = wf.verdict.replace("_", " ");
-    vBadge.style.color =
-      wf.verdict === "ROBUST_EDGE"
-        ? "#10b981"
-        : wf.verdict === "CONSISTENT"
-        ? "#38bdf8"
-        : wf.verdict === "OVERFIT_WARNING"
-        ? "#fb7185"
-        : "#fbbf24";
+    ch.candleSeries.setData(
+      r.candles.map((c) => ({
+        time: c.timestamp,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+      }))
+    );
 
-    const isEl = $("wf-is-ret");
-    isEl.textContent = fmtPct(isM.total_return_pct);
-    isEl.className = `kpi-value ${isM.total_return_pct >= 0 ? "positive" : "negative"}`;
-    $("wf-is-sub").textContent = `Sharpe: ${isM.sharpe_ratio.toFixed(2)} | DD: -${isM.max_drawdown_pct.toFixed(2)}%`;
+    const fastData = [];
+    const slowData = [];
+    const upperData = [];
+    const lowerData = [];
+    const volData = [];
+    const rsiData = [];
+    const useDonchian = state.strategyId === "donchian_turtle";
 
-    const oosEl = $("wf-oos-ret");
-    oosEl.textContent = fmtPct(oosM.total_return_pct);
-    oosEl.className = `kpi-value ${oosM.total_return_pct >= 0 ? "positive" : "negative"}`;
-    $("wf-oos-sub").textContent = `Sharpe: ${oosM.sharpe_ratio.toFixed(2)} | DD: -${oosM.max_drawdown_pct.toFixed(2)}%`;
+    for (let i = 0; i < r.candles.length; i++) {
+      const c = r.candles[i];
+      const ind = r.indicators[i];
+      const bull = c.close >= c.open;
+      volData.push({
+        time: c.timestamp,
+        value: c.volume || 0,
+        color: bull ? "rgba(16, 185, 129, 0.35)" : "rgba(244, 63, 94, 0.35)",
+      });
+      if (!ind) continue;
+      if (ind.ema_fast != null) fastData.push({ time: c.timestamp, value: ind.ema_fast });
+      if (ind.ema_slow != null) slowData.push({ time: c.timestamp, value: ind.ema_slow });
+      const up = useDonchian ? ind.donchian_upper : ind.bb_upper;
+      const dn = useDonchian ? ind.donchian_lower : ind.bb_lower;
+      if (up != null) upperData.push({ time: c.timestamp, value: up });
+      if (dn != null) lowerData.push({ time: c.timestamp, value: dn });
+      if (ind.rsi != null) rsiData.push({ time: c.timestamp, value: ind.rsi });
+    }
 
-    $("wf-score").textContent = `${wf.stability_score.toFixed(0)} / 100`;
-    $("wf-trades-split").textContent = `IS: ${isM.total_trades} trades | OOS: ${oosM.total_trades} trades`;
+    ch.fastEmaSeries.setData(fastData);
+    ch.slowEmaSeries.setData(slowData);
+    ch.upperBandSeries.setData(upperData);
+    ch.lowerBandSeries.setData(lowerData);
+    ch.volumeSeries.setData(volData);
+    ch.rsiSeries.setData(rsiData);
 
-    const medEl = $("mc-median");
-    medEl.textContent = `${fmtUsd(mc.median_final_equity, 0)} (${fmtPct(mc.median_return_pct)})`;
-    medEl.className = `kpi-value ${mc.median_return_pct >= 0 ? "positive" : "negative"}`;
-    medEl.style.fontSize = "15.5px";
-    $("mc-prob").textContent = `Prob. of Profit: ${mc.prob_profit_pct.toFixed(1)}%`;
+    // Trade Entry & Exit Markers + OOS Split Marker
+    const rawMarkers = [];
+    if (r.walk_forward?.split_timestamp) {
+      rawMarkers.push({
+        time: r.walk_forward.split_timestamp,
+        position: "aboveBar",
+        color: "#f59e0b",
+        shape: "square",
+        text: "OOS 30% →",
+      });
+    }
+    for (const t of r.trades) {
+      rawMarkers.push({
+        time: t.entry_time,
+        position: "belowBar",
+        color: posHex(),
+        shape: "arrowUp",
+        text: `BUY`,
+      });
+      rawMarkers.push({
+        time: t.exit_time,
+        position: "aboveBar",
+        color: t.net_pnl >= 0 ? "#38bdf8" : negHex(),
+        shape: "arrowDown",
+        text: `${t.net_pnl >= 0 ? "+" : ""}${t.return_pct.toFixed(1)}%`,
+      });
+    }
+    rawMarkers.sort((a, b) => a.time - b.time);
+    ch.markersPlugin.setMarkers(rawMarkers);
 
-    $("mc-p5").textContent = fmtUsd(mc.p5_final_equity, 0);
-    $("mc-p95").textContent = `95% Upside (P95): ${fmtUsd(mc.p95_final_equity, 0)}`;
-    $("mc-tail-dd").textContent = `-${mc.p95_max_drawdown_pct.toFixed(2)}%`;
+    // Equity + Drawdown + Rolling Sharpe Multi-Pane
+    ch.stratEqSeries.setData(
+      r.equity_curve.map((p) => ({ time: p.timestamp, value: p.equity }))
+    );
+    ch.benchEqSeries.setData(
+      r.equity_curve.map((p) => ({ time: p.timestamp, value: p.benchmark_equity }))
+    );
+    ch.drawdownSeries.setData(
+      r.equity_curve.map((p) => ({ time: p.timestamp, value: -p.drawdown_pct }))
+    );
+    ch.rollingSharpeSeries.setData(
+      (r.rolling_metrics || [])
+        .filter((rm) => rm.rolling_sharpe != null)
+        .map((rm) => ({ time: rm.timestamp, value: rm.rolling_sharpe }))
+    );
 
-    $("wf-summary-text").textContent = `${r.strategy_name} on ${r.symbol} (${r.timeframe}): ${wf.summary}`;
+    ch.priceChart.timeScale().fitContent();
+    ch.equityChart.timeScale().fitContent();
+  }
 
-    if (state.activeTab === "risk") drawMonteCarloChart();
+  function heatCellBg(pct) {
+    if (pct == null || Number.isNaN(pct)) return "rgba(23, 32, 51, 0.35)";
+    const intensity = Math.min(0.72, 0.12 + Math.log1p(Math.abs(pct)) * 0.22);
+    if (pct > 0.01) {
+      return state.colorblindSafe
+        ? `rgba(56, 189, 248, ${intensity.toFixed(2)})`
+        : `rgba(16, 185, 129, ${intensity.toFixed(2)})`;
+    }
+    if (pct < -0.01) {
+      return state.colorblindSafe
+        ? `rgba(251, 146, 60, ${intensity.toFixed(2)})`
+        : `rgba(244, 63, 94, ${intensity.toFixed(2)})`;
+    }
+    return "rgba(30, 41, 59, 0.55)";
+  }
+
+  function renderMonthlyHeatmap(rows) {
+    const tbl = $("monthly-heatmap-table");
+    if (!rows || !rows.length) {
+      tbl.innerHTML = "<tr><td>No monthly data</td></tr>";
+      return;
+    }
+    let html = `<thead><tr><th>Year</th>${MONTH_NAMES.map((m) => `<th>${m}</th>`).join(
+      ""
+    )}<th>YTD</th></tr></thead><tbody>`;
+
+    for (const row of rows) {
+      html += `<tr><td class="year-cell">${row.year}</td>`;
+      for (let m = 0; m < 12; m++) {
+        const val = row.months[m];
+        if (val == null) {
+          html += `<td style="color:#475569;">—</td>`;
+        } else {
+          const sign = val > 0 ? "+" : "";
+          html += `<td style="background:${heatCellBg(val)}">${sign}${val.toFixed(1)}%</td>`;
+        }
+      }
+      const ySign = row.ytd_pct > 0 ? "+" : "";
+      html += `<td class="ytd-cell" style="background:${heatCellBg(
+        row.ytd_pct
+      )}">${ySign}${row.ytd_pct.toFixed(1)}%</td></tr>`;
+    }
+    html += "</tbody>";
+    tbl.innerHTML = html;
   }
 
   function renderBlotterTable() {
@@ -896,7 +1562,7 @@
     });
 
     if (!trades.length) {
-      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:#64748b;padding:22px;">No trades matched current filter criteria.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:#64748b;padding:22px;">No trades matched current filter criteria.</td></tr>`;
       return;
     }
 
@@ -909,12 +1575,15 @@
       const tr = document.createElement("tr");
       tr.innerHTML = `
         <td>#${t.id}${oosTag}</td>
-        <td>${fmtTime(t.entry_time)}</td>
-        <td>${fmtPrice(t.entry_price)} → ${fmtPrice(t.exit_price)}</td>
-        <td>${t.quantity.toFixed(4)} (${fmtUsd(t.notional, 0)})</td>
-        <td>${t.bars_held}b</td>
-        <td><span class="pnl-pill ${win ? "win" : "loss"}">${win ? "+" : ""}${fmtUsd(t.net_pnl)}</span></td>
-        <td class="${win ? "positive" : "negative"}">${fmtPct(t.return_pct)}</td>
+        <td><span style="color:#64748b">${fmtTime(t.signal_time)}</span> → ${fmtTime(t.entry_time)}</td>
+        <td class="num-col">${fmtPrice(t.entry_price)} → ${fmtPrice(t.exit_price)}</td>
+        <td class="num-col">${t.quantity.toFixed(3)} (${fmtUsd(t.notional, 0)})</td>
+        <td class="num-col">${t.bars_held}b</td>
+        <td class="num-col">${(t.slippage_impact_bps ?? 0).toFixed(1)}bp</td>
+        <td class="num-col"><span class="pnl-pill ${win ? "win" : "loss"}">${
+        win ? "+" : ""
+      }${fmtUsd(t.net_pnl)}</span></td>
+        <td class="num-col ${win ? "positive" : "negative"}">${fmtPct(t.return_pct)}</td>
         <td class="reason-cell">
           <div style="color:#e2e8f0;margin-bottom:2px;">▲ ${escapeHtml(t.entry_reason)}</div>
           <div style="color:#94a3b8;">▼ ${escapeHtml(t.exit_reason)}</div>
@@ -924,14 +1593,91 @@
     }
   }
 
+  function renderRiskLabUI() {
+    const r = state.backtestResult;
+    if (!r) return;
+    const wf = r.walk_forward;
+    const mc = r.monte_carlo;
+    const sens = r.sensitivity;
+    const isM = wf.in_sample_metrics;
+    const oosM = wf.out_of_sample_metrics;
+
+    const vBadge = $("wf-verdict-badge");
+    vBadge.textContent = wf.verdict.replace(/_/g, " ");
+    vBadge.style.color =
+      wf.verdict === "ROBUST_EDGE"
+        ? posHex()
+        : wf.verdict === "CONSISTENT"
+        ? "#38bdf8"
+        : wf.verdict === "OVERFIT_WARNING"
+        ? negHex()
+        : "#fbbf24";
+
+    const isEl = $("wf-is-ret");
+    isEl.textContent = fmtPct(isM.total_return_pct);
+    isEl.className = `kpi-value ${isM.total_return_pct >= 0 ? "positive" : "negative"}`;
+    $("wf-is-sub").textContent = `Sharpe: ${isM.sharpe_ratio.toFixed(2)} | DD: -${isM.max_drawdown_pct.toFixed(2)}%`;
+
+    const oosEl = $("wf-oos-ret");
+    oosEl.textContent = fmtPct(oosM.total_return_pct);
+    oosEl.className = `kpi-value ${oosM.total_return_pct >= 0 ? "positive" : "negative"}`;
+    $("wf-oos-sub").textContent = `Sharpe: ${oosM.sharpe_ratio.toFixed(2)} | DD: -${oosM.max_drawdown_pct.toFixed(2)}%`;
+
+    if (sens && sens.cells.length === 9) {
+      $("sens-score").textContent = `${sens.profitable_neighbors_pct.toFixed(0)}% Profitable`;
+      $("sens-verdict").textContent = sens.plateau_verdict.replace(/_/g, " ");
+      renderSensitivityMatrix(sens);
+    }
+
+    const medEl = $("mc-median");
+    medEl.textContent = `${fmtUsd(mc.median_final_equity, 0)} (${fmtPct(mc.median_return_pct)})`;
+    medEl.className = `kpi-value ${mc.median_return_pct >= 0 ? "positive" : "negative"}`;
+    medEl.style.fontSize = "15.5px";
+    $("mc-prob").textContent = `Prob. of Profit: ${mc.prob_profit_pct.toFixed(1)}%`;
+
+    $("mc-p5").textContent = fmtUsd(mc.p5_final_equity, 0);
+    $("mc-p95").textContent = `95% Upside (P95): ${fmtUsd(mc.p95_final_equity, 0)}`;
+    $("mc-tail-dd").textContent = `-${mc.p95_max_drawdown_pct.toFixed(2)}%`;
+
+    $("wf-summary-text").textContent = `${r.strategy_name} on ${r.symbol} (${r.timeframe}): ${wf.summary}`;
+
+    if (state.activeTab === "risk") drawMonteCarloCanvas();
+  }
+
+  function renderSensitivityMatrix(sens) {
+    const c = sens.cells;
+    const stops = [c[0].atr_stop_multiplier, c[1].atr_stop_multiplier, c[2].atr_stop_multiplier];
+    const fasts = [c[0].fast_ema_period, c[3].fast_ema_period, c[6].fast_ema_period];
+
+    let html = `<table class="sens-matrix"><thead><tr><th>Fast EMA \\ ATR Stop</th>${stops
+      .map((s) => `<th>${s.toFixed(2)}x ATR</th>`)
+      .join("")}</tr></thead><tbody>`;
+
+    for (let r = 0; r < 3; r++) {
+      html += `<tr><th>EMA ${fasts[r]}</th>`;
+      for (let col = 0; col < 3; col++) {
+        const cell = c[r * 3 + col];
+        const isCenter = r === 1 && col === 1;
+        html += `<td class="${isCenter ? "center-cell" : ""}" style="background:${heatCellBg(
+          cell.total_return_pct
+        )}">
+          <div style="font-weight:700;">${fmtPct(cell.total_return_pct)}</div>
+          <div style="font-size:10.3px;color:#cbd5e1;">Sharpe ${cell.sharpe_ratio.toFixed(2)}</div>
+        </td>`;
+      }
+      html += `</tr>`;
+    }
+    html += `</tbody></table>`;
+    $("sensitivity-grid-wrap").innerHTML = html;
+  }
+
   function renderArenaUI() {
     const ar = state.arenaResult;
     if (!ar) return;
 
-    $("arena-chart-title").textContent = `${ar.symbol} (${ar.timeframe}) — 5-Strategy Head-to-Head Equity Curves`;
+    $("arena-chart-title").textContent = `${ar.symbol} — ${ar.instrument_name} (${ar.timeframe}) · 5-Way Equity Comparison`;
 
-    const leg = $("arena-legend");
-    leg.innerHTML = ar.entries
+    $("arena-legend").innerHTML = ar.entries
       .map(
         (e) =>
           `<span class="leg-item"><i class="swatch" style="background:${
@@ -960,16 +1706,19 @@
           </div>
           <div style="font-size:10.5px;color:#64748b;margin-left:15px;">${escapeHtml(entry.category)}</div>
         </td>
-        <td class="${m.total_return_pct >= 0 ? "positive" : "negative"}">${fmtPct(m.total_return_pct)}</td>
-        <td class="${m.alpha_pct >= 0 ? "positive" : "negative"}">${fmtPct(m.alpha_pct)}</td>
-        <td style="font-weight:700;">${m.sharpe_ratio.toFixed(2)}</td>
-        <td class="${entry.oos_sharpe >= 0.5 ? "positive" : entry.oos_sharpe < 0 ? "negative" : ""}">${entry.oos_sharpe.toFixed(2)} (${fmtPct(
-        entry.oos_return_pct
-      )})</td>
-        <td class="negative">-${m.max_drawdown_pct.toFixed(2)}%</td>
-        <td>${m.win_rate_pct.toFixed(1)}%</td>
-        <td>${m.profit_factor.toFixed(2)}</td>
-        <td>${m.total_trades}</td>
+        <td class="num-col ${m.total_return_pct >= 0 ? "positive" : "negative"}">${fmtPct(
+        m.total_return_pct
+      )}</td>
+        <td class="num-col ${m.alpha_pct >= 0 ? "positive" : "negative"}">${fmtPct(m.alpha_pct)}</td>
+        <td class="num-col" style="font-weight:700;">${m.sharpe_ratio.toFixed(2)}</td>
+        <td class="num-col">${m.deflated_sharpe_pct.toFixed(0)}%</td>
+        <td class="num-col ${entry.oos_sharpe >= 0.5 ? "positive" : entry.oos_sharpe < 0 ? "negative" : ""}">${entry.oos_sharpe.toFixed(
+        2
+      )}</td>
+        <td class="num-col negative">-${m.max_drawdown_pct.toFixed(2)}%</td>
+        <td class="num-col">${m.win_rate_pct.toFixed(1)}%</td>
+        <td class="num-col">${m.profit_factor.toFixed(2)}</td>
+        <td class="num-col">${m.total_trades}</td>
         <td><button class="ghost-mini load-strat-btn" data-strat="${entry.strategy_id}">Inspect →</button></td>
       `;
       tbody.appendChild(tr);
@@ -984,16 +1733,75 @@
       });
     });
 
-    drawArenaChart();
+    updateArenaTradingViewChart();
+  }
+
+  function updateArenaTradingViewChart() {
+    const ar = state.arenaResult;
+    const ch = state.charts;
+    if (!ar || !ch.arenaChart || !ar.entries.length) return;
+
+    for (const s of ch.arenaSeriesList) {
+      ch.arenaChart.removeSeries(s);
+    }
+    ch.arenaSeriesList = [];
+
+    const bench = ch.arenaChart.addSeries(LWC.LineSeries, {
+      color: "#94a3b8",
+      lineWidth: 1.5,
+      lineStyle: LWC.LineStyle.Dashed,
+      title: "Buy & Hold",
+    });
+    bench.setData(
+      ar.entries[0].equity_curve.map((p) => ({ time: p.timestamp, value: p.benchmark_equity }))
+    );
+    ch.arenaSeriesList.push(bench);
+
+    for (const entry of ar.entries) {
+      const line = ch.arenaChart.addSeries(LWC.LineSeries, {
+        color: STRAT_COLORS[entry.strategy_id] || "#38bdf8",
+        lineWidth: 2,
+        title: entry.strategy_name,
+      });
+      line.setData(entry.equity_curve.map((p) => ({ time: p.timestamp, value: p.equity })));
+      ch.arenaSeriesList.push(line);
+    }
+
+    ch.arenaChart.timeScale().fitContent();
+  }
+
+  function renderAuditUI() {
+    const rep = state.validationReport;
+    if (!rep) return;
+
+    $("nav-audit-pill").textContent = `${rep.passed_count}/${rep.total_checks}`;
+    $("audit-summary-heading").textContent = `Industry-Standard Invariant Verification — ${rep.passed_count} of ${rep.total_checks} Checks Passed`;
+
+    $("audit-tbody").innerHTML = rep.checks
+      .map(
+        (c) => `
+        <tr>
+          <td><span class="pnl-pill ${c.passed ? "win" : "loss"}">${
+          c.passed ? "✓ PASS" : "✕ FAIL"
+        }</span></td>
+          <td style="font-family:var(--font-sans);color:#94a3b8;">${escapeHtml(c.category)}</td>
+          <td style="font-family:var(--font-sans);font-weight:650;color:#f1f5f9;">${escapeHtml(
+            c.name
+          )}</td>
+          <td style="color:#a7f3d0;">${escapeHtml(c.measured_value)}</td>
+          <td class="reason-cell">${escapeHtml(c.standard_requirement)}</td>
+        </tr>
+      `
+      )
+      .join("");
   }
 
   function renderLiveStatusUI() {
     const s = state.liveSnapshot;
     if (!s) return;
 
-    const dot = $("nav-live-dot");
+    $("nav-live-dot").classList.toggle("running", s.running);
     const pill = $("nav-live-pill");
-    dot.classList.toggle("running", s.running);
     pill.classList.toggle("running", s.running);
     pill.textContent = s.running ? "LIVE" : "IDLE";
 
@@ -1007,7 +1815,7 @@
       toggleBtn.textContent = "⏸ Pause Bot";
       toggleBtn.classList.add("paused-state");
     } else {
-      toggleBtn.textContent = "▶ Start Live Bot";
+      toggleBtn.textContent = "▶ Start Forward Bot";
       toggleBtn.classList.remove("paused-state");
     }
 
@@ -1034,10 +1842,14 @@
         p.trailing_stop ? "[Trailing]" : ""
       }`;
     } else {
-      $("live-pos-status").textContent = "FLAT (100% Cash)";
+      $("live-pos-status").textContent = s.has_pending_order
+        ? "QUEUED FOR T+1 OPEN"
+        : "FLAT (100% Cash)";
       $("live-pos-status").className = "kpi-value";
-      $("live-pos-status").style.fontSize = "15.5px";
-      $("live-pos-stop").textContent = "Scanning live bars for entry signal…";
+      $("live-pos-status").style.fontSize = "15px";
+      $("live-pos-stop").textContent = s.has_pending_order
+        ? "Order queued at bar close; awaiting next bar open"
+        : "Scanning live bars for entry setup…";
     }
 
     const upnlEl = $("live-upnl");
@@ -1079,7 +1891,7 @@
 
     const tbody = $("live-trades-tbody");
     if (!s.trades.length) {
-      tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:#64748b;padding:18px;">No completed paper trades yet. Click <b>Start Live Bot</b> or <b>Step +1 Bar</b>!</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:#64748b;padding:18px;">No completed paper trades yet. Click <b>Start Forward Bot</b> or <b>Step +1 Bar</b>!</td></tr>`;
     } else {
       tbody.innerHTML = s.trades
         .map((t) => {
@@ -1087,10 +1899,10 @@
           return `
             <tr>
               <td>#${t.id}</td>
-              <td>${fmtPrice(t.entry_price)} → ${fmtPrice(t.exit_price)}</td>
-              <td><span class="pnl-pill ${win ? "win" : "loss"}">${win ? "+" : ""}${fmtUsd(
-            t.net_pnl
-          )} (${fmtPct(t.return_pct)})</span></td>
+              <td class="num-col">${fmtPrice(t.entry_price)} → ${fmtPrice(t.exit_price)}</td>
+              <td class="num-col"><span class="pnl-pill ${win ? "win" : "loss"}">${
+            win ? "+" : ""
+          }${fmtUsd(t.net_pnl)} (${fmtPct(t.return_pct)})</span></td>
               <td class="reason-cell">${escapeHtml(t.exit_reason)}</td>
             </tr>
           `;
@@ -1098,7 +1910,175 @@
         .join("");
     }
 
-    if (state.activeTab === "live") drawLiveCharts();
+    if (state.activeTab === "live") updateLiveTradingViewCharts();
+  }
+
+  function updateLiveTradingViewCharts() {
+    const s = state.liveSnapshot;
+    const ch = state.charts;
+    if (!s || !ch.livePriceChart || !s.candles.length) return;
+
+    ch.liveCandleSeries.setData(
+      s.candles.map((c) => ({
+        time: c.timestamp,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+      }))
+    );
+
+    const fast = [];
+    const slow = [];
+    for (let i = 0; i < s.candles.length; i++) {
+      const ind = s.indicators[i];
+      if (ind?.ema_fast != null) fast.push({ time: s.candles[i].timestamp, value: ind.ema_fast });
+      if (ind?.ema_slow != null) slow.push({ time: s.candles[i].timestamp, value: ind.ema_slow });
+    }
+    ch.liveFastSeries.setData(fast);
+    ch.liveSlowSeries.setData(slow);
+
+    // Clear and re-attach active Entry & ATR Stop-Loss price lines
+    for (const pl of ch.livePriceLines) {
+      ch.liveCandleSeries.removePriceLine(pl);
+    }
+    ch.livePriceLines = [];
+
+    if (s.open_position) {
+      ch.livePriceLines.push(
+        ch.liveCandleSeries.createPriceLine({
+          price: s.open_position.entry_price,
+          color: posHex(),
+          lineWidth: 1,
+          lineStyle: LWC.LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: "ENTRY",
+        }),
+        ch.liveCandleSeries.createPriceLine({
+          price: s.open_position.stop_loss,
+          color: negHex(),
+          lineWidth: 2,
+          lineStyle: LWC.LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: "ATR STOP",
+        })
+      );
+    }
+
+    const markers = [];
+    const validTimes = new Set(s.candles.map((c) => c.timestamp));
+    for (const t of s.trades) {
+      if (validTimes.has(t.entry_time)) {
+        markers.push({
+          time: t.entry_time,
+          position: "belowBar",
+          color: posHex(),
+          shape: "arrowUp",
+          text: "BUY",
+        });
+      }
+      if (validTimes.has(t.exit_time)) {
+        markers.push({
+          time: t.exit_time,
+          position: "aboveBar",
+          color: t.net_pnl >= 0 ? "#38bdf8" : negHex(),
+          shape: "arrowDown",
+          text: "EXIT",
+        });
+      }
+    }
+    markers.sort((a, b) => a.time - b.time);
+    ch.liveMarkersPlugin.setMarkers(markers);
+
+    ch.liveStratEq.setData(s.equity_curve.map((p) => ({ time: p.timestamp, value: p.equity })));
+    ch.liveBenchEq.setData(
+      s.equity_curve.map((p) => ({ time: p.timestamp, value: p.benchmark_equity }))
+    );
+  }
+
+  /* =================== MONTE CARLO FAN CANVAS =================== */
+
+  function drawMonteCarloCanvas() {
+    const r = state.backtestResult;
+    const canvas = $("canvas-mc");
+    if (!canvas || !r || !r.monte_carlo) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.floor(rect.width * dpr);
+    canvas.height = Math.floor(rect.height * dpr);
+    const ctx = canvas.getContext("2d");
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, rect.width, rect.height);
+
+    const fan = r.monte_carlo.fan;
+    const n = fan.p50.length;
+    if (n < 2) return;
+
+    const pad = { top: 20, right: 72, bottom: 26, left: 16 };
+    const plotW = rect.width - pad.left - pad.right;
+    const plotH = rect.height - pad.top - pad.bottom;
+
+    let minV = Math.min(...fan.p5);
+    let maxV = Math.max(...fan.p95);
+    const margin = (maxV - minV) * 0.08 || 200;
+    minV -= margin;
+    maxV += margin;
+
+    const xOf = (i) => pad.left + (i / (n - 1)) * plotW;
+    const yOf = (v) => pad.top + (1 - (v - minV) / (maxV - minV)) * plotH;
+
+    ctx.strokeStyle = "rgba(31, 42, 64, 0.55)";
+    ctx.font = "10.5px 'JetBrains Mono', monospace";
+    ctx.fillStyle = "#64748b";
+    for (let g = 0; g <= 4; g++) {
+      const y = pad.top + (g / 4) * plotH;
+      const val = maxV - (g / 4) * (maxV - minV);
+      ctx.beginPath();
+      ctx.moveTo(pad.left, y);
+      ctx.lineTo(rect.width - pad.right, y);
+      ctx.stroke();
+      ctx.fillText(fmtUsd(val, 0), rect.width - pad.right + 6, y + 3.5);
+    }
+
+    const fillBand = (upArr, dnArr, style) => {
+      ctx.fillStyle = style;
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        if (i === 0) ctx.moveTo(xOf(i), yOf(upArr[i]));
+        else ctx.lineTo(xOf(i), yOf(upArr[i]));
+      }
+      for (let i = n - 1; i >= 0; i--) ctx.lineTo(xOf(i), yOf(dnArr[i]));
+      ctx.closePath();
+      ctx.fill();
+    };
+
+    fillBand(fan.p95, fan.p5, "rgba(148, 163, 184, 0.12)");
+    fillBand(fan.p75, fan.p25, "rgba(56, 189, 248, 0.19)");
+
+    const strokeArr = (arr, color, width, dash = []) => {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      if (dash.length) ctx.setLineDash(dash);
+      ctx.beginPath();
+      arr.forEach((v, i) => {
+        if (i === 0) ctx.moveTo(xOf(i), yOf(v));
+        else ctx.lineTo(xOf(i), yOf(v));
+      });
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    strokeArr(fan.p95, posHex(), 1.3, [4, 4]);
+    strokeArr(fan.p5, negHex(), 1.3, [4, 4]);
+    strokeArr(fan.p50, posHex(), 2.4);
+
+    ctx.fillStyle = "#64748b";
+    for (let i = 0; i < n; i += Math.max(1, Math.floor(n / 5))) {
+      ctx.fillText(`#${i}`, xOf(i) - 6, rect.height - 7);
+    }
   }
 
   /* =================== EXPORTS =================== */
@@ -1109,13 +2089,15 @@
     const headers = [
       "id",
       "strategy",
-      "entry_time",
-      "exit_time",
+      "signal_time",
+      "entry_fill_time",
+      "exit_fill_time",
       "entry_price",
       "exit_price",
       "quantity",
       "notional",
       "fees_paid",
+      "slippage_impact_bps",
       "net_pnl",
       "return_pct",
       "bars_held",
@@ -1128,6 +2110,7 @@
         [
           t.id,
           `"${t.strategy}"`,
+          new Date(t.signal_time * 1000).toISOString(),
           new Date(t.entry_time * 1000).toISOString(),
           new Date(t.exit_time * 1000).toISOString(),
           t.entry_price.toFixed(4),
@@ -1135,6 +2118,7 @@
           t.quantity.toFixed(6),
           t.notional.toFixed(2),
           t.fees_paid.toFixed(2),
+          (t.slippage_impact_bps ?? 0).toFixed(2),
           t.net_pnl.toFixed(2),
           t.return_pct.toFixed(2),
           t.bars_held,
@@ -1155,20 +2139,18 @@
     if (!r) return;
     const payload = {
       generated_at: new Date().toISOString(),
+      execution_model: r.execution_model,
       symbol: r.symbol,
+      instrument_name: r.instrument_name,
+      sector: r.sector_label,
       timeframe: r.timeframe,
       data_source: r.data_source,
       strategy: r.strategy_name,
       metrics: r.metrics,
       walk_forward: r.walk_forward,
-      monte_carlo: {
-        simulations: r.monte_carlo.simulations,
-        median_final_equity: r.monte_carlo.median_final_equity,
-        p5_final_equity: r.monte_carlo.p5_final_equity,
-        p95_final_equity: r.monte_carlo.p95_final_equity,
-        p95_max_drawdown_pct: r.monte_carlo.p95_max_drawdown_pct,
-        prob_profit_pct: r.monte_carlo.prob_profit_pct,
-      },
+      parameter_sensitivity: r.sensitivity,
+      monthly_returns: r.monthly_returns,
+      validation_audit: state.validationReport,
       trades: r.trades,
     };
     triggerDownload(
@@ -1188,670 +2170,6 @@
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-  }
-
-  /* =================== HIDPI CANVAS CHART ENGINE =================== */
-
-  function prepCanvas(canvasId) {
-    const canvas = $(canvasId);
-    if (!canvas) return null;
-    const rect = canvas.getBoundingClientRect();
-    if (rect.width < 20 || rect.height < 20) return null;
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.floor(rect.width * dpr);
-    canvas.height = Math.floor(rect.height * dpr);
-    const ctx = canvas.getContext("2d");
-    ctx.scale(dpr, dpr);
-    ctx.clearRect(0, 0, rect.width, rect.height);
-    return { ctx, w: rect.width, h: rect.height };
-  }
-
-  function getZoomedSlice(arr) {
-    if (!state.zoomBars || state.zoomBars <= 0 || arr.length <= state.zoomBars) {
-      return { offset: 0, items: arr };
-    }
-    const offset = arr.length - state.zoomBars;
-    return { offset, items: arr.slice(offset) };
-  }
-
-  function redrawAllCharts() {
-    if (state.activeTab === "lab") drawLabCharts();
-    else if (state.activeTab === "risk") drawMonteCarloChart();
-    else if (state.activeTab === "arena") drawArenaChart();
-    else if (state.activeTab === "live") drawLiveCharts();
-  }
-
-  function drawLabCharts() {
-    if (!state.backtestResult) return;
-    drawCandlestickChart(
-      "canvas-price",
-      "hud-price",
-      state.backtestResult.candles,
-      state.backtestResult.indicators,
-      state.backtestResult.trades,
-      state.strategyId,
-      state.zoomBars,
-      state.hoverPriceIdx,
-      null,
-      state.backtestResult.walk_forward?.split_timestamp
-    );
-    drawEquityChart();
-    drawDrawdownRsiChart();
-  }
-
-  function drawCandlestickChart(
-    canvasId,
-    hudId,
-    allCandles,
-    allIndicators,
-    trades,
-    strategyId,
-    zoomCount,
-    hoverIdx,
-    openPosition,
-    oosSplitTs
-  ) {
-    const surf = prepCanvas(canvasId);
-    if (!surf || !allCandles.length) return;
-    const { ctx, w, h } = surf;
-
-    const offset = zoomCount && allCandles.length > zoomCount ? allCandles.length - zoomCount : 0;
-    const candles = allCandles.slice(offset);
-    const indicators = allIndicators.slice(offset);
-    const n = candles.length;
-
-    const pad = { top: 22, right: 68, bottom: 24, left: 12 };
-    const plotW = w - pad.left - pad.right;
-    const plotH = h - pad.top - pad.bottom;
-
-    let minP = Infinity;
-    let maxP = -Infinity;
-    let maxVol = 1;
-    for (let i = 0; i < n; i++) {
-      const c = candles[i];
-      const ind = indicators[i];
-      minP = Math.min(minP, c.low);
-      maxP = Math.max(maxP, c.high);
-      maxVol = Math.max(maxVol, c.volume || 0);
-      if (ind) {
-        if (ind.bb_upper && strategyId !== "donchian_turtle") {
-          maxP = Math.max(maxP, ind.bb_upper);
-          minP = Math.min(minP, ind.bb_lower);
-        }
-        if (ind.donchian_upper && strategyId === "donchian_turtle") {
-          maxP = Math.max(maxP, ind.donchian_upper);
-          minP = Math.min(minP, ind.donchian_lower);
-        }
-      }
-    }
-    if (openPosition) {
-      minP = Math.min(minP, openPosition.stop_loss * 0.996);
-      maxP = Math.max(maxP, openPosition.entry_price * 1.004);
-    }
-
-    const margin = (maxP - minP) * 0.08 || 1;
-    minP -= margin;
-    maxP += margin;
-
-    const xOf = (i) => pad.left + ((i + 0.5) / n) * plotW;
-    const yOf = (p) => pad.top + (1 - (p - minP) / (maxP - minP)) * plotH;
-
-    // Gridlines
-    ctx.strokeStyle = "rgba(31, 42, 64, 0.55)";
-    ctx.lineWidth = 1;
-    ctx.font = "10.5px 'JetBrains Mono', monospace";
-    ctx.fillStyle = "#64748b";
-    for (let g = 0; g <= 4; g++) {
-      const y = pad.top + (g / 4) * plotH;
-      const val = maxP - (g / 4) * (maxP - minP);
-      ctx.beginPath();
-      ctx.moveTo(pad.left, y);
-      ctx.lineTo(w - pad.right, y);
-      ctx.stroke();
-      ctx.fillText(fmtPrice(val), w - pad.right + 6, y + 3.5);
-    }
-
-    // Out-of-Sample 70/30 Split Marker
-    if (oosSplitTs) {
-      const splitLocalIdx = candles.findIndex((c) => c.timestamp >= oosSplitTs);
-      if (splitLocalIdx > 0 && splitLocalIdx < n - 1) {
-        const sx = xOf(splitLocalIdx);
-        ctx.save();
-        ctx.fillStyle = "rgba(245, 158, 11, 0.035)";
-        ctx.fillRect(sx, pad.top, w - pad.right - sx, plotH);
-        ctx.strokeStyle = "rgba(245, 158, 11, 0.65)";
-        ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-        ctx.moveTo(sx, pad.top);
-        ctx.lineTo(sx, h - pad.bottom);
-        ctx.stroke();
-        ctx.fillStyle = "#fbbf24";
-        ctx.fillText("OOS 30% →", sx + 5, pad.top + 12);
-        ctx.restore();
-      }
-    }
-
-    // Subtle Volume Histogram along bottom 16% of price pane
-    const barW = Math.max(1.6, Math.min(9, (plotW / n) * 0.66));
-    const volMaxH = plotH * 0.16;
-    for (let i = 0; i < n; i++) {
-      const c = candles[i];
-      const vh = ((c.volume || 0) / maxVol) * volMaxH;
-      ctx.fillStyle =
-        c.close >= c.open ? "rgba(16, 185, 129, 0.13)" : "rgba(244, 63, 94, 0.13)";
-      ctx.fillRect(xOf(i) - barW / 2, h - pad.bottom - vh, barW, vh);
-    }
-
-    // Channel Shaded Band
-    const showDonchian = strategyId === "donchian_turtle";
-    ctx.fillStyle = showDonchian ? "rgba(245, 158, 11, 0.06)" : "rgba(59, 130, 246, 0.06)";
-    ctx.beginPath();
-    let started = false;
-    for (let i = 0; i < n; i++) {
-      const up = showDonchian ? indicators[i]?.donchian_upper : indicators[i]?.bb_upper;
-      if (up != null) {
-        const x = xOf(i);
-        const y = yOf(up);
-        if (!started) {
-          ctx.moveTo(x, y);
-          started = true;
-        } else ctx.lineTo(x, y);
-      }
-    }
-    for (let i = n - 1; i >= 0; i--) {
-      const low = showDonchian ? indicators[i]?.donchian_lower : indicators[i]?.bb_lower;
-      if (low != null) ctx.lineTo(xOf(i), yOf(low));
-    }
-    if (started) {
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    drawIndicatorLine(
-      ctx,
-      n,
-      xOf,
-      yOf,
-      (i) => (showDonchian ? indicators[i]?.donchian_upper : indicators[i]?.bb_upper),
-      "rgba(148, 163, 184, 0.3)",
-      1,
-      [3, 3]
-    );
-    drawIndicatorLine(
-      ctx,
-      n,
-      xOf,
-      yOf,
-      (i) => (showDonchian ? indicators[i]?.donchian_lower : indicators[i]?.bb_lower),
-      "rgba(148, 163, 184, 0.3)",
-      1,
-      [3, 3]
-    );
-
-    drawIndicatorLine(ctx, n, xOf, yOf, (i) => indicators[i]?.ema_slow, "#a78bfa", 1.5);
-    drawIndicatorLine(ctx, n, xOf, yOf, (i) => indicators[i]?.ema_fast, "#38bdf8", 1.6);
-
-    // Candlesticks
-    for (let i = 0; i < n; i++) {
-      const c = candles[i];
-      const x = xOf(i);
-      const bull = c.close >= c.open;
-      const color = bull ? "#10b981" : "#f43f5e";
-
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1.1;
-      ctx.beginPath();
-      ctx.moveTo(x, yOf(c.high));
-      ctx.lineTo(x, yOf(c.low));
-      ctx.stroke();
-
-      const yOpen = yOf(c.open);
-      const yClose = yOf(c.close);
-      const top = Math.min(yOpen, yClose);
-      const bodyH = Math.max(1.4, Math.abs(yClose - yOpen));
-      ctx.fillStyle = color;
-      ctx.fillRect(x - barW / 2, top, barW, bodyH);
-    }
-
-    if (openPosition) {
-      ctx.save();
-      ctx.setLineDash([5, 4]);
-      ctx.strokeStyle = "#10b981";
-      ctx.lineWidth = 1.3;
-      ctx.beginPath();
-      ctx.moveTo(pad.left, yOf(openPosition.entry_price));
-      ctx.lineTo(w - pad.right, yOf(openPosition.entry_price));
-      ctx.stroke();
-
-      ctx.strokeStyle = "#f43f5e";
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(pad.left, yOf(openPosition.stop_loss));
-      ctx.lineTo(w - pad.right, yOf(openPosition.stop_loss));
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    const tsToIdx = new Map();
-    candles.forEach((c, idx) => tsToIdx.set(c.timestamp, idx));
-    for (const t of trades) {
-      if (tsToIdx.has(t.entry_time)) {
-        const idx = tsToIdx.get(t.entry_time);
-        drawTriangle(ctx, xOf(idx), yOf(candles[idx].low) + 12, 5.5, "up", "#10b981");
-      }
-      if (tsToIdx.has(t.exit_time)) {
-        const idx = tsToIdx.get(t.exit_time);
-        drawTriangle(
-          ctx,
-          xOf(idx),
-          yOf(candles[idx].high) - 12,
-          5.5,
-          "down",
-          t.net_pnl >= 0 ? "#38bdf8" : "#fb7185"
-        );
-      }
-    }
-
-    ctx.fillStyle = "#64748b";
-    const step = Math.max(1, Math.floor(n / 5));
-    for (let i = 0; i < n; i += step) {
-      const lx = Math.max(pad.left + 4, Math.min(w - pad.right - 74, xOf(i) - 24));
-      ctx.fillText(fmtTime(candles[i].timestamp), lx, h - 6);
-    }
-
-    const activeIdx = hoverIdx != null && hoverIdx < n ? hoverIdx : n - 1;
-    const hc = candles[activeIdx];
-    const hi = indicators[activeIdx];
-    if (hoverIdx != null && hoverIdx < n) {
-      const cx = xOf(hoverIdx);
-      ctx.save();
-      ctx.strokeStyle = "rgba(226, 232, 240, 0.35)";
-      ctx.setLineDash([3, 3]);
-      ctx.beginPath();
-      ctx.moveTo(cx, pad.top);
-      ctx.lineTo(cx, h - pad.bottom);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    if (hudId && hc) {
-      const hud = $(hudId);
-      if (hud) {
-        const rsiTxt = hi?.rsi != null ? `RSI ${hi.rsi.toFixed(1)}` : "";
-        const adxTxt = hi?.adx != null ? `ADX ${hi.adx.toFixed(1)}` : "";
-        const sqzTxt = hi?.is_squeeze ? " · SQUEEZE" : "";
-        hud.textContent = `${fmtTime(hc.timestamp)} | O ${fmtPrice(hc.open)}  H ${fmtPrice(
-          hc.high
-        )}  L ${fmtPrice(hc.low)}  C ${fmtPrice(hc.close)} | ${rsiTxt}  ${adxTxt}${sqzTxt}`;
-      }
-    }
-  }
-
-  function drawEquityChart() {
-    const r = state.backtestResult;
-    const surf = prepCanvas("canvas-equity");
-    if (!surf || !r || !r.equity_curve.length) return;
-    const { ctx, w, h } = surf;
-    const eq = r.equity_curve;
-    const n = eq.length;
-
-    const pad = { top: 18, right: 66, bottom: 22, left: 12 };
-    const plotW = w - pad.left - pad.right;
-    const plotH = h - pad.top - pad.bottom;
-
-    let minV = Infinity;
-    let maxV = -Infinity;
-    for (const p of eq) {
-      minV = Math.min(minV, p.equity, p.benchmark_equity);
-      maxV = Math.max(maxV, p.equity, p.benchmark_equity);
-    }
-    const margin = (maxV - minV) * 0.08 || 100;
-    minV -= margin;
-    maxV += margin;
-
-    const xOf = (i) => pad.left + (i / Math.max(1, n - 1)) * plotW;
-    const yOf = (v) => pad.top + (1 - (v - minV) / (maxV - minV)) * plotH;
-
-    // Shaded OOS zone
-    const splitIdx = r.walk_forward?.split_index;
-    if (splitIdx && splitIdx < n) {
-      const sx = xOf(splitIdx);
-      ctx.fillStyle = "rgba(245, 158, 11, 0.06)";
-      ctx.fillRect(sx, pad.top, w - pad.right - sx, plotH);
-      ctx.save();
-      ctx.strokeStyle = "rgba(245, 158, 11, 0.6)";
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      ctx.moveTo(sx, pad.top);
-      ctx.lineTo(sx, h - pad.bottom);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    ctx.strokeStyle = "rgba(31, 42, 64, 0.55)";
-    ctx.font = "10px 'JetBrains Mono', monospace";
-    ctx.fillStyle = "#64748b";
-    for (let g = 0; g <= 3; g++) {
-      const y = pad.top + (g / 3) * plotH;
-      const val = maxV - (g / 3) * (maxV - minV);
-      ctx.beginPath();
-      ctx.moveTo(pad.left, y);
-      ctx.lineTo(w - pad.right, y);
-      ctx.stroke();
-      ctx.fillText(fmtUsd(val, 0), w - pad.right + 5, y + 3.5);
-    }
-
-    drawIndicatorLine(ctx, n, xOf, yOf, (i) => eq[i].benchmark_equity, "#64748b", 1.4, [4, 4]);
-
-    const grad = ctx.createLinearGradient(0, pad.top, 0, h - pad.bottom);
-    grad.addColorStop(0, "rgba(16, 185, 129, 0.28)");
-    grad.addColorStop(1, "rgba(16, 185, 129, 0.01)");
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.moveTo(xOf(0), h - pad.bottom);
-    for (let i = 0; i < n; i++) ctx.lineTo(xOf(i), yOf(eq[i].equity));
-    ctx.lineTo(xOf(n - 1), h - pad.bottom);
-    ctx.closePath();
-    ctx.fill();
-
-    drawIndicatorLine(ctx, n, xOf, yOf, (i) => eq[i].equity, "#10b981", 2.1);
-
-    const idx = state.hoverEquityIdx != null ? state.hoverEquityIdx : n - 1;
-    const pt = eq[idx];
-    if (state.hoverEquityIdx != null) {
-      const cx = xOf(idx);
-      ctx.strokeStyle = "rgba(226,232,240,0.35)";
-      ctx.beginPath();
-      ctx.moveTo(cx, pad.top);
-      ctx.lineTo(cx, h - pad.bottom);
-      ctx.stroke();
-    }
-    const zoneLabel = splitIdx && idx >= splitIdx ? " [UNSEEN OOS]" : " [IN-SAMPLE]";
-    $("hud-equity").textContent = `${fmtTime(pt.timestamp)}${zoneLabel} | Strategy: ${fmtUsd(
-      pt.equity,
-      0
-    )} vs B&H: ${fmtUsd(pt.benchmark_equity, 0)}`;
-  }
-
-  function drawDrawdownRsiChart() {
-    const r = state.backtestResult;
-    const surf = prepCanvas("canvas-drawdown");
-    if (!surf || !r || !r.equity_curve.length) return;
-    const { ctx, w, h } = surf;
-
-    const eq = r.equity_curve;
-    const inds = r.indicators;
-    const n = eq.length;
-    const pad = { top: 14, right: 54, bottom: 20, left: 12 };
-    const plotW = w - pad.left - pad.right;
-    const plotH = h - pad.top - pad.bottom;
-
-    const topH = plotH * 0.48;
-    const botTop = pad.top + plotH * 0.56;
-    const botH = plotH * 0.44;
-
-    const maxDd = Math.max(5, ...eq.map((p) => p.drawdown_pct));
-    const xOf = (i) => pad.left + (i / Math.max(1, n - 1)) * plotW;
-    const yDd = (dd) => pad.top + (dd / maxDd) * topH;
-
-    ctx.fillStyle = "rgba(244, 63, 94, 0.22)";
-    ctx.beginPath();
-    ctx.moveTo(xOf(0), pad.top);
-    for (let i = 0; i < n; i++) ctx.lineTo(xOf(i), yDd(eq[i].drawdown_pct));
-    ctx.lineTo(xOf(n - 1), pad.top);
-    ctx.closePath();
-    ctx.fill();
-    drawIndicatorLine(ctx, n, xOf, yDd, (i) => eq[i].drawdown_pct, "#f43f5e", 1.5);
-
-    ctx.font = "10px 'JetBrains Mono', monospace";
-    ctx.fillStyle = "#fb7185";
-    ctx.fillText("0%", w - pad.right + 6, pad.top + 8);
-    ctx.fillText(`-${maxDd.toFixed(1)}%`, w - pad.right + 6, pad.top + topH);
-
-    const yRsi = (v) => botTop + (1 - v / 100) * botH;
-    ctx.strokeStyle = "rgba(148, 163, 184, 0.25)";
-    ctx.setLineDash([3, 3]);
-    [30, 70].forEach((lvl) => {
-      ctx.beginPath();
-      ctx.moveTo(pad.left, yRsi(lvl));
-      ctx.lineTo(w - pad.right, yRsi(lvl));
-      ctx.stroke();
-    });
-    ctx.setLineDash([]);
-
-    drawIndicatorLine(ctx, n, xOf, yRsi, (i) => inds[i]?.rsi, "#f59e0b", 1.4);
-    ctx.fillStyle = "#fbbf24";
-    ctx.fillText("RSI 70", w - pad.right + 6, yRsi(70) + 3);
-    ctx.fillText("RSI 30", w - pad.right + 6, yRsi(30) + 3);
-  }
-
-  function drawMonteCarloChart() {
-    const r = state.backtestResult;
-    const surf = prepCanvas("canvas-mc");
-    if (!surf || !r || !r.monte_carlo) return;
-    const { ctx, w, h } = surf;
-    const fan = r.monte_carlo.fan;
-    const n = fan.p50.length;
-    if (n < 2) return;
-
-    const pad = { top: 22, right: 72, bottom: 26, left: 16 };
-    const plotW = w - pad.left - pad.right;
-    const plotH = h - pad.top - pad.bottom;
-
-    let minV = Math.min(...fan.p5);
-    let maxV = Math.max(...fan.p95);
-    const margin = (maxV - minV) * 0.08 || 200;
-    minV -= margin;
-    maxV += margin;
-
-    const xOf = (i) => pad.left + (i / (n - 1)) * plotW;
-    const yOf = (v) => pad.top + (1 - (v - minV) / (maxV - minV)) * plotH;
-
-    ctx.strokeStyle = "rgba(31, 42, 64, 0.55)";
-    ctx.font = "10.5px 'JetBrains Mono', monospace";
-    ctx.fillStyle = "#64748b";
-    for (let g = 0; g <= 4; g++) {
-      const y = pad.top + (g / 4) * plotH;
-      const val = maxV - (g / 4) * (maxV - minV);
-      ctx.beginPath();
-      ctx.moveTo(pad.left, y);
-      ctx.lineTo(w - pad.right, y);
-      ctx.stroke();
-      ctx.fillText(fmtUsd(val, 0), w - pad.right + 6, y + 3.5);
-    }
-
-    // P5 - P95 outer fan
-    fillBand(ctx, n, xOf, yOf, fan.p95, fan.p5, "rgba(148, 163, 184, 0.11)");
-    // P25 - P75 inner interquartile fan
-    fillBand(ctx, n, xOf, yOf, fan.p75, fan.p25, "rgba(56, 189, 248, 0.17)");
-
-    drawIndicatorLine(ctx, n, xOf, yOf, (i) => fan.p95[i], "rgba(16, 185, 129, 0.55)", 1.3, [4, 4]);
-    drawIndicatorLine(ctx, n, xOf, yOf, (i) => fan.p5[i], "rgba(244, 63, 94, 0.65)", 1.3, [4, 4]);
-    drawIndicatorLine(ctx, n, xOf, yOf, (i) => fan.p50[i], "#10b981", 2.5);
-
-    ctx.fillStyle = "#64748b";
-    for (let i = 0; i < n; i += Math.max(1, Math.floor(n / 6))) {
-      ctx.fillText(`Trade #${i}`, xOf(i) - 12, h - 7);
-    }
-  }
-
-  function fillBand(ctx, n, xOf, yOf, upperArr, lowerArr, fillStyle) {
-    ctx.fillStyle = fillStyle;
-    ctx.beginPath();
-    for (let i = 0; i < n; i++) {
-      const x = xOf(i);
-      const y = yOf(upperArr[i]);
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    for (let i = n - 1; i >= 0; i--) {
-      ctx.lineTo(xOf(i), yOf(lowerArr[i]));
-    }
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  function drawArenaChart() {
-    const ar = state.arenaResult;
-    const surf = prepCanvas("canvas-arena");
-    if (!surf || !ar || !ar.entries.length) return;
-    const { ctx, w, h } = surf;
-
-    const pad = { top: 20, right: 70, bottom: 24, left: 14 };
-    const plotW = w - pad.left - pad.right;
-    const plotH = h - pad.top - pad.bottom;
-
-    let minV = Infinity;
-    let maxV = -Infinity;
-    let n = 0;
-    for (const entry of ar.entries) {
-      n = Math.max(n, entry.equity_curve.length);
-      for (const pt of entry.equity_curve) {
-        minV = Math.min(minV, pt.equity, pt.benchmark_equity);
-        maxV = Math.max(maxV, pt.equity, pt.benchmark_equity);
-      }
-    }
-    const margin = (maxV - minV) * 0.08 || 100;
-    minV -= margin;
-    maxV += margin;
-
-    const xOf = (i) => pad.left + (i / Math.max(1, n - 1)) * plotW;
-    const yOf = (v) => pad.top + (1 - (v - minV) / (maxV - minV)) * plotH;
-
-    ctx.strokeStyle = "rgba(31, 42, 64, 0.55)";
-    ctx.font = "10.5px 'JetBrains Mono', monospace";
-    ctx.fillStyle = "#64748b";
-    for (let g = 0; g <= 4; g++) {
-      const y = pad.top + (g / 4) * plotH;
-      const val = maxV - (g / 4) * (maxV - minV);
-      ctx.beginPath();
-      ctx.moveTo(pad.left, y);
-      ctx.lineTo(w - pad.right, y);
-      ctx.stroke();
-      ctx.fillText(fmtUsd(val, 0), w - pad.right + 6, y + 3.5);
-    }
-
-    const benchCurve = ar.entries[0].equity_curve;
-    drawIndicatorLine(
-      ctx,
-      benchCurve.length,
-      xOf,
-      yOf,
-      (i) => benchCurve[i].benchmark_equity,
-      "#64748b",
-      1.4,
-      [5, 4]
-    );
-
-    for (const entry of ar.entries) {
-      const color = STRAT_COLORS[entry.strategy_id] || "#38bdf8";
-      drawIndicatorLine(
-        ctx,
-        entry.equity_curve.length,
-        xOf,
-        yOf,
-        (i) => entry.equity_curve[i].equity,
-        color,
-        2.2
-      );
-    }
-  }
-
-  function drawLiveCharts() {
-    const s = state.liveSnapshot;
-    if (!s) return;
-
-    drawCandlestickChart(
-      "canvas-live-price",
-      null,
-      s.candles,
-      s.indicators,
-      s.trades,
-      s.strategy_id,
-      90,
-      null,
-      s.open_position,
-      null
-    );
-
-    const surf = prepCanvas("canvas-live-equity");
-    if (!surf || !s.equity_curve.length) return;
-    const { ctx, w, h } = surf;
-    const eq = s.equity_curve;
-    const n = eq.length;
-
-    const pad = { top: 20, right: 68, bottom: 22, left: 12 };
-    const plotW = w - pad.left - pad.right;
-    const plotH = h - pad.top - pad.bottom;
-
-    let minV = Infinity;
-    let maxV = -Infinity;
-    for (const p of eq) {
-      minV = Math.min(minV, p.equity, p.benchmark_equity);
-      maxV = Math.max(maxV, p.equity, p.benchmark_equity);
-    }
-    const spread = Math.max(50, (maxV - minV) * 0.15);
-    minV -= spread;
-    maxV += spread;
-
-    const xOf = (i) => pad.left + (i / Math.max(1, n - 1)) * plotW;
-    const yOf = (v) => pad.top + (1 - (v - minV) / (maxV - minV)) * plotH;
-
-    ctx.strokeStyle = "rgba(31, 42, 64, 0.55)";
-    ctx.font = "10.5px 'JetBrains Mono', monospace";
-    ctx.fillStyle = "#64748b";
-    for (let g = 0; g <= 3; g++) {
-      const y = pad.top + (g / 3) * plotH;
-      const val = maxV - (g / 3) * (maxV - minV);
-      ctx.beginPath();
-      ctx.moveTo(pad.left, y);
-      ctx.lineTo(w - pad.right, y);
-      ctx.stroke();
-      ctx.fillText(fmtUsd(val, 0), w - pad.right + 5, y + 3.5);
-    }
-
-    drawIndicatorLine(ctx, n, xOf, yOf, (i) => eq[i].benchmark_equity, "#64748b", 1.3, [4, 4]);
-    drawIndicatorLine(ctx, n, xOf, yOf, (i) => eq[i].equity, "#10b981", 2.2);
-  }
-
-  function drawIndicatorLine(ctx, n, xOf, yOf, getter, color, width = 1.5, dash = []) {
-    ctx.save();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = width;
-    if (dash.length) ctx.setLineDash(dash);
-    ctx.beginPath();
-    let started = false;
-    for (let i = 0; i < n; i++) {
-      const val = getter(i);
-      if (val != null && !Number.isNaN(val)) {
-        const x = xOf(i);
-        const y = yOf(val);
-        if (!started) {
-          ctx.moveTo(x, y);
-          started = true;
-        } else ctx.lineTo(x, y);
-      }
-    }
-    if (started) ctx.stroke();
-    ctx.restore();
-  }
-
-  function drawTriangle(ctx, x, y, size, dir, color) {
-    ctx.save();
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    if (dir === "up") {
-      ctx.moveTo(x, y - size);
-      ctx.lineTo(x - size, y + size);
-      ctx.lineTo(x + size, y + size);
-    } else {
-      ctx.moveTo(x, y + size);
-      ctx.lineTo(x - size, y - size);
-      ctx.lineTo(x + size, y - size);
-    }
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
   }
 
   function escapeHtml(str) {
