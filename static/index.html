@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OxideQuant — Rust Algorithmic Trading & Research Terminal</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Terminal Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+            <path d="M4 17L9.5 11.5L13.5 15.5L20 7" stroke="#10b981" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M16 7H20V11" stroke="#10b981" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">OxideQuant <span class="rust-badge">RUST ENGINE</span></div>
+          <div class="brand-sub" id="global-datasource">Event-Driven Backtester &amp; Paper Execution Terminal</div>
+        </div>
+      </div>
+
+      <nav class="mode-tabs" role="tablist">
+        <button class="mode-tab active" data-tab="lab" id="tab-btn-lab">
+          <span class="tab-dot lab-dot"></span> Backtest &amp; Research Lab
+        </button>
+        <button class="mode-tab" data-tab="arena" id="tab-btn-arena">
+          <span class="tab-dot arena-dot"></span> Strategy Arena (Compare 4)
+        </button>
+        <button class="mode-tab" data-tab="live" id="tab-btn-live">
+          <span class="tab-dot live-dot" id="nav-live-dot"></span> Live Paper Bot
+          <span class="nav-pill" id="nav-live-pill">IDLE</span>
+        </button>
+      </nav>
+
+      <div class="topbar-right">
+        <div class="regime-chip" id="header-regime-chip">
+          <span class="regime-label">REGIME</span>
+          <strong id="header-regime-val">Initializing…</strong>
+        </div>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <!-- Left Control Sidebar (Shared parameters + Strategy selection) -->
+      <aside class="sidebar" id="control-sidebar">
+        <div class="panel-section">
+          <div class="section-header">
+            <span>MARKET &amp; HORIZON</span>
+            <button class="ghost-mini" id="btn-new-seed" title="Generate new random market seed for synthetic symbols">🎲 Reseed</button>
+          </div>
+
+          <label class="field-label" for="select-symbol">Instrument</label>
+          <select id="select-symbol" class="control-select"></select>
+
+          <div class="row-2col mt-8">
+            <div>
+              <label class="field-label">Timeframe</label>
+              <div class="seg-group" id="tf-group">
+                <button class="seg-btn" data-tf="15m">15m</button>
+                <button class="seg-btn active" data-tf="1h">1H</button>
+                <button class="seg-btn" data-tf="6h">6H</button>
+                <button class="seg-btn" data-tf="1d">1D</button>
+              </div>
+            </div>
+            <div>
+              <label class="field-label" for="select-limit">Lookback</label>
+              <select id="select-limit" class="control-select">
+                <option value="220">220 Bars</option>
+                <option value="360" selected>360 Bars</option>
+                <option value="520">520 Bars</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Strategy Cards -->
+        <div class="panel-section">
+          <div class="section-header">
+            <span>QUANT STRATEGY</span>
+          </div>
+          <div class="strategy-list" id="strategy-cards"></div>
+
+          <div class="strategy-blueprint" id="strategy-blueprint">
+            <div class="bp-row"><span class="bp-tag">ENTRY</span> <span id="bp-entry">—</span></div>
+            <div class="bp-row"><span class="bp-tag exit">EXIT</span> <span id="bp-exit">—</span></div>
+            <div class="bp-profile" id="bp-profile">—</div>
+          </div>
+        </div>
+
+        <!-- Risk & Execution Parameters -->
+        <div class="panel-section">
+          <div class="section-header">
+            <span>RISK &amp; POSITION SIZING</span>
+            <button class="ghost-mini" id="btn-reset-params">Reset</button>
+          </div>
+
+          <div class="slider-field">
+            <div class="slider-top">
+              <span>Initial Capital</span>
+              <strong id="val-capital">$10,000</strong>
+            </div>
+            <input type="range" id="param-capital" min="1000" max="100000" step="1000" value="10000" />
+          </div>
+
+          <div class="slider-field">
+            <div class="slider-top">
+              <span>ATR Risk / Trade</span>
+              <strong id="val-risk-pct">1.5%</strong>
+            </div>
+            <input type="range" id="param-risk-pct" min="0.5" max="5.0" step="0.25" value="1.5" />
+          </div>
+
+          <div class="slider-field">
+            <div class="slider-top">
+              <span>ATR Stop Multiplier</span>
+              <strong id="val-atr-mult">2.2x ATR</strong>
+            </div>
+            <input type="range" id="param-atr-mult" min="1.2" max="4.0" step="0.2" value="2.2" />
+          </div>
+
+          <div class="slider-field">
+            <div class="slider-top">
+              <span>Fee + Slippage Friction</span>
+              <strong id="val-fee-bps">5 + 2 bps</strong>
+            </div>
+            <input type="range" id="param-fee-bps" min="0" max="25" step="1" value="5" />
+          </div>
+        </div>
+
+        <!-- Indicator Hyperparameters -->
+        <details class="panel-section collapsible">
+          <summary class="section-header clickable">
+            <span>SIGNAL HYPERPARAMETERS</span>
+            <span class="chevron">▾</span>
+          </summary>
+          <div class="collapsible-body">
+            <div class="slider-field">
+              <div class="slider-top"><span>Fast / Slow EMA</span><strong id="val-ema">20 / 50</strong></div>
+              <div class="dual-range">
+                <input type="range" id="param-fast-ema" min="5" max="40" step="1" value="20" />
+                <input type="range" id="param-slow-ema" min="25" max="120" step="5" value="50" />
+              </div>
+            </div>
+
+            <div class="slider-field">
+              <div class="slider-top"><span>RSI Oversold / Overbought</span><strong id="val-rsi-thresh">32 / 68</strong></div>
+              <div class="dual-range">
+                <input type="range" id="param-rsi-os" min="15" max="45" step="1" value="32" />
+                <input type="range" id="param-rsi-ob" min="55" max="85" step="1" value="68" />
+              </div>
+            </div>
+
+            <div class="slider-field">
+              <div class="slider-top"><span>Bollinger StdDev</span><strong id="val-bb-std">2.0σ</strong></div>
+              <input type="range" id="param-bb-std" min="1.4" max="3.0" step="0.1" value="2.0" />
+            </div>
+
+            <div class="slider-field">
+              <div class="slider-top"><span>Donchian Breakout Window</span><strong id="val-donchian">20 bars</strong></div>
+              <input type="range" id="param-donchian" min="10" max="55" step="1" value="20" />
+            </div>
+
+            <div class="slider-field">
+              <div class="slider-top"><span>ADX Trend Threshold</span><strong id="val-adx">23</strong></div>
+              <input type="range" id="param-adx" min="15" max="35" step="1" value="23" />
+            </div>
+          </div>
+        </details>
+
+        <div class="sidebar-cta">
+          <button class="btn-primary full-width" id="btn-run-primary">
+            ⚡ Run Quant Simulation
+          </button>
+        </div>
+      </aside>
+
+      <!-- Main Stage -->
+      <main class="stage">
+        <!-- ==================== TAB 1: BACKTEST & RESEARCH LAB ==================== -->
+        <section id="view-lab" class="tab-view active">
+          <!-- KPI Strip -->
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-label">Net Return &amp; Final Equity</div>
+              <div class="kpi-value" id="kpi-return">—</div>
+              <div class="kpi-sub" id="kpi-alpha">Benchmark: —</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Sharpe Ratio <span class="kpi-badge" id="kpi-sharpe-badge">—</span></div>
+              <div class="kpi-value" id="kpi-sharpe">—</div>
+              <div class="kpi-sub" id="kpi-sortino">Sortino: — | CAGR: —</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Max Drawdown</div>
+              <div class="kpi-value negative" id="kpi-dd">—</div>
+              <div class="kpi-sub" id="kpi-calmar">Calmar Ratio: —</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Win Rate</div>
+              <div class="kpi-value" id="kpi-winrate">—</div>
+              <div class="kpi-sub" id="kpi-trades">0 trades | Exposure: —</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Profit Factor</div>
+              <div class="kpi-value" id="kpi-pf">—</div>
+              <div class="kpi-sub" id="kpi-expectancy">Expectancy: — / trade</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Avg Win / Avg Loss</div>
+              <div class="kpi-value" id="kpi-payoff">—</div>
+              <div class="kpi-sub" id="kpi-fees">Total Friction: —</div>
+            </div>
+          </div>
+
+          <!-- Candlestick & Signal Overlay Chart -->
+          <div class="chart-card">
+            <div class="chart-header">
+              <div>
+                <h2 class="chart-title" id="lab-price-title">Price Action, Overlays &amp; Trade Executions</h2>
+                <div class="chart-legend" id="lab-price-legend">
+                  <span class="leg-item"><i class="swatch sw-fast"></i>Fast EMA</span>
+                  <span class="leg-item"><i class="swatch sw-slow"></i>Slow EMA</span>
+                  <span class="leg-item"><i class="swatch sw-bb"></i>Bollinger / Donchian Band</span>
+                  <span class="leg-item"><i class="swatch sw-buy"></i>▲ Buy Entry</span>
+                  <span class="leg-item"><i class="swatch sw-sell"></i>▼ Exit</span>
+                </div>
+              </div>
+              <div class="chart-controls">
+                <div class="seg-group" id="zoom-group">
+                  <button class="seg-btn" data-zoom="100">100B</button>
+                  <button class="seg-btn active" data-zoom="180">180B</button>
+                  <button class="seg-btn" data-zoom="0">All</button>
+                </div>
+              </div>
+            </div>
+            <div class="canvas-wrap tall">
+              <canvas id="canvas-price"></canvas>
+              <div class="chart-hud" id="hud-price">Hover chart to inspect bar OHLC, indicators &amp; signals</div>
+            </div>
+          </div>
+
+          <!-- Equity Curve + Underwater Drawdown Split -->
+          <div class="charts-row-2">
+            <div class="chart-card">
+              <div class="chart-header">
+                <div>
+                  <h2 class="chart-title">Portfolio Equity vs. Buy &amp; Hold</h2>
+                  <div class="chart-legend">
+                    <span class="leg-item"><i class="swatch sw-eq"></i>Strategy Equity</span>
+                    <span class="leg-item"><i class="swatch sw-bench"></i>Buy &amp; Hold Benchmark</span>
+                  </div>
+                </div>
+              </div>
+              <div class="canvas-wrap medium">
+                <canvas id="canvas-equity"></canvas>
+                <div class="chart-hud" id="hud-equity"></div>
+              </div>
+            </div>
+
+            <div class="chart-card">
+              <div class="chart-header">
+                <div>
+                  <h2 class="chart-title">Underwater Drawdown (%) &amp; RSI</h2>
+                  <div class="chart-legend">
+                    <span class="leg-item"><i class="swatch sw-dd"></i>Drawdown %</span>
+                    <span class="leg-item"><i class="swatch sw-rsi"></i>Wilder's RSI (0-100)</span>
+                  </div>
+                </div>
+              </div>
+              <div class="canvas-wrap medium">
+                <canvas id="canvas-drawdown"></canvas>
+              </div>
+            </div>
+          </div>
+
+          <!-- Trade Blotter -->
+          <div class="table-card">
+            <div class="chart-header">
+              <div>
+                <h2 class="chart-title">Execution Audit Blotter</h2>
+                <span class="subtle-text">Every trade sized dynamically via ATR risk parity with fee &amp; slippage deduction</span>
+              </div>
+              <div class="seg-group" id="trade-filter-group">
+                <button class="seg-btn active" data-filter="all">All</button>
+                <button class="seg-btn" data-filter="win">Winners</button>
+                <button class="seg-btn" data-filter="loss">Losers</button>
+              </div>
+            </div>
+            <div class="table-scroll">
+              <table class="quant-table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Entry Time</th>
+                    <th>Entry → Exit</th>
+                    <th>Size (Notional)</th>
+                    <th>Bars</th>
+                    <th>Net PnL</th>
+                    <th>Return</th>
+                    <th>Quant Signal &amp; Exit Trigger</th>
+                  </tr>
+                </thead>
+                <tbody id="blotter-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 2: STRATEGY ARENA ==================== -->
+        <section id="view-arena" class="tab-view">
+          <div class="arena-banner">
+            <div>
+              <h2>Multi-Strategy Quantitative Arena</h2>
+              <p>Benchmarks all 4 mathematical paradigms head-to-head on identical OHLCV bars, transaction fees, and ATR risk limits.</p>
+            </div>
+            <button class="btn-primary" id="btn-refresh-arena">↻ Re-Run 4-Way Benchmark</button>
+          </div>
+
+          <div class="chart-card">
+            <div class="chart-header">
+              <div>
+                <h2 class="chart-title" id="arena-chart-title">Comparative Equity Curves</h2>
+                <div class="chart-legend" id="arena-legend"></div>
+              </div>
+            </div>
+            <div class="canvas-wrap tall">
+              <canvas id="canvas-arena"></canvas>
+            </div>
+          </div>
+
+          <div class="table-card">
+            <div class="chart-header">
+              <h2 class="chart-title">Risk-Adjusted Leaderboard (Ranked by Sharpe Ratio)</h2>
+            </div>
+            <div class="table-scroll">
+              <table class="quant-table">
+                <thead>
+                  <tr>
+                    <th>Rank</th>
+                    <th>Strategy</th>
+                    <th>Net Return</th>
+                    <th>Alpha vs B&amp;H</th>
+                    <th>Sharpe</th>
+                    <th>Sortino</th>
+                    <th>Max DD</th>
+                    <th>Win Rate</th>
+                    <th>Profit Factor</th>
+                    <th>Trades</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="arena-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 3: LIVE PAPER TRADING BOT ==================== -->
+        <section id="view-live" class="tab-view">
+          <!-- Live Command Deck -->
+          <div class="live-toolbar">
+            <div class="live-status-cluster">
+              <span class="pulse-orb" id="live-orb"></span>
+              <div>
+                <div class="live-title-row">
+                  <strong id="live-title-symbol">BTC-USD · 1h</strong>
+                  <span class="live-badge" id="live-state-badge">PAUSED</span>
+                  <span class="live-price-ticker" id="live-spot-price">$—</span>
+                </div>
+                <div class="subtle-text" id="live-source-label">Initializing paper execution engine…</div>
+              </div>
+            </div>
+
+            <div class="live-controls">
+              <button class="btn-success" id="btn-live-toggle">▶ Start Live Bot</button>
+              <button class="btn-secondary" id="btn-live-step" title="Advance 1 simulated bar immediately">⏭ Step +1 Bar</button>
+
+              <div class="seg-group" id="live-feed-group" title="Switch between accelerated tick simulator and real-time Coinbase spot ticker">
+                <button class="seg-btn active" data-feed="simulated_accel">⚡ Sim Stream</button>
+                <button class="seg-btn" data-feed="coinbase_live">🌐 Coinbase Spot</button>
+              </div>
+
+              <div class="seg-group" id="live-speed-group" title="Simulation tick speed">
+                <button class="seg-btn" data-speed="1">1x</button>
+                <button class="seg-btn active" data-speed="4">4x</button>
+                <button class="seg-btn" data-speed="12">12x</button>
+              </div>
+
+              <button class="btn-danger-outline" id="btn-live-flatten" title="Close open position at market immediately">Flatten</button>
+              <button class="btn-ghost" id="btn-live-reset" title="Reset paper capital &amp; session">↺ Reset</button>
+            </div>
+          </div>
+
+          <!-- Live Portfolio & Telemetry Strip -->
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-label">Live Portfolio Equity</div>
+              <div class="kpi-value" id="live-equity">$10,000.00</div>
+              <div class="kpi-sub" id="live-return">Return: 0.00% | Ticks: 0</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Available Cash</div>
+              <div class="kpi-value" id="live-cash">$10,000.00</div>
+              <div class="alloc-bar"><div class="alloc-fill" id="live-alloc-fill" style="width:0%"></div></div>
+            </div>
+            <div class="kpi-card" id="live-pos-card">
+              <div class="kpi-label">Active Position &amp; Stop</div>
+              <div class="kpi-value" id="live-pos-status">FLAT (100% Cash)</div>
+              <div class="kpi-sub" id="live-pos-stop">Waiting for high-conviction setup</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Unrealized Open PnL</div>
+              <div class="kpi-value" id="live-upnl">$0.00</div>
+              <div class="kpi-sub" id="live-rpnl">Realized PnL: $0.00</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Live Market Regime</div>
+              <div class="kpi-value" id="live-regime" style="font-size:1.05rem;">—</div>
+              <div class="kpi-sub" id="live-adx-atr">ADX: — | ATR: —</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Momentum &amp; Z-Score</div>
+              <div class="kpi-value" id="live-rsi-z">RSI —</div>
+              <div class="gauge-track"><div class="gauge-fill" id="live-rsi-bar" style="width:50%"></div></div>
+            </div>
+          </div>
+
+          <!-- Live Charts -->
+          <div class="charts-row-2 live-charts-grid">
+            <div class="chart-card">
+              <div class="chart-header">
+                <div>
+                  <h2 class="chart-title">Live Feed, Ratcheting ATR Stop &amp; Signals</h2>
+                  <div class="chart-legend">
+                    <span class="leg-item"><i class="swatch sw-fast"></i>Fast EMA</span>
+                    <span class="leg-item"><i class="swatch sw-slow"></i>Slow EMA</span>
+                    <span class="leg-item"><i class="swatch sw-sell"></i>Dashed Red = Active Stop-Loss</span>
+                  </div>
+                </div>
+              </div>
+              <div class="canvas-wrap medium-tall">
+                <canvas id="canvas-live-price"></canvas>
+              </div>
+            </div>
+
+            <div class="chart-card">
+              <div class="chart-header">
+                <div>
+                  <h2 class="chart-title">Real-Time Session Equity Curve</h2>
+                  <div class="chart-legend">
+                    <span class="leg-item"><i class="swatch sw-eq"></i>Bot Equity</span>
+                    <span class="leg-item"><i class="swatch sw-bench"></i>Spot Benchmark</span>
+                  </div>
+                </div>
+              </div>
+              <div class="canvas-wrap medium-tall">
+                <canvas id="canvas-live-equity"></canvas>
+              </div>
+            </div>
+          </div>
+
+          <!-- Live Event Log & Closed Session Trades -->
+          <div class="charts-row-2">
+            <div class="table-card">
+              <div class="chart-header">
+                <h2 class="chart-title">Live Engine Execution Stream</h2>
+              </div>
+              <div class="event-stream" id="live-log-stream"></div>
+            </div>
+
+            <div class="table-card">
+              <div class="chart-header">
+                <h2 class="chart-title">Session Completed Trades</h2>
+              </div>
+              <div class="table-scroll compact">
+                <table class="quant-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Entry → Exit</th>
+                      <th>Net PnL</th>
+                      <th>Trigger</th>
+                    </tr>
+                  </thead>
+                  <tbody id="live-trades-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
