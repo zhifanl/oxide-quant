@@ -39,6 +39,12 @@ const APP_JS_EMBED: &str = include_str!("../../../web/app.js");
 const LWC_JS_EMBED: &str =
     include_str!("../../../web/vendor/lightweight-charts.standalone.production.js");
 const SNAPSHOTS_JSON_EMBED: &str = include_str!("../../../web/data/real_snapshots.json");
+const MANIFEST_JSON_EMBED: &str = include_str!("../../../web/site.webmanifest");
+const FAVICON_PNG_EMBED: &[u8] = include_bytes!("../../../web/favicon.png");
+const APPLE_ICON_PNG_EMBED: &[u8] = include_bytes!("../../../web/apple-touch-icon.png");
+const LOGO_64_PNG_EMBED: &[u8] = include_bytes!("../../../web/assets/logo-64.png");
+const LOGO_128_PNG_EMBED: &[u8] = include_bytes!("../../../web/assets/logo-128.png");
+const LOGO_512_PNG_EMBED: &[u8] = include_bytes!("../../../web/assets/logo-512.png");
 
 #[derive(Clone)]
 struct AppState {
@@ -210,6 +216,13 @@ async fn main() {
         .route("/", get(serve_index))
         .route("/styles.css", get(serve_css))
         .route("/app.js", get(serve_js))
+        .route("/favicon.png", get(serve_favicon_png))
+        .route("/favicon.ico", get(serve_favicon_png))
+        .route("/apple-touch-icon.png", get(serve_apple_icon_png))
+        .route("/site.webmanifest", get(serve_manifest_json))
+        .route("/assets/logo-64.png", get(serve_logo_64_png))
+        .route("/assets/logo-128.png", get(serve_logo_128_png))
+        .route("/assets/logo-512.png", get(serve_logo_512_png))
         .route(
             "/vendor/lightweight-charts.standalone.production.js",
             get(serve_lwc_js),
@@ -420,6 +433,47 @@ async fn serve_snapshots_json() -> Response {
         json,
     )
         .into_response()
+}
+
+async fn serve_manifest_json() -> Response {
+    let json = tokio::fs::read_to_string("web/site.webmanifest")
+        .await
+        .unwrap_or_else(|_| MANIFEST_JSON_EMBED.to_string());
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/manifest+json; charset=utf-8",
+        )],
+        json,
+    )
+        .into_response()
+}
+
+async fn serve_png_asset(disk_path: &str, embedded: &'static [u8]) -> Response {
+    let bytes = tokio::fs::read(disk_path)
+        .await
+        .unwrap_or_else(|_| embedded.to_vec());
+    ([(header::CONTENT_TYPE, "image/png")], bytes).into_response()
+}
+
+async fn serve_favicon_png() -> Response {
+    serve_png_asset("web/favicon.png", FAVICON_PNG_EMBED).await
+}
+
+async fn serve_apple_icon_png() -> Response {
+    serve_png_asset("web/apple-touch-icon.png", APPLE_ICON_PNG_EMBED).await
+}
+
+async fn serve_logo_64_png() -> Response {
+    serve_png_asset("web/assets/logo-64.png", LOGO_64_PNG_EMBED).await
+}
+
+async fn serve_logo_128_png() -> Response {
+    serve_png_asset("web/assets/logo-128.png", LOGO_128_PNG_EMBED).await
+}
+
+async fn serve_logo_512_png() -> Response {
+    serve_png_asset("web/assets/logo-512.png", LOGO_512_PNG_EMBED).await
 }
 
 async fn api_health() -> Json<HealthResponse> {

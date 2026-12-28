@@ -1,5 +1,9 @@
 # OxideQuant v2.0
 
+<p align="left">
+  <img src="./web/assets/logo-128.png" alt="OxideQuant Brand Logo" width="76" height="76" />
+</p>
+
 **Institutional-grade Rust + WebAssembly quantitative trading, multi-asset portfolio construction, walk-forward optimization, and live paper-execution terminal.**
 
 [![Rust Quant CI](https://github.com/zhifanl/oxide-quant/actions/workflows/ci.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/ci.yml)
@@ -26,7 +30,7 @@
    - **24/7 Digital Assets + Custom Tickers & CSV Import**: Live spot series via Binance Vision CDN & Coinbase (`BTC-USD`, `ETH-USD`, `SOL-USD`, `BNB-USD`, `XRP-USD`, `ADA-USD`, `AVAX-USD`, `LINK-USD`), direct lookup for any unlisted ticker, custom OHLCV CSV import, and verified offline historical snapshots.
 
 2. **Interactive Multi-Pane Charting & Visibility Architecture**
-   - **Precision Chart Navigation**: Dedicated **Zoom In (`+`)**, **Zoom Out (`-`)**, **Pan Left / Right**, **Reset Fit**, **Horizon Presets (`1M`, `3M`, `6M`, `YTD`, `1Y`, `ALL`)**, and an **Exact Calendar Date Window Selector (`From` -> `To`)** to inspect any historical event bar by bar.
+   - **Natural Gesture & Precision Chart Zoom**: Click-and-drag across any region of the chart to **rubber-band select and zoom directly into a candle window** (`Drag: Zoom` / `Drag: Pan`), hover your cursor at any date and scroll/trackpad-zoom anchored on that bar, pinch with **two fingers on mobile/tablet**, double-click (or click the floating `Reset Zoom` pill) to snap back, or select horizon presets (`1M`, `3M`, `6M`, `YTD`, `1Y`, `ALL`) and exact calendar windows (`From` -> `To`).
    - **Full Bar & Technical Telemetry Inspector**: Real-time top-of-chart readout displaying `Date`, `Open`, `High`, `Low`, `Close`, `Change %`, `High-Low Range %`, `Volume`, `Fast/Slow EMA`, `RSI`, `MACD Histogram`, `ADX`, and `ATR`—plus click-to-zoom from any trade row in the Execution Blotter.
    - **Configurable Overlays, Sub-Panes & Workspace Panels**:
      - Toggle price overlays independently (`Fast EMA`, `Slow EMA`, `Macro Regime SMA`, `Bollinger Bands`, `Donchian Channels`, `T+1 Trade Markers`, `70/30 OOS Split`).

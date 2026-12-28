@@ -5,6 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>OxideQuant — Quantitative Research, Portfolio &amp; Execution Terminal</title>
   <meta name="description" content="Institutional Rust and WebAssembly quantitative trading, multi-asset portfolio construction, walk-forward optimization, and live paper execution platform across Nasdaq-100, S&amp;P 500, Mutual Funds, Passive ETFs, and Digital Assets." />
+  <meta name="theme-color" content="#0f1115" />
+  <link rel="icon" type="image/png" sizes="32x32" href="./favicon.png" />
+  <link rel="icon" type="image/png" sizes="64x64" href="./assets/logo-64.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+  <link rel="manifest" href="./site.webmanifest" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -146,7 +151,7 @@
       <div class="topbar-left">
         <div class="brand">
           <div class="brand-mark">
-            <svg class="icon-20"><use href="#ic-logo"></use></svg>
+            <img src="./assets/logo-128.png" srcset="./assets/logo-64.png 1x, ./assets/logo-128.png 2x" alt="OxideQuant Logo" class="brand-logo-img" width="34" height="34" />
           </div>
           <div class="brand-text">
             <div class="brand-title-row">
@@ -528,11 +533,17 @@
                 <div class="legend-strip" id="price-legend-strip"></div>
               </div>
 
-              <!-- Moomoo-Style Chart Navigation, Zoom, Date Window & Layer Visibility Toolbar -->
+              <!-- Natural Gesture Zoom, Horizon Presets, Date Window & Layer Visibility Toolbar -->
               <div class="chart-toolbar">
-                <!-- Zoom & Pan Cluster -->
+                <!-- Drag Gesture Mode: Area Drag-to-Zoom (default) vs Drag-to-Pan -->
+                <div class="seg-control compact" id="chart-drag-mode-group" title="Drag across chart to rubber-band zoom into a date region, or switch to Pan (hold Shift while dragging to flip mode)">
+                  <button type="button" class="seg-item active" data-drag-mode="zoom">Drag: Zoom</button>
+                  <button type="button" class="seg-item" data-drag-mode="pan">Drag: Pan</button>
+                </div>
+
+                <!-- Compact Click Zoom & Reset Cluster -->
                 <div class="tool-cluster" role="group" aria-label="Chart Zoom and Pan">
-                  <button type="button" class="tool-icon-btn" id="btn-chart-pan-left" title="Pan Left (Earlier Bars)">
+                  <button type="button" class="tool-icon-btn" id="btn-chart-pan-left" title="Pan Left">
                     <svg class="icon-15"><use href="#ic-chevron-left"></use></svg>
                   </button>
                   <button type="button" class="tool-icon-btn" id="btn-chart-zoom-in" title="Zoom In (+)">
@@ -541,10 +552,10 @@
                   <button type="button" class="tool-icon-btn" id="btn-chart-zoom-out" title="Zoom Out (-)">
                     <svg class="icon-15"><use href="#ic-zoom-out"></use></svg>
                   </button>
-                  <button type="button" class="tool-icon-btn" id="btn-chart-pan-right" title="Pan Right (Later Bars)">
+                  <button type="button" class="tool-icon-btn" id="btn-chart-pan-right" title="Pan Right">
                     <svg class="icon-15"><use href="#ic-chevron-right"></use></svg>
                   </button>
-                  <button type="button" class="tool-icon-btn" id="btn-fit-price" title="Reset Zoom to Full History">
+                  <button type="button" class="tool-icon-btn" id="btn-fit-price" title="Reset Zoom (or Double-Click Chart)">
                     <svg class="icon-15"><use href="#ic-fit"></use></svg>
                   </button>
                 </div>
@@ -656,8 +667,16 @@
               Hover any candle or zoom into a specific date window to inspect full OHLCV, percentage range, volume, and technical indicator values.
             </div>
 
-            <div class="tv-chart-wrap" id="price-chart-wrap">
+            <div class="tv-chart-wrap" id="price-chart-wrap" data-drag-mode="zoom">
               <div id="tv-price-chart" class="tv-container"></div>
+              <div class="zoom-marquee-box" id="price-zoom-marquee" hidden>
+                <span class="zoom-marquee-badge" id="price-zoom-badge"></span>
+              </div>
+              <button type="button" class="chart-floating-reset" id="btn-floating-reset-zoom" hidden title="Reset chart to full history (or double-click chart)">
+                <svg class="icon-13"><use href="#ic-fit"></use></svg>
+                <span>Reset Zoom</span>
+              </button>
+              <div class="chart-gesture-hint">Drag across chart to zoom · Scroll at cursor · Pinch with 2 fingers on mobile · Double-click to reset</div>
             </div>
           </div>
 
@@ -1278,9 +1297,12 @@
   <div class="modal-backdrop" id="guide-modal" aria-hidden="true">
     <div class="modal-card" role="dialog" aria-modal="true">
       <div class="modal-header">
-        <div>
-          <h2>OxideQuant v2.0 — System Architecture &amp; Quantitative Methodology</h2>
-          <p class="card-subtitle">Deterministic Rust + WebAssembly research, portfolio, and execution engine.</p>
+        <div class="modal-brand-head">
+          <img src="./assets/logo-128.png" alt="OxideQuant Logo" class="modal-logo-img" width="42" height="42" />
+          <div>
+            <h2>OxideQuant v2.0 — System Architecture &amp; Quantitative Methodology</h2>
+            <p class="card-subtitle">Deterministic Rust + WebAssembly research, portfolio, and execution engine.</p>
+          </div>
         </div>
         <button type="button" class="icon-btn" id="btn-close-guide" aria-label="Close modal">
           <svg class="icon-16"><use href="#ic-close"></use></svg>

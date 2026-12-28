@@ -95,6 +95,7 @@
       ...DEFAULT_SUBPANES,
       ...loadJsonStorage("oxide_chart_panes_v2", DEFAULT_SUBPANES),
     },
+    chartDragMode: "zoom", // "zoom" (click-drag area selection) | "pan" (grab & slide)
 
     // Command modal state
     commandTarget: "primary", // "primary" | "portfolio"
@@ -242,7 +243,7 @@
     }
   }
 
-  function tvThemeOptions() {
+  function tvThemeOptions(allowPressedPan = true) {
     const isLight = state.theme === "light";
     return {
       layout: {
@@ -267,6 +268,24 @@
       crosshair: {
         mode: LWC.CrosshairMode.Normal,
       },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: allowPressedPan,
+        horzTouchDrag: true,
+        vertTouchDrag: false,
+      },
+      handleScale: {
+        mouseWheel: true,
+        pinch: false,
+        axisPressedMouseMove: {
+          time: true,
+          price: true,
+        },
+        axisDoubleClickReset: {
+          time: true,
+          price: true,
+        },
+      },
       rightPriceScale: {
         borderColor: isLight ? "#e5e7eb" : "#252a36",
       },
@@ -279,9 +298,11 @@
   }
 
   function refreshAllChartsTheme() {
-    const opts = tvThemeOptions();
+    if (state.charts.priceChart) {
+      state.charts.priceChart.applyOptions(tvThemeOptions(state.chartDragMode === "pan"));
+    }
+    const panOpts = tvThemeOptions(true);
     const list = [
-      state.charts.priceChart,
       state.charts.equityChart,
       state.charts.portfolioChart,
       state.charts.arenaChart,
@@ -289,7 +310,7 @@
       state.charts.liveEqChart,
     ];
     for (const ch of list) {
-      if (ch) ch.applyOptions(opts);
+      if (ch) ch.applyOptions(panOpts);
     }
 
     if (state.charts.candleSeries) {
@@ -1030,7 +1051,7 @@
 
     const priceEl = $("tv-price-chart");
     priceEl.innerHTML = "";
-    const priceChart = LWC.createChart(priceEl, tvThemeOptions());
+    const priceChart = LWC.createChart(priceEl, tvThemeOptions(state.chartDragMode === "pan"));
 
     // Pane 0: Candlesticks + Overlays
     const candleSeries = priceChart.addSeries(
@@ -1462,6 +1483,236 @@
       liveStratEq,
       liveBenchEq,
     });
+
+    attachMasterPriceZoomGestures();
+    attachTwoFingerPinchZoom(
+      $("tv-equity-chart"),
+      () => state.charts.equityChart,
+      () => state.backtestResult?.equity_curve?.length || 0
+    );
+    attachTwoFingerPinchZoom(
+      $("tv-portfolio-chart"),
+      () => state.charts.portfolioChart,
+      () => state.portfolioReport?.equity_curve?.length || 0
+    );
+    attachTwoFingerPinchZoom(
+      $("tv-arena-chart"),
+      () => state.charts.arenaChart,
+      () => state.arenaResult?.entries?.[0]?.equity_curve?.length || 0
+    );
+  }
+
+  function coordToLogicalSafe(chart, xPx, plotWidth) {
+    const ts = chart.timeScale();
+    if (typeof ts.coordinateToLogical === "function") {
+      const logical = ts.coordinateToLogical(xPx);
+      if (logical != null && Number.isFinite(logical)) return logical;
+    }
+    const vr = ts.getVisibleLogicalRange();
+    if (!vr) return 0;
+    const ratio = Math.max(0, Math.min(1, xPx / Math.max(1, plotWidth)));
+    return vr.from + ratio * (vr.to - vr.from);
+  }
+
+  function attachTwoFingerPinchZoom(el, getChart, getBarCount) {
+    if (!el || el.dataset.pinchBound === "1") return;
+    el.dataset.pinchBound = "1";
+
+    let pinchStartDist = 0;
+    let pinchStartRange = null;
+    let pinchAnchorLogical = 0;
+
+    el.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length !== 2) return;
+        const chart = getChart();
+        const total = getBarCount();
+        if (!chart || total < 5) return;
+        const vr = chart.timeScale().getVisibleLogicalRange();
+        if (!vr) return;
+
+        e.preventDefault();
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        pinchStartDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+        pinchStartRange = { from: vr.from, to: vr.to };
+        const rect = el.getBoundingClientRect();
+        const plotW = Math.max(80, rect.width - 68);
+        const midX = Math.max(0, Math.min(plotW, (t0.clientX + t1.clientX) / 2 - rect.left));
+        const ratio = midX / plotW;
+        pinchAnchorLogical = vr.from + ratio * (vr.to - vr.from);
+      },
+      { passive: false }
+    );
+
+    el.addEventListener(
+      "touchmove",
+      (e) => {
+        if (e.touches.length !== 2 || !pinchStartRange || pinchStartDist < 8) return;
+        const chart = getChart();
+        const total = getBarCount();
+        if (!chart || total < 5) return;
+
+        e.preventDefault();
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const curDist = Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+        const scale = pinchStartDist / curDist;
+        const baseSpan = Math.max(5, pinchStartRange.to - pinchStartRange.from);
+        const nextSpan = Math.max(6, Math.min(total * 1.12, baseSpan * scale));
+
+        const rect = el.getBoundingClientRect();
+        const plotW = Math.max(80, rect.width - 68);
+        const midX = Math.max(0, Math.min(plotW, (t0.clientX + t1.clientX) / 2 - rect.left));
+        const curRatio = midX / plotW;
+
+        const nextFrom = Math.max(-2, pinchAnchorLogical - curRatio * nextSpan);
+        const nextTo = Math.min(total + 3, nextFrom + nextSpan);
+        clearPresetHighlight();
+        chart.timeScale().setVisibleLogicalRange({ from: nextFrom, to: nextTo });
+      },
+      { passive: false }
+    );
+
+    const endPinch = () => {
+      pinchStartDist = 0;
+      pinchStartRange = null;
+    };
+    el.addEventListener("touchend", endPinch);
+    el.addEventListener("touchcancel", endPinch);
+  }
+
+  function attachMasterPriceZoomGestures() {
+    const wrap = $("price-chart-wrap");
+    if (!wrap || wrap.dataset.zoomBound === "1") return;
+    wrap.dataset.zoomBound = "1";
+
+    attachTwoFingerPinchZoom(
+      wrap,
+      () => state.charts.priceChart,
+      () => state.backtestResult?.candles?.length || 0
+    );
+
+    const marqueeEl = $("price-zoom-marquee");
+    const badgeEl = $("price-zoom-badge");
+
+    let draggingZoom = false;
+    let shiftPanActive = false;
+    let startX = 0;
+    let panStartRange = null;
+    let plotWidth = 1;
+
+    wrap.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest("button")) return;
+      const chart = state.charts.priceChart;
+      const candles = state.backtestResult?.candles;
+      if (!chart || !candles || candles.length < 5) return;
+
+      const rect = wrap.getBoundingClientRect();
+      const relX = e.clientX - rect.left;
+      const relY = e.clientY - rect.top;
+      plotWidth = Math.max(80, rect.width - 70);
+
+      // Leave right price ruler & bottom time ruler free for native axis drag-scaling
+      if (relX > plotWidth || relY > rect.height - 30) return;
+
+      const wantZoom = state.chartDragMode === "zoom" ? !e.shiftKey : e.shiftKey;
+      if (wantZoom) {
+        draggingZoom = true;
+        startX = Math.max(0, Math.min(plotWidth, relX));
+      } else if (state.chartDragMode === "zoom" && e.shiftKey) {
+        shiftPanActive = true;
+        startX = relX;
+        panStartRange = chart.timeScale().getVisibleLogicalRange();
+      }
+    });
+
+    window.addEventListener("mousemove", (e) => {
+      const chart = state.charts.priceChart;
+      const candles = state.backtestResult?.candles;
+      if (!chart || !candles || candles.length < 5) return;
+
+      if (shiftPanActive && panStartRange) {
+        const rect = wrap.getBoundingClientRect();
+        const curX = e.clientX - rect.left;
+        const dx = curX - startX;
+        const span = panStartRange.to - panStartRange.from;
+        const shiftBars = (dx / Math.max(80, plotWidth)) * span;
+        clearPresetHighlight();
+        chart.timeScale().setVisibleLogicalRange({
+          from: panStartRange.from - shiftBars,
+          to: panStartRange.to - shiftBars,
+        });
+        return;
+      }
+
+      if (!draggingZoom) return;
+      const rect = wrap.getBoundingClientRect();
+      const curX = Math.max(0, Math.min(plotWidth, e.clientX - rect.left));
+      const dist = Math.abs(curX - startX);
+      if (dist < 6) {
+        marqueeEl.hidden = true;
+        return;
+      }
+
+      const leftPx = Math.min(startX, curX);
+      const rightPx = Math.max(startX, curX);
+      marqueeEl.hidden = false;
+      marqueeEl.style.left = `${leftPx}px`;
+      marqueeEl.style.width = `${rightPx - leftPx}px`;
+
+      const l0 = Math.max(0, Math.min(candles.length - 1, Math.floor(coordToLogicalSafe(chart, leftPx, plotWidth))));
+      const l1 = Math.max(0, Math.min(candles.length - 1, Math.ceil(coordToLogicalSafe(chart, rightPx, plotWidth))));
+      const barsCount = Math.max(1, l1 - l0 + 1);
+      badgeEl.textContent = `${fmtIsoDate(candles[l0].timestamp)} -> ${fmtIsoDate(
+        candles[l1].timestamp
+      )} · ${barsCount} bars`;
+    });
+
+    window.addEventListener("mouseup", (e) => {
+      if (shiftPanActive) {
+        shiftPanActive = false;
+        panStartRange = null;
+        return;
+      }
+      if (!draggingZoom) return;
+      draggingZoom = false;
+      marqueeEl.hidden = true;
+
+      const chart = state.charts.priceChart;
+      const candles = state.backtestResult?.candles;
+      if (!chart || !candles || candles.length < 5) return;
+
+      const rect = wrap.getBoundingClientRect();
+      const endX = Math.max(0, Math.min(plotWidth, e.clientX - rect.left));
+      if (Math.abs(endX - startX) < 10) return;
+
+      const leftPx = Math.min(startX, endX);
+      const rightPx = Math.max(startX, endX);
+      let fromLog = coordToLogicalSafe(chart, leftPx, plotWidth);
+      let toLog = coordToLogicalSafe(chart, rightPx, plotWidth);
+      if (toLog - fromLog < 5) {
+        const mid = (fromLog + toLog) / 2;
+        fromLog = mid - 2.5;
+        toLog = mid + 2.5;
+      }
+      clearPresetHighlight();
+      chart.timeScale().setVisibleLogicalRange({
+        from: Math.max(-1, fromLog - 0.5),
+        to: Math.min(candles.length + 1, toLog + 0.5),
+      });
+    });
+
+    wrap.addEventListener("dblclick", (e) => {
+      if (e.target.closest("button")) return;
+      const rect = wrap.getBoundingClientRect();
+      if (e.clientX - rect.left > rect.width - 70 || e.clientY - rect.top > rect.height - 30) {
+        return;
+      }
+      applyChartHorizonPreset("ALL");
+    });
   }
 
   function resizeAllCharts() {
@@ -1619,6 +1870,11 @@
     }
     if (toEl && document.activeElement !== toEl) {
       toEl.value = fmtIsoDate(candles[i1].timestamp);
+    }
+    const resetFloatBtn = $("btn-floating-reset-zoom");
+    if (resetFloatBtn) {
+      const visibleSpan = range.to - range.from;
+      resetFloatBtn.hidden = !(visibleSpan < candles.length * 0.93);
     }
   }
 
@@ -3262,7 +3518,28 @@
       syncWorkspacePanelsUI();
     });
 
-    // Moomoo-Style Chart Zoom, Pan, Presets, Date Range & Layers Popover
+    // Drag-to-Zoom vs Drag-to-Pan Gesture Mode, Floating Reset, Presets & Layers Popover
+    document.querySelectorAll("#chart-drag-mode-group .seg-item").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.chartDragMode = btn.dataset.dragMode;
+        document
+          .querySelectorAll("#chart-drag-mode-group .seg-item")
+          .forEach((b) => b.classList.toggle("active", b === btn));
+        const wrap = $("price-chart-wrap");
+        if (wrap) wrap.setAttribute("data-drag-mode", state.chartDragMode);
+        state.charts.priceChart?.applyOptions({
+          handleScroll: {
+            mouseWheel: true,
+            pressedMouseMove: state.chartDragMode === "pan",
+            horzTouchDrag: true,
+            vertTouchDrag: false,
+          },
+        });
+      });
+    });
+
+    $("btn-floating-reset-zoom")?.addEventListener("click", () => applyChartHorizonPreset("ALL"));
+
     $("btn-chart-zoom-in").addEventListener("click", () => zoomPriceChart(0.7));
     $("btn-chart-zoom-out").addEventListener("click", () => zoomPriceChart(1.4));
     $("btn-chart-pan-left").addEventListener("click", () => panPriceChart(-1));
