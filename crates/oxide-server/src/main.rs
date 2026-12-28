@@ -12,6 +12,13 @@ use oxide_core::{
     backtest::{compare_all_strategies, run_backtest},
     broker::{LiveBotSnapshot, PaperBroker},
     catalog::default_catalog,
+    optimizer::{
+        run_walk_forward_optimization, OptimizationObjective, WalkForwardOptimizationReport,
+    },
+    portfolio::{
+        run_multi_asset_portfolio, AssetSeriesInput, PortfolioAllocationMode,
+        PortfolioBacktestReport,
+    },
     stress_scenarios::default_seed_for,
     types::{
         BacktestResult, Candle, CatalogResponse, EngineValidationReport, ExecutionRiskConfig,
@@ -85,6 +92,42 @@ struct CompareRequest {
 }
 
 #[derive(Deserialize)]
+struct OptimizeRequest {
+    #[serde(default = "default_symbol")]
+    symbol: String,
+    #[serde(default = "default_timeframe")]
+    timeframe: String,
+    #[serde(default = "default_limit")]
+    limit: usize,
+    twelve_data_key: Option<String>,
+    custom_candles: Option<Vec<Candle>>,
+    #[serde(default = "default_strategy")]
+    strategy_id: StrategyId,
+    #[serde(default = "default_objective")]
+    objective: OptimizationObjective,
+    #[serde(default)]
+    params: StrategyParameters,
+    #[serde(default)]
+    risk: ExecutionRiskConfig,
+}
+
+#[derive(Deserialize)]
+struct PortfolioRequest {
+    symbols: Vec<String>,
+    #[serde(default = "default_limit")]
+    limit: usize,
+    twelve_data_key: Option<String>,
+    #[serde(default = "default_alloc_mode")]
+    allocation_mode: PortfolioAllocationMode,
+    #[serde(default = "default_strategy")]
+    strategy_id: StrategyId,
+    #[serde(default)]
+    params: StrategyParameters,
+    #[serde(default)]
+    risk: ExecutionRiskConfig,
+}
+
+#[derive(Deserialize)]
 struct LiveControlRequest {
     action: String,
     symbol: Option<String>,
@@ -109,12 +152,18 @@ fn default_limit() -> usize {
 fn default_strategy() -> StrategyId {
     StrategyId::RegimeEnsemble
 }
+fn default_objective() -> OptimizationObjective {
+    OptimizationObjective::SharpeRatio
+}
+fn default_alloc_mode() -> PortfolioAllocationMode {
+    PortfolioAllocationMode::InverseVolatility
+}
 
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
     let http_client = reqwest::Client::builder()
-        .user_agent("OxideQuant-Rust-Engine/1.0")
+        .user_agent("OxideQuant-Rust-Engine/2.0")
         .build()
         .expect("Failed to build HTTP client");
 
@@ -171,6 +220,8 @@ async fn main() {
         .route("/api/validate", get(api_validate))
         .route("/api/backtest", post(api_backtest))
         .route("/api/compare", post(api_compare))
+        .route("/api/optimize", post(api_optimize))
+        .route("/api/portfolio", post(api_portfolio))
         .route("/api/live/status", get(api_live_status))
         .route("/api/live/control", post(api_live_control))
         .layer(CorsLayer::permissive())
@@ -187,7 +238,7 @@ async fn main() {
     };
     let addr = SocketAddr::from((bind_ip, port));
 
-    tracing::info!("🚀 OxideQuant Terminal running at http://{}", addr);
+    tracing::info!("OxideQuant Terminal running at http://{}", addr);
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("Failed to bind TCP listener");
@@ -394,7 +445,7 @@ async fn api_backtest(
     if let Some(candles) = req.custom_candles.filter(|c| c.len() >= 30) {
         let src = req
             .custom_source
-            .unwrap_or_else(|| "Uploaded Custom OHLCV CSV".to_string());
+            .unwrap_or_else(|| "Imported OHLCV CSV".to_string());
         return Json(run_backtest(
             &req.symbol,
             &req.timeframe,
@@ -434,7 +485,7 @@ async fn api_compare(
     if let Some(candles) = req.custom_candles.filter(|c| c.len() >= 30) {
         let src = req
             .custom_source
-            .unwrap_or_else(|| "Uploaded Custom OHLCV CSV".to_string());
+            .unwrap_or_else(|| "Imported OHLCV CSV".to_string());
         return Json(compare_all_strategies(
             &req.symbol,
             &req.timeframe,
@@ -463,6 +514,85 @@ async fn api_compare(
         &req.params,
         &req.risk,
     ))
+}
+
+async fn api_optimize(
+    State(state): State<AppState>,
+    Json(req): Json<OptimizeRequest>,
+) -> Json<WalkForwardOptimizationReport> {
+    let candles = if let Some(c) = req.custom_candles.filter(|c| c.len() >= 50) {
+        c
+    } else {
+        load_market_candles(
+            &state.http_client,
+            &req.symbol,
+            &req.timeframe,
+            req.limit,
+            None,
+            req.twelve_data_key.as_deref(),
+        )
+        .await
+        .candles
+    };
+
+    Json(run_walk_forward_optimization(
+        &req.symbol,
+        &candles,
+        req.strategy_id,
+        &req.params,
+        &req.risk,
+        req.objective,
+        3,
+    ))
+}
+
+async fn api_portfolio(
+    State(state): State<AppState>,
+    Json(req): Json<PortfolioRequest>,
+) -> Result<Json<PortfolioBacktestReport>, (StatusCode, String)> {
+    let mut unique_syms: Vec<String> = Vec::new();
+    for s in &req.symbols {
+        let u = s.trim().to_uppercase();
+        if !u.is_empty() && !unique_syms.contains(&u) {
+            unique_syms.push(u);
+        }
+    }
+    unique_syms.truncate(8);
+
+    if unique_syms.len() < 2 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Select at least 2 distinct symbols for a multi-asset portfolio.".to_string(),
+        ));
+    }
+
+    let mut assets = Vec::with_capacity(unique_syms.len());
+    for sym in unique_syms {
+        let ds = load_market_candles(
+            &state.http_client,
+            &sym,
+            "1d",
+            req.limit.clamp(120, 750),
+            None,
+            req.twelve_data_key.as_deref(),
+        )
+        .await;
+        assets.push(AssetSeriesInput {
+            symbol: ds.symbol,
+            candles: ds.candles,
+        });
+    }
+
+    let report = run_multi_asset_portfolio(
+        &assets,
+        req.allocation_mode,
+        req.strategy_id,
+        &req.params,
+        &req.risk,
+    )
+    .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    Ok(Json(report))
 }
 
 async fn api_live_status(State(state): State<AppState>) -> Json<LiveBotSnapshot> {

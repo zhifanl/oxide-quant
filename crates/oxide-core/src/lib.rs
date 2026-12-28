@@ -3,6 +3,8 @@ pub mod backtest;
 pub mod broker;
 pub mod catalog;
 pub mod indicators;
+pub mod optimizer;
+pub mod portfolio;
 pub mod prng;
 pub mod strategies;
 pub mod stress_scenarios;

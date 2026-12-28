@@ -8,7 +8,7 @@ pub fn strategy_catalog() -> Vec<StrategyMetadata> {
         StrategyMetadata {
             id: StrategyId::RegimeEnsemble,
             name: "Adaptive Regime Ensemble",
-            category: "Multi-Regime Hybrid ★",
+            category: "Multi-Regime Hybrid",
             summary: "Routes dynamically between negatively correlated Trend/Breakout and Mean-Reversion sub-models using Wilder's ADX, Bollinger Squeeze, and Macro SMA.",
             entry_rule: "Trending Bull (ADX >= threshold): Donchian breakout or EMA crossover. Squeeze: MACD expansion. Ranging (ADX < threshold): Bollinger/RSI oversold bounce.",
             exit_rule: "Queued for T+1 Open on EMA cross / channel exit, or intrabar ratcheting ATR trailing stop (trend) / 20-SMA midline (range).",

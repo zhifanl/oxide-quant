@@ -1,0 +1,198 @@
+use crate::backtest::run_backtest_core_only;
+use crate::types::{Candle, ExecutionRiskConfig, StrategyId, StrategyParameters};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OptimizationObjective {
+    SharpeRatio,
+    CalmarRatio,
+    SortinoRatio,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OptimizerCandidate {
+    pub rank: usize,
+    pub params: StrategyParameters,
+    pub atr_stop_multiplier: f64,
+    pub objective_score: f64,
+    pub in_sample_return_pct: f64,
+    pub in_sample_sharpe: f64,
+    pub in_sample_max_dd_pct: f64,
+    pub in_sample_trades: usize,
+    pub out_of_sample_return_pct: f64,
+    pub out_of_sample_sharpe: f64,
+    pub out_of_sample_max_dd_pct: f64,
+    pub out_of_sample_trades: usize,
+    pub robustness_verdict: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WalkForwardOptimizationReport {
+    pub symbol: String,
+    pub strategy_id: StrategyId,
+    pub strategy_name: String,
+    pub objective: OptimizationObjective,
+    pub combinations_evaluated: usize,
+    pub split_index: usize,
+    pub top_candidates: Vec<OptimizerCandidate>,
+}
+
+/// Institutional Walk-Forward Grid Optimizer:
+/// 1. Splits the historical series into 70% In-Sample Training and 30% Unseen Out-of-Sample Validation.
+/// 2. Evaluates a 54-point multi-dimensional grid (`fast_ema` x `slow_ema` x `atr_stop` x `rsi_oversold`)
+///    STRICTLY on the 70% In-Sample window so Out-of-Sample data is never snooped during selection.
+/// 3. Evaluates the Top 8 In-Sample configurations on the unseen 30% Out-of-Sample window to verify generalization.
+pub fn run_walk_forward_optimization(
+    symbol: &str,
+    candles: &[Candle],
+    strategy_id: StrategyId,
+    base_params: &StrategyParameters,
+    base_risk: &ExecutionRiskConfig,
+    objective: OptimizationObjective,
+    min_in_sample_trades: usize,
+) -> WalkForwardOptimizationReport {
+    let n = candles.len();
+    let split_idx = (((n as f64) * 0.70).round() as usize).clamp(40, n.saturating_sub(20).max(40));
+    let is_candles = &candles[..split_idx.min(n)];
+    let oos_candles = if split_idx < n {
+        &candles[split_idx..]
+    } else {
+        candles
+    };
+
+    let fast_grid = [12_usize, 20, 30];
+    let slow_grid = [40_usize, 60, 90];
+    let stop_grid = [2.0_f64, 2.8, 3.5];
+    let rsi_os_grid = [30.0_f64, 36.0];
+
+    let mut evaluated = 0_usize;
+    let mut scored = Vec::with_capacity(54);
+
+    for &fast_p in &fast_grid {
+        for &slow_p in &slow_grid {
+            if slow_p <= fast_p + 8 {
+                continue;
+            }
+            for &stop_m in &stop_grid {
+                for &rsi_os in &rsi_os_grid {
+                    evaluated += 1;
+                    let mut p = base_params.clone();
+                    p.fast_ema_period = fast_p;
+                    p.slow_ema_period = slow_p;
+                    p.donchian_period = fast_p;
+                    p.rsi_oversold = rsi_os;
+
+                    let mut r = base_risk.clone();
+                    r.atr_stop_multiplier = stop_m;
+
+                    let is_m = run_backtest_core_only(symbol, is_candles, strategy_id, &p, &r);
+                    if is_m.total_trades < min_in_sample_trades {
+                        continue;
+                    }
+
+                    let score = match objective {
+                        OptimizationObjective::SharpeRatio => is_m.sharpe_ratio,
+                        OptimizationObjective::CalmarRatio => is_m.calmar_ratio,
+                        OptimizationObjective::SortinoRatio => is_m.sortino_ratio,
+                    };
+
+                    scored.push((score, p, stop_m, is_m));
+                }
+            }
+        }
+    }
+
+    // If strict min_trades filtered everything on a quiet asset, relax to >= 1 trade
+    if scored.is_empty() && min_in_sample_trades > 1 {
+        return run_walk_forward_optimization(
+            symbol,
+            candles,
+            strategy_id,
+            base_params,
+            base_risk,
+            objective,
+            1,
+        );
+    }
+
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    scored.truncate(8);
+
+    let mut top_candidates = Vec::with_capacity(scored.len());
+    for (idx, (score, p, stop_m, is_m)) in scored.into_iter().enumerate() {
+        let mut r = base_risk.clone();
+        r.atr_stop_multiplier = stop_m;
+        let oos_m = run_backtest_core_only(symbol, oos_candles, strategy_id, &p, &r);
+
+        let verdict = if oos_m.total_return_pct > 0.0 && oos_m.sharpe_ratio >= 0.4 {
+            "VALIDATED"
+        } else if oos_m.total_return_pct >= -1.5 {
+            "MODERATE"
+        } else {
+            "OVERFIT_RISK"
+        };
+
+        top_candidates.push(OptimizerCandidate {
+            rank: idx + 1,
+            params: p,
+            atr_stop_multiplier: stop_m,
+            objective_score: round2(score),
+            in_sample_return_pct: is_m.total_return_pct,
+            in_sample_sharpe: is_m.sharpe_ratio,
+            in_sample_max_dd_pct: is_m.max_drawdown_pct,
+            in_sample_trades: is_m.total_trades,
+            out_of_sample_return_pct: oos_m.total_return_pct,
+            out_of_sample_sharpe: oos_m.sharpe_ratio,
+            out_of_sample_max_dd_pct: oos_m.max_drawdown_pct,
+            out_of_sample_trades: oos_m.total_trades,
+            robustness_verdict: verdict.to_string(),
+        });
+    }
+
+    WalkForwardOptimizationReport {
+        symbol: symbol.to_uppercase(),
+        strategy_id,
+        strategy_name: strategy_id.display_name().to_string(),
+        objective,
+        combinations_evaluated: evaluated,
+        split_index: split_idx,
+        top_candidates,
+    }
+}
+
+fn round2(v: f64) -> f64 {
+    if v.is_finite() {
+        (v * 100.0).round() / 100.0
+    } else {
+        0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stress_scenarios::generate_stress_scenario_candles;
+
+    #[test]
+    fn test_walk_forward_grid_optimizer_evaluates_54_combinations() {
+        let candles =
+            generate_stress_scenario_candles("STRESS-REGIME", "1d", 320, 42, 1_750_000_000);
+        let report = run_walk_forward_optimization(
+            "SPY",
+            &candles,
+            StrategyId::EmaRegime,
+            &StrategyParameters::default(),
+            &ExecutionRiskConfig::default(),
+            OptimizationObjective::SharpeRatio,
+            2,
+        );
+
+        assert_eq!(report.combinations_evaluated, 54);
+        assert!(!report.top_candidates.is_empty());
+        assert!(report.top_candidates.len() <= 8);
+        for pair in report.top_candidates.windows(2) {
+            assert!(pair[0].objective_score >= pair[1].objective_score);
+        }
+    }
+}

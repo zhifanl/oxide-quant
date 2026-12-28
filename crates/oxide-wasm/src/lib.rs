@@ -2,6 +2,8 @@ use oxide_core::{
     backtest::{compare_all_strategies, run_backtest},
     broker::PaperBroker,
     catalog::default_catalog,
+    optimizer::{run_walk_forward_optimization, OptimizationObjective},
+    portfolio::{run_multi_asset_portfolio, AssetSeriesInput, PortfolioAllocationMode},
     stress_scenarios::{default_seed_for, generate_stress_scenario_candles},
     types::{Candle, ExecutionRiskConfig, LiveFeedMode, StrategyId, StrategyParameters},
     validation::run_engine_validation_suite,
@@ -35,6 +37,32 @@ struct WasmCompareInput {
 }
 
 #[derive(Deserialize)]
+struct WasmOptimizeInput {
+    symbol: String,
+    candles: Vec<Candle>,
+    strategy_id: StrategyId,
+    #[serde(default)]
+    params: StrategyParameters,
+    #[serde(default)]
+    risk: ExecutionRiskConfig,
+    #[serde(default = "default_objective")]
+    objective: OptimizationObjective,
+}
+
+#[derive(Deserialize)]
+struct WasmPortfolioInput {
+    assets: Vec<AssetSeriesInput>,
+    #[serde(default = "default_alloc_mode")]
+    allocation_mode: PortfolioAllocationMode,
+    #[serde(default = "default_strategy")]
+    strategy_id: StrategyId,
+    #[serde(default)]
+    params: StrategyParameters,
+    #[serde(default)]
+    risk: ExecutionRiskConfig,
+}
+
+#[derive(Deserialize)]
 struct WasmBrokerInit {
     symbol: String,
     timeframe: String,
@@ -60,6 +88,12 @@ struct WasmBrokerConfigUpdate {
 
 fn default_strategy() -> StrategyId {
     StrategyId::RegimeEnsemble
+}
+fn default_objective() -> OptimizationObjective {
+    OptimizationObjective::SharpeRatio
+}
+fn default_alloc_mode() -> PortfolioAllocationMode {
+    PortfolioAllocationMode::InverseVolatility
 }
 
 #[wasm_bindgen]
@@ -107,7 +141,6 @@ pub fn wasm_run_backtest_json(request_json: &str) -> Result<String, JsValue> {
         &req.params,
         &req.risk,
     );
-
     serde_json::to_string(&result).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
@@ -124,8 +157,41 @@ pub fn wasm_compare_strategies_json(request_json: &str) -> Result<String, JsValu
         &req.params,
         &req.risk,
     );
-
     serde_json::to_string(&result).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub fn wasm_optimize_strategy_json(request_json: &str) -> Result<String, JsValue> {
+    let req: WasmOptimizeInput = serde_json::from_str(request_json)
+        .map_err(|e| JsValue::from_str(&format!("Invalid optimize payload: {e}")))?;
+
+    let report = run_walk_forward_optimization(
+        &req.symbol,
+        &req.candles,
+        req.strategy_id,
+        &req.params,
+        &req.risk,
+        req.objective,
+        3,
+    );
+    serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub fn wasm_run_portfolio_json(request_json: &str) -> Result<String, JsValue> {
+    let req: WasmPortfolioInput = serde_json::from_str(request_json)
+        .map_err(|e| JsValue::from_str(&format!("Invalid portfolio payload: {e}")))?;
+
+    let report = run_multi_asset_portfolio(
+        &req.assets,
+        req.allocation_mode,
+        req.strategy_id,
+        &req.params,
+        &req.risk,
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
+
+    serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 #[wasm_bindgen]

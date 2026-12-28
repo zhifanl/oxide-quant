@@ -14,11 +14,15 @@ pub struct Candle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AssetSector {
-    BroadMarketEtf,
+    PassiveEtf,
+    MutualFund,
     InformationTechnology,
     TechnologySemis,
     Healthcare,
     Consumer,
+    Financials,
+    IndustrialsEnergy,
+    CommunicationUtilities,
     CryptoSpot,
     StressScenario,
 }
@@ -26,13 +30,17 @@ pub enum AssetSector {
 impl AssetSector {
     pub fn label(&self) -> &'static str {
         match self {
-            AssetSector::BroadMarketEtf => "Broad & Sector ETFs",
-            AssetSector::InformationTechnology => "Information Technology",
-            AssetSector::TechnologySemis => "Tech & Semiconductors",
-            AssetSector::Healthcare => "Healthcare & Biotech",
+            AssetSector::PassiveEtf => "Passive & Sector ETFs",
+            AssetSector::MutualFund => "Mutual Funds",
+            AssetSector::InformationTechnology => "Software & IT Services",
+            AssetSector::TechnologySemis => "Hardware & Semiconductors",
+            AssetSector::Healthcare => "Healthcare & Biopharma",
             AssetSector::Consumer => "Consumer & Retail",
-            AssetSector::CryptoSpot => "Crypto Spot (24/7)",
-            AssetSector::StressScenario => "Controlled Stress Scenarios",
+            AssetSector::Financials => "Financials & Capital Markets",
+            AssetSector::IndustrialsEnergy => "Industrials, Defense & Energy",
+            AssetSector::CommunicationUtilities => "Media, Telecom & Utilities",
+            AssetSector::CryptoSpot => "Digital Assets (24/7)",
+            AssetSector::StressScenario => "Controlled Stress Lab",
         }
     }
 
@@ -49,6 +57,8 @@ impl AssetSector {
 pub struct MarketInstrument {
     pub symbol: &'static str,
     pub name: &'static str,
+    pub universe: &'static str,
+    pub issuer_or_industry: &'static str,
     pub sector: AssetSector,
     pub sector_label: &'static str,
     pub provider: &'static str,
