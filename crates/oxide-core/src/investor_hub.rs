@@ -1072,7 +1072,7 @@ fn evaluate_all_masters(
     let d_score = score_checks(&d_checks);
 
     // 3. Peter Lynch
-    let effective_peg = peg_ratio.unwrap_or_else(|| if eg > 4.0 { fpe / eg } else { 2.2 });
+    let effective_peg = peg_ratio.unwrap_or(if eg > 4.0 { fpe / eg } else { 2.2 });
     let l_checks = vec![
         GuruCriterionCheck {
             label: "GARP PEG Ratio <= 1.35".to_string(),
