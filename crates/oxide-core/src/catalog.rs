@@ -292,6 +292,20 @@ pub fn market_instruments() -> Vec<MarketInstrument> {
             "State Street SPDR",
             PassiveEtf,
         ),
+        m(
+            "VXUS",
+            "Vanguard Total International Stock ETF",
+            "Passive ETFs",
+            "Vanguard",
+            PassiveEtf,
+        ),
+        m(
+            "BND",
+            "Vanguard Total Bond Market ETF",
+            "Passive ETFs",
+            "Vanguard",
+            PassiveEtf,
+        ),
         // ==================== 2. MUTUAL FUNDS — FIDELITY, FRANKLIN, INVESCO, VANGUARD (18) ====================
         m(
             "FXAIX",
@@ -1229,6 +1243,13 @@ pub fn market_instruments() -> Vec<MarketInstrument> {
             Healthcare,
         ),
         // Financials & Payments
+        m(
+            "BRK.B",
+            "Berkshire Hathaway Inc.",
+            "S&P 500",
+            "Insurance & Diversified Holdings",
+            Financials,
+        ),
         m(
             "JPM",
             "JPMorgan Chase & Co.",

@@ -3,6 +3,7 @@ pub mod backtest;
 pub mod broker;
 pub mod catalog;
 pub mod indicators;
+pub mod investor_hub;
 pub mod optimizer;
 pub mod portfolio;
 pub mod prng;

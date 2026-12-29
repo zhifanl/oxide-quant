@@ -12,14 +12,14 @@
 
   const DEFAULT_WATCHLIST = [
     "SPY",
-    "QQQM",
-    "FXAIX",
-    "FKDNX",
-    "OPPAX",
-    "VOO",
     "NVDA",
     "MSFT",
+    "BRK.B",
+    "COST",
     "LLY",
+    "FXAIX",
+    "FKDNX",
+    "VOO",
     "BTC-USD",
   ];
 
@@ -60,20 +60,27 @@
   }
 
   const savedWatchlist = loadJsonStorage("oxide_watchlist_v3", DEFAULT_WATCHLIST);
+  const savedExpMode = localStorage.getItem("oxide_exp_mode_v4");
 
   const state = {
     runtimeMode: "detecting", // "server" | "wasm"
     wasm: null,
     wasmBroker: null,
     wasmCandleCache: new Map(),
+    wasmFundCache: new Map(),
+    wasmNewsCache: new Map(),
     bundledSnapshots: null,
     wasmLiveLoopTimer: null,
     serverPollTimer: null,
 
+    // Progressive Experience Mode: "investor" (default) | "advanced" | "quant"
+    experienceMode:
+      savedExpMode === "advanced" || savedExpMode === "quant" ? savedExpMode : "investor",
+
     // Supabase Auth & Cloud Persistence
     sb: null,
     user: null,
-    authTabMode: "signin", // "signin" | "signup" | "otp"
+    authTabMode: "signin",
     otpSentToEmail: "",
     savedWatchlists: loadJsonStorage("oxide_named_watchlists_v3", [
       {
@@ -93,7 +100,7 @@
     savedPortfolios: loadJsonStorage("oxide_saved_portfolios_v3", []),
 
     // Routing & Layout
-    activeRoute: "terminal", // "screener" | "terminal" | "portfolio" | "research" | "broker" | "workspace" | "audit" | "auth"
+    activeRoute: "investor",
     railCollapsed: false,
 
     theme: localStorage.getItem("oxide_theme_v3") || "dark",
@@ -114,6 +121,14 @@
     positionSizingMode: "atr_risk_parity",
     targetVolatilityPct: 15.0,
     tradeFilter: "all",
+
+    // Investor Hub & Masters State
+    investorDossier: null,
+    investorShowTrends: true,
+    investorChartRange: "1Y",
+    selectedMasterId: "warren_buffett",
+    mastersCatalog: [],
+    portfolioMasterVerdicts: null,
 
     watchlist:
       Array.isArray(savedWatchlist) && savedWatchlist.length > 0
@@ -167,6 +182,7 @@
     liveSnapshot: null,
 
     charts: {},
+    investorPriceLines: [],
     syncingRange: false,
     toastTimer: null,
   };
@@ -283,13 +299,81 @@
     });
   };
 
-  /* =================== MULTI-PAGE HTML5 HISTORY ROUTER =================== */
+  /* =================== PROGRESSIVE EXPERIENCE HUBS & ROUTER =================== */
+
+  const ROUTE_ALLOWED_MODES = {
+    investor: ["investor", "advanced"],
+    masters: ["investor", "advanced"],
+    ideas: ["investor", "advanced"],
+    screener: ["advanced", "quant"],
+    portfolio: ["advanced", "quant"],
+    terminal: ["quant"],
+    research: ["quant"],
+    broker: ["quant"],
+    audit: ["quant"],
+    workspace: ["investor", "advanced", "quant"],
+    auth: ["investor", "advanced", "quant"],
+  };
+
+  function syncExperienceModeChrome() {
+    const mode = state.experienceMode;
+    document.body.setAttribute("data-exp-mode", mode);
+    localStorage.setItem("oxide_exp_mode_v4", mode);
+    if ($("pref-exp-mode")) $("pref-exp-mode").value = mode;
+
+    // Topbar Mode Buttons
+    $("btn-mode-investor")?.classList.toggle("active", mode === "investor" || mode === "advanced");
+    const advBtn = $("btn-toggle-advanced");
+    if (advBtn) {
+      const isAdv = mode === "advanced";
+      advBtn.classList.toggle("on", isAdv);
+      advBtn.setAttribute("aria-pressed", String(isAdv));
+    }
+    $("btn-mode-quant")?.classList.toggle("active", mode === "quant");
+
+    // Show/Hide Primary Nav Tabs cleanly so the navbar is never overcrowded
+    document.querySelectorAll("#primary-hub-nav .nav-tab[data-hub-vis]").forEach((tab) => {
+      const allowed = (tab.dataset.hubVis || "").split(",");
+      tab.hidden = !allowed.includes(mode);
+    });
+
+    // Show technical regime badge only in Advanced / Pure Quant modes
+    const regChip = $("header-regime-chip");
+    if (regChip) regChip.hidden = mode === "investor";
+
+    // Investor Dossier optional Advanced Mode deep-dive strip
+    const advStrip = $("inv-advanced-strip");
+    if (advStrip) advStrip.hidden = mode === "investor";
+    const openQuantBtn = $("btn-inv-open-quant");
+    if (openQuantBtn) openQuantBtn.hidden = mode === "investor";
+
+    // Brand Home Link targets Investor Hub or Quant Terminal depending on mode
+    const homeHref =
+      mode === "quant"
+        ? buildRouteHref("terminal", state.symbol)
+        : buildRouteHref("investor", state.symbol);
+    $("brand-home-link")?.setAttribute("href", homeHref);
+  }
+
+  async function setExperienceMode(nextMode, options = {}) {
+    const { navigateIfHidden = true, toast = null } = options;
+    state.experienceMode = nextMode;
+    syncExperienceModeChrome();
+    if (toast) showToast(toast);
+
+    if (navigateIfHidden) {
+      const allowed = ROUTE_ALLOWED_MODES[state.activeRoute] || ["investor", "advanced", "quant"];
+      if (!allowed.includes(nextMode)) {
+        const fallbackRoute = nextMode === "quant" ? "terminal" : "investor";
+        await navigateTo(fallbackRoute, { symbol: state.symbol });
+      }
+    }
+  }
 
   function buildRouteHref(route, symbolOverride = null) {
-    if (route === "terminal") {
-      const sym = encodeURIComponent((symbolOverride || state.symbol || "SPY").toUpperCase());
-      return `${APP_BASE}/terminal/${sym}`;
-    }
+    const sym = encodeURIComponent((symbolOverride || state.symbol || "SPY").toUpperCase());
+    if (route === "investor") return `${APP_BASE}/investor/${sym}`;
+    if (route === "terminal") return `${APP_BASE}/terminal/${sym}`;
     return `${APP_BASE}/${route}`;
   }
 
@@ -309,15 +393,24 @@
       path = path.slice(APP_BASE.length) || "/";
     }
     const clean = path.replace(/^\/+|\/+$/g, "");
-    if (!clean) return { route: "terminal", symbol: null };
+    if (!clean) {
+      return {
+        route: state.experienceMode === "quant" ? "terminal" : "investor",
+        symbol: null,
+        explicitUrl: false,
+      };
+    }
 
     const parts = clean.split("/");
     const head = parts[0].toLowerCase();
-    if (head === "terminal") {
+    if (head === "investor" || head === "terminal") {
       const sym = parts[1] ? decodeURIComponent(parts[1]).toUpperCase() : null;
-      return { route: "terminal", symbol: sym };
+      return { route: head, symbol: sym, explicitUrl: true };
     }
+
     const valid = [
+      "masters",
+      "ideas",
       "screener",
       "portfolio",
       "research",
@@ -327,9 +420,13 @@
       "auth",
     ];
     if (valid.includes(head)) {
-      return { route: head, symbol: null };
+      return { route: head, symbol: null, explicitUrl: true };
     }
-    return { route: "terminal", symbol: null };
+    return {
+      route: state.experienceMode === "quant" ? "terminal" : "investor",
+      symbol: null,
+      explicitUrl: false,
+    };
   }
 
   async function navigateTo(route, options = {}) {
@@ -343,37 +440,61 @@
       syncActiveSecurityChrome();
     }
 
+    // Automatically adjust hub mode if navigating directly to a route outside current mode
+    const allowedModes = ROUTE_ALLOWED_MODES[route] || ["investor", "advanced", "quant"];
+    if (!allowedModes.includes(state.experienceMode)) {
+      if (allowedModes.includes("advanced") && state.experienceMode === "investor") {
+        state.experienceMode = "advanced";
+      } else if (allowedModes.includes("quant")) {
+        state.experienceMode = "quant";
+      } else {
+        state.experienceMode = "investor";
+      }
+      syncExperienceModeChrome();
+    }
+
     state.activeRoute = route;
     const href = buildRouteHref(route, state.symbol);
     if (pushHistory && window.location.pathname !== href) {
       window.history.pushState({ route, symbol: state.symbol }, "", href);
     }
 
-    // Update topbar active link & hrefs
-    const termLink = $("nav-link-terminal");
-    if (termLink) termLink.setAttribute("href", buildRouteHref("terminal", state.symbol));
-    const homeLink = $("brand-home-link");
-    if (homeLink) homeLink.setAttribute("href", buildRouteHref("terminal", state.symbol));
+    $("nav-link-investor")?.setAttribute("href", buildRouteHref("investor", state.symbol));
+    $("nav-link-terminal")?.setAttribute("href", buildRouteHref("terminal", state.symbol));
+    syncExperienceModeChrome();
 
     document.querySelectorAll(".primary-nav .nav-tab").forEach((el) => {
       el.classList.toggle("active", el.dataset.route === route);
     });
 
-    // Toggle active route view
     document.querySelectorAll(".route-view").forEach((sec) => {
       sec.classList.toggle("active", sec.id === `route-${route}`);
     });
 
-    // Adaptive Layout: sidebar rail ONLY on /terminal when not collapsed
+    // Left parameter rail ONLY appears on Pure Quant Lab's /terminal route
     const showRail = route === "terminal" && !state.railCollapsed;
     $("workspace-grid").setAttribute("data-layout", showRail ? "with-rail" : "full-width");
 
-    requestAnimationFrame(() => {
-      resizeAllCharts();
-    });
+    requestAnimationFrame(resizeAllCharts);
 
-    if (route === "terminal") {
-      if (symbolChanged || !state.backtestResult) {
+    if (route === "investor") {
+      if (symbolChanged || !state.investorDossier || state.investorDossier.symbol !== state.symbol) {
+        await runInvestorDossier();
+      } else {
+        renderInvestorDossierUI(state.investorDossier);
+        requestAnimationFrame(resizeAllCharts);
+      }
+    } else if (route === "masters") {
+      if (symbolChanged || !state.investorDossier || state.investorDossier.symbol !== state.symbol) {
+        await runInvestorDossier();
+      }
+      renderMastersCouncilUI();
+      if (!state.portfolioMasterVerdicts) await runPortfolioMastersAudit();
+    } else if (route === "ideas") {
+      if (!state.screenerReport) await runMarketScreener();
+      renderMarketIdeasUI();
+    } else if (route === "terminal") {
+      if (symbolChanged || !state.backtestResult || state.backtestResult.symbol !== state.symbol) {
         await runBacktest();
       } else {
         requestAnimationFrame(resizeAllCharts);
@@ -385,11 +506,18 @@
       else requestAnimationFrame(resizeAllCharts);
     } else if (route === "research") {
       $("research-active-sym").textContent = state.symbol;
-      if (symbolChanged || !state.backtestResult) await runBacktest();
-      if (symbolChanged || !state.arenaResult) await runArenaComparison();
+      if (symbolChanged || !state.backtestResult || state.backtestResult.symbol !== state.symbol) {
+        await runBacktest();
+      }
+      if (symbolChanged || !state.arenaResult || state.arenaResult.symbol !== state.symbol) {
+        await runArenaComparison();
+      }
       requestAnimationFrame(() => {
         resizeAllCharts();
-        if (state.backtestResult) drawMonteCarloCanvas(state.backtestResult.monte_carlo);
+        if (state.backtestResult) {
+          drawMonteCarloCanvas(state.backtestResult.monte_carlo);
+          renderQuantFrictionAndDistribution(state.backtestResult);
+        }
       });
     } else if (route === "broker") {
       renderLiveStatusUI();
@@ -401,6 +529,1000 @@
     } else if (route === "auth") {
       renderAuthPageUI();
     }
+  }
+
+  /* =================== INVESTOR HUB: LIVE FUNDAMENTALS, NEWS & DOSSIER =================== */
+
+  function parseCleanFloat(val) {
+    if (val == null) return null;
+    if (typeof val === "number") return Number.isFinite(val) ? val : null;
+    const cleaned = String(val).trim().replace(/%$/, "").replace(/,/g, "");
+    if (!cleaned || cleaned === "--" || cleaned === "N/A" || cleaned === "UNCH") return null;
+    const num = Number(cleaned);
+    return Number.isFinite(num) ? num : null;
+  }
+
+  function parseCleanString(val) {
+    if (typeof val !== "string") return null;
+    const s = val.trim();
+    return !s || s === "--" || s === "N/A" ? null : s;
+  }
+
+  function stripHtml(raw) {
+    return String(raw || "")
+      .replace(/<[^>]*>/g, " ")
+      .replace(/&amp;/g, "&")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&nbsp;/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  async function fetchWasmFundamentals(symbol) {
+    const upper = symbol.trim().toUpperCase();
+    if (upper.startsWith("STRESS-") || isCryptoSymbol(upper)) {
+      return { symbol: upper };
+    }
+    const cached = state.wasmFundCache.get(upper);
+    if (cached && Date.now() - cached.ts < 120_000) return cached.data;
+
+    try {
+      const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
+        upper
+      )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1`;
+      const resp = await fetch(url);
+      if (resp.ok) {
+        const json = await resp.json();
+        const q = json?.FormattedQuoteResult?.FormattedQuote?.[0];
+        if (q) {
+          const ev = q.EventData || {};
+          const snap = {
+            symbol: upper,
+            name: parseCleanString(q.name),
+            security_subtype: parseCleanString(q.subType),
+            market_cap_view: parseCleanString(q.mktcapView) || parseCleanString(q.mktcap),
+            trailing_pe: parseCleanFloat(q.pe),
+            forward_pe: parseCleanFloat(q.fpe),
+            trailing_eps: parseCleanFloat(q.eps),
+            forward_eps: parseCleanFloat(q.feps),
+            price_to_sales: parseCleanFloat(q.psales),
+            forward_price_to_sales: parseCleanFloat(q.fpsales),
+            revenue_ttm: parseCleanString(q.revenuettm),
+            gross_margin_pct: parseCleanFloat(q.GROSMGNTTM),
+            net_margin_pct: parseCleanFloat(q.NETPROFTTM),
+            roe_pct: parseCleanFloat(q.ROETTM),
+            debt_to_equity_pct: parseCleanFloat(q.DEBTEQTYQ),
+            dividend_yield_pct: parseCleanFloat(q.dividendyield),
+            beta: parseCleanFloat(q.beta),
+            high_52w: parseCleanFloat(q.yrhiprice),
+            low_52w: parseCleanFloat(q.yrloprice),
+            next_earnings_date: parseCleanString(ev.next_earnings_date),
+            div_ex_date: parseCleanString(ev.div_ex_date),
+          };
+          state.wasmFundCache.set(upper, { ts: Date.now(), data: snap });
+          return snap;
+        }
+      }
+    } catch (_) {}
+    return { symbol: upper };
+  }
+
+  async function fetchWasmNews(symbol) {
+    const upper = symbol.trim().toUpperCase();
+    if (upper.startsWith("STRESS-")) return [];
+    const cached = state.wasmNewsCache.get(upper);
+    if (cached && Date.now() - cached.ts < 120_000) return cached.data;
+
+    const meta = getInstrumentMeta(upper);
+    const shortWords = (meta.name || "").split(/\s+/).slice(0, 2).join(" ");
+    const queryTerm =
+      upper.length <= 2 || (upper.length === 5 && upper.endsWith("X"))
+        ? `${upper} ${shortWords}`
+        : upper.replace("-USD", " crypto");
+
+    const articles = [];
+    try {
+      const qUrl = `https://api.queryly.com/cnbc/json.aspx?queryly_key=31a35d40a9a64ab3&query=${encodeURIComponent(
+        queryTerm
+      )}&endindex=0&batchsize=6&callback=&showfaceted=false&timezoneoffset=420&facetedfields=formats&facetedkey=formats%7C&facetedvalue=!Press%20Release%7C&additionalindexes=4cd6f71fbf22424d,937d600b0d0d4e23,3bfbe40caee7443e,626fdfcd96444f28`;
+      const resp = await fetch(qUrl);
+      if (resp.ok) {
+        const json = await resp.json();
+        for (const item of (json.results || []).slice(0, 6)) {
+          const title = stripHtml(item["cn:title"] || item.title);
+          if (!title) continue;
+          articles.push({
+            title,
+            summary: stripHtml(item.description || item.summary),
+            source: "CNBC",
+            published_at: String(item.datePublished || item._pubDate || "").slice(0, 16),
+            url: item["cn:liveURL"] || item.url || "https://www.cnbc.com",
+          });
+        }
+      }
+    } catch (_) {}
+
+    if (articles.length < 2) {
+      try {
+        const ySym = upper.replace(/\./g, "-");
+        const rssTarget = encodeURIComponent(
+          `https://feeds.finance.yahoo.com/rss/2.0/headline?s=${ySym}&region=US&lang=en-US`
+        );
+        const r2 = await fetch(`https://api.rss2json.com/v1/api.json?rss_url=${rssTarget}`);
+        if (r2.ok) {
+          const j2 = await r2.json();
+          for (const item of (j2.items || []).slice(0, 6)) {
+            const title = stripHtml(item.title);
+            if (!title || articles.some((a) => a.title.toLowerCase() === title.toLowerCase())) {
+              continue;
+            }
+            articles.push({
+              title,
+              summary: stripHtml(item.description),
+              source: "Yahoo Finance",
+              published_at: String(item.pubDate || "").slice(0, 16),
+              url: item.link || "https://finance.yahoo.com",
+            });
+          }
+        }
+      } catch (_) {}
+    }
+
+    const finalNews = articles.slice(0, 6);
+    state.wasmNewsCache.set(upper, { ts: Date.now(), data: finalNews });
+    return finalNews;
+  }
+
+  async function runInvestorDossier() {
+    try {
+      let dossier;
+      if (state.runtimeMode === "server") {
+        const resp = await fetch(`${ASSET_PREFIX}api/investor/dossier`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            symbol: state.symbol,
+            limit: 320,
+            twelve_data_key: state.twelveDataKey || null,
+            custom_candles: state.customCandles,
+            custom_source: state.customSource,
+          }),
+        });
+        dossier = await resp.json();
+      } else {
+        const [ds, fundamentals, news] = await Promise.all([
+          state.customCandles && state.customCandles.length >= 30
+            ? Promise.resolve({
+                symbol: state.symbol,
+                source: state.customSource || "Imported OHLCV CSV (WASM)",
+                candles: state.customCandles,
+              })
+            : loadWasmMarketDataset(state.symbol, "1d", 320),
+          fetchWasmFundamentals(state.symbol),
+          fetchWasmNews(state.symbol),
+        ]);
+        dossier = JSON.parse(
+          state.wasm.wasm_build_investor_dossier_json(
+            JSON.stringify({
+              symbol: state.symbol,
+              data_source: ds.source,
+              candles: ds.candles,
+              fundamentals,
+              news,
+            })
+          )
+        );
+      }
+
+      state.investorDossier = dossier;
+      $("global-datasource").textContent = `${dossier.data_source} (${dossier.candles.length} daily bars)`;
+      $("header-regime-val").textContent = dossier.regime_label || "Evaluated";
+      renderInvestorDossierUI(dossier);
+      if (state.activeRoute === "masters") {
+        renderMastersCouncilUI();
+      }
+    } catch (err) {
+      $("inv-headline-thesis").textContent = `Research load error: ${err.message || err}`;
+    }
+  }
+
+  function gradeCssClass(grade) {
+    const g = String(grade || "C");
+    if (g.startsWith("A")) return "grade-a";
+    if (g.startsWith("B")) return "grade-b";
+    if (g.startsWith("C")) return "grade-c";
+    return "grade-df";
+  }
+
+  function renderInvestorDossierUI(d) {
+    if (!d) return;
+    const f = d.fundamentals || {};
+
+    $("inv-kind-badge").textContent = d.security_kind;
+    $("inv-universe-badge").textContent = d.universe;
+    $("inv-issuer-badge").textContent = d.issuer_or_industry;
+
+    const earnEl = $("inv-earnings-badge");
+    if (f.next_earnings_date) {
+      earnEl.hidden = false;
+      earnEl.textContent = `Next Earnings: ${f.next_earnings_date}`;
+    } else if (f.div_ex_date) {
+      earnEl.hidden = false;
+      earnEl.textContent = `Ex-Div Date: ${f.div_ex_date}`;
+    } else {
+      earnEl.hidden = true;
+    }
+
+    $("inv-symbol").textContent = d.symbol;
+    $("inv-name").textContent = d.name;
+    $("inv-last-price").textContent = fmtPrice(d.last_price);
+
+    const chgEl = $("inv-day-chg");
+    chgEl.textContent = `${fmtPct(d.day_change_pct)} (1D)`;
+    chgEl.className = `dossier-chg ${d.day_change_pct >= 0 ? "pos" : "neg"}`;
+
+    const setPerf = (id, val) => {
+      const el = $(id);
+      if (!el) return;
+      el.textContent = fmtPct(val);
+      el.className = val >= 0 ? "positive" : "negative";
+    };
+    setPerf("inv-ret-20d", d.return_20d_pct);
+    setPerf("inv-ret-60d", d.return_60d_pct);
+    setPerf("inv-ret-1y", d.return_1y_pct);
+
+    $("inv-52w-low").textContent = fmtPrice(d.low_52w);
+    $("inv-52w-high").textContent = fmtPrice(d.high_52w);
+    $("inv-52w-pct-label").textContent = `${d.range_52w_pct.toFixed(0)}% of 52-Week Range`;
+    $("inv-52w-fill").style.width = `${d.range_52w_pct.toFixed(1)}%`;
+    $("inv-52w-thumb").style.left = `${d.range_52w_pct.toFixed(1)}%`;
+
+    // Overall Conviction Verdict Card
+    const vCard = $("inv-verdict-card");
+    const isBuy = d.overall_verdict.includes("BUY");
+    const isBad = d.overall_verdict === "CAUTIOUS" || d.overall_verdict === "AVOID";
+    vCard.className = `dossier-verdict-box ${
+      isBuy ? "verdict-buy" : isBad ? "verdict-cautious" : "verdict-hold"
+    }`;
+    $("inv-overall-score").textContent = `${d.overall_score.toFixed(0)} / 100`;
+    const vLabel = $("inv-overall-verdict");
+    vLabel.textContent = d.overall_verdict;
+    vLabel.className = `verdict-banner-label ${isBuy ? "positive" : isBad ? "negative" : ""}`;
+    $("inv-headline-thesis").textContent = d.headline_thesis;
+
+    const pinned = state.watchlist.includes(d.symbol);
+    $("inv-pin-label").textContent = pinned ? "Pinned in Watchlist" : "Pin to Watchlist";
+
+    // Seeking Alpha-style 5 Factor Letter Grades
+    $("inv-factor-grades").innerHTML = (d.factor_grades || [])
+      .map((fg) => {
+        const cls = gradeCssClass(fg.grade);
+        return `
+          <div class="factor-grade-card">
+            <div class="fg-top">
+              <span class="fg-name">${escapeHtml(fg.factor)}</span>
+              <span class="grade-pill ${cls}">${escapeHtml(fg.grade)}</span>
+            </div>
+            <div class="fg-bar"><div class="fg-bar-fill" style="width:${Math.min(
+              100,
+              Math.max(10, fg.score)
+            ).toFixed(0)}%"></div></div>
+            <div class="fg-summary">${escapeHtml(fg.summary)}</div>
+          </div>
+        `;
+      })
+      .join("");
+
+    // Actionable Price Zones
+    const pz = d.price_zones;
+    $("inv-zone-res").textContent = fmtPrice(pz.resistance_level);
+    $("inv-zone-acc").textContent = `${fmtPrice(pz.accumulation_low)} – ${fmtPrice(pz.accumulation_high)}`;
+    $("inv-zone-sup").textContent = fmtPrice(pz.support_level);
+    $("inv-zone-stop").textContent = fmtPrice(pz.protective_stop);
+
+    // Fundamentals & Key Ratios Grid (10 clean cards adapted to asset type)
+    const isFund = d.security_kind === "Mutual Fund" || d.security_kind === "Passive ETF";
+    const isCrypto = d.security_kind === "Digital Asset";
+    const fundItems = isCrypto
+      ? [
+          ["Asset Class", "24/7 Spot Digital Asset"],
+          ["Annualized Vol", `${d.annualized_volatility_pct.toFixed(1)}%`],
+          ["52W High", fmtPrice(d.high_52w)],
+          ["52W Low", fmtPrice(d.low_52w)],
+          ["60-Day Trend", fmtPct(d.return_60d_pct)],
+          ["1-Year Return", fmtPct(d.return_1y_pct)],
+        ]
+      : isFund
+      ? [
+          ["Vehicle Structure", d.security_kind],
+          ["Fund Sponsor", d.issuer_or_industry],
+          ["Dividend / Dist. Yield", f.dividend_yield_pct != null ? `${f.dividend_yield_pct.toFixed(2)}%` : "—"],
+          ["Net Assets / Cap", f.market_cap_view || "Institutional Basket"],
+          ["Market Beta", f.beta != null ? f.beta.toFixed(2) : "1.00"],
+          ["Annualized Vol", `${d.annualized_volatility_pct.toFixed(1)}%`],
+          ["Trailing P/E", f.trailing_pe != null ? `${f.trailing_pe.toFixed(1)}x` : "Index Basket"],
+          ["1-Year Return", fmtPct(d.return_1y_pct)],
+        ]
+      : [
+          ["Market Cap", f.market_cap_view || "Large Cap"],
+          [
+            "Trailing / Fwd P/E",
+            f.trailing_pe != null || f.forward_pe != null
+              ? `${f.trailing_pe != null ? f.trailing_pe.toFixed(1) : "—"}x / ${
+                  f.forward_pe != null ? f.forward_pe.toFixed(1) : "—"
+                }x`
+              : "—",
+          ],
+          [
+            "Implied Fwd EPS Growth",
+            d.implied_eps_growth_pct != null ? fmtPct(d.implied_eps_growth_pct) : "—",
+          ],
+          ["GARP PEG Ratio", d.peg_ratio != null ? `${d.peg_ratio.toFixed(2)}x` : "—"],
+          [
+            "Gross / Net Margin",
+            f.gross_margin_pct != null || f.net_margin_pct != null
+              ? `${f.gross_margin_pct != null ? f.gross_margin_pct.toFixed(1) : "—"}% / ${
+                  f.net_margin_pct != null ? f.net_margin_pct.toFixed(1) : "—"
+                }%`
+              : "—",
+          ],
+          ["Return on Equity (ROE)", f.roe_pct != null ? `${f.roe_pct.toFixed(1)}%` : "—"],
+          ["Debt / Equity", f.debt_to_equity_pct != null ? `${f.debt_to_equity_pct.toFixed(1)}%` : "—"],
+          [
+            "Dividend Yield & Beta",
+            `${f.dividend_yield_pct != null ? `${f.dividend_yield_pct.toFixed(2)}%` : "0.00%"} · Beta ${
+              f.beta != null ? f.beta.toFixed(2) : "—"
+            }`,
+          ],
+        ];
+
+    $("inv-fundamentals-grid").innerHTML = fundItems
+      .map(
+        ([label, val]) => `
+        <div class="fund-item">
+          <span>${escapeHtml(label)}</span>
+          <strong>${escapeHtml(val)}</strong>
+        </div>
+      `
+      )
+      .join("");
+
+    // Advanced Mode Extra Telemetry Row
+    $("inv-adv-metrics-row").innerHTML = `
+      <div class="kpi-card"><div class="kpi-label">Regime Classification</div><div class="kpi-value" style="font-size:15px">${escapeHtml(
+        d.regime_label
+      )}</div><div class="kpi-sub">Point-in-time structural state</div></div>
+      <div class="kpi-card"><div class="kpi-label">Wilder RSI (14)</div><div class="kpi-value" style="font-size:15px">${d.rsi_14.toFixed(
+        1
+      )}</div><div class="kpi-sub">${
+      d.rsi_14 >= 70 ? "Overbought momentum" : d.rsi_14 <= 34 ? "Oversold setup" : "Balanced momentum"
+    }</div></div>
+      <div class="kpi-card"><div class="kpi-label">Trend Strength (ADX)</div><div class="kpi-value" style="font-size:15px">${d.adx_14.toFixed(
+        1
+      )}</div><div class="kpi-sub">${d.adx_14 >= 23 ? "Confirmed directional trend" : "Range / consolidation"}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Annualized Volatility</div><div class="kpi-value" style="font-size:15px">${d.annualized_volatility_pct.toFixed(
+        1
+      )}%</div><div class="kpi-sub">30-session realized sigma</div></div>
+      <div class="kpi-card"><div class="kpi-label">Price / Sales (TTM / Fwd)</div><div class="kpi-value" style="font-size:15px">${
+        f.price_to_sales != null ? `${f.price_to_sales.toFixed(2)}x` : "—"
+      } / ${
+      f.forward_price_to_sales != null ? `${f.forward_price_to_sales.toFixed(2)}x` : "—"
+    }</div><div class="kpi-sub">Revenue TTM: ${escapeHtml(f.revenue_ttm || "—")}</div></div>
+      <div class="kpi-card"><div class="kpi-label">EPS (Trailing / Forward)</div><div class="kpi-value" style="font-size:15px">${
+        f.trailing_eps != null ? `$${f.trailing_eps.toFixed(2)}` : "—"
+      } &rarr; ${
+      f.forward_eps != null ? `$${f.forward_eps.toFixed(2)}` : "—"
+    }</div><div class="kpi-sub">Consensus earnings trajectory</div></div>
+    `;
+
+    // Bull Case & Key Risks
+    $("inv-bull-list").innerHTML = (d.bull_case || [])
+      .map((item) => `<li>${escapeHtml(item)}</li>`)
+      .join("");
+    $("inv-bear-list").innerHTML = (d.bear_risks || [])
+      .map((item) => `<li>${escapeHtml(item)}</li>`)
+      .join("");
+
+    // 6 Legendary Masters Mini-Consensus Strip
+    $("inv-guru-sym").textContent = d.symbol;
+    const guruWrap = $("inv-guru-mini-grid");
+    guruWrap.innerHTML = "";
+    for (const g of d.guru_council || []) {
+      const bCls =
+        g.conviction_score >= 75
+          ? "badge-pass"
+          : g.conviction_score >= 55
+          ? "badge-warn"
+          : "badge-fail";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "guru-mini-card";
+      btn.innerHTML = `
+        <div class="gmc-top">
+          <span class="gmc-name">${escapeHtml(g.name)}</span>
+          <span class="gmc-score">${g.conviction_score.toFixed(0)}</span>
+        </div>
+        <span class="gmc-style">${escapeHtml(g.firm_or_fund)}</span>
+        <span class="badge ${bCls}">${escapeHtml(g.verdict)}</span>
+      `;
+      btn.addEventListener("click", async () => {
+        state.selectedMasterId = g.id;
+        await navigateTo("masters");
+      });
+      guruWrap.appendChild(btn);
+    }
+
+    // Live News & Catalyst Sentiment
+    const tapeEl = $("inv-news-tape-badge");
+    tapeEl.textContent = d.news_sentiment_label;
+    tapeEl.className = `badge ${
+      d.news_sentiment_label.includes("Positive")
+        ? "badge-pass"
+        : d.news_sentiment_label.includes("Headwind")
+        ? "badge-fail"
+        : "badge-warn"
+    }`;
+
+    const newsEl = $("inv-news-list");
+    if (!d.news_items || d.news_items.length === 0) {
+      newsEl.innerHTML = `<div class="empty-cell" style="grid-column:1/-1">No recent breaking headlines for ${escapeHtml(
+        d.symbol
+      )} — rating is currently driven by price structure and fundamental ratios.</div>`;
+    } else {
+      newsEl.innerHTML = d.news_items
+        .map((n) => {
+          const sCls =
+            n.sentiment_label === "Bullish Catalyst"
+              ? "badge-pass"
+              : n.sentiment_label === "Risk / Headwind"
+              ? "badge-fail"
+              : "";
+          return `
+            <a class="news-card" href="${escapeHtml(n.url)}" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="news-card-meta">
+                  <span><strong>${escapeHtml(n.source)}</strong> · ${escapeHtml(n.published_at || "Recent")}</span>
+                  <span class="badge ${sCls}">${escapeHtml(n.sentiment_label)}</span>
+                </div>
+                <div class="news-card-title mt-8">${escapeHtml(n.title)}</div>
+                ${n.summary ? `<div class="news-card-sum mt-8">${escapeHtml(n.summary)}</div>` : ""}
+              </div>
+              <div style="font-size:11px;color:var(--accent-primary);display:inline-flex;align-items:center;gap:4px">
+                <span>Read full article</span>
+                <svg class="icon-13"><use href="#ic-external"></use></svg>
+              </div>
+            </a>
+          `;
+        })
+        .join("");
+    }
+
+    // Populate Clean Investor Price Chart
+    populateInvestorChart(d);
+  }
+
+  function populateInvestorChart(d) {
+    const ch = state.charts.investorChart;
+    const candleS = state.charts.investorCandleSeries;
+    if (!ch || !candleS || !d.candles || d.candles.length === 0) return;
+
+    $("inv-chart-title").textContent = `${d.symbol} — Daily Price Structure & Key Levels`;
+    candleS.applyOptions({
+      upColor: posHex(),
+      downColor: negHex(),
+      borderUpColor: posHex(),
+      borderDownColor: negHex(),
+      wickUpColor: posHex(),
+      wickDownColor: negHex(),
+    });
+    candleS.setData(
+      d.candles.map((c) => ({
+        time: c.timestamp,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+      }))
+    );
+
+    state.charts.investorSma50.setData(
+      (d.sma_50_series || []).map(([time, value]) => ({ time, value }))
+    );
+    state.charts.investorSma120.setData(
+      (d.sma_120_series || []).map(([time, value]) => ({ time, value }))
+    );
+    state.charts.investorSma50.applyOptions({ visible: state.investorShowTrends });
+    state.charts.investorSma120.applyOptions({ visible: state.investorShowTrends });
+
+    for (const pl of state.investorPriceLines) {
+      try {
+        candleS.removePriceLine(pl);
+      } catch (_) {}
+    }
+    state.investorPriceLines = [
+      candleS.createPriceLine({
+        price: d.price_zones.resistance_level,
+        color: "#7aa7f7",
+        lineWidth: 1,
+        lineStyle: LWC.LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: "RESISTANCE",
+      }),
+      candleS.createPriceLine({
+        price: d.price_zones.support_level,
+        color: posHex(),
+        lineWidth: 1,
+        lineStyle: LWC.LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: "SUPPORT",
+      }),
+      candleS.createPriceLine({
+        price: d.price_zones.protective_stop,
+        color: negHex(),
+        lineWidth: 1,
+        lineStyle: LWC.LineStyle.Dotted,
+        axisLabelVisible: true,
+        title: "STOP",
+      }),
+    ];
+
+    applyInvestorChartRange(state.investorChartRange);
+  }
+
+  function applyInvestorChartRange(code) {
+    state.investorChartRange = code;
+    document
+      .querySelectorAll("#inv-chart-range .seg-item")
+      .forEach((b) => b.classList.toggle("active", b.dataset.irange === code));
+
+    const ch = state.charts.investorChart;
+    const candles = state.investorDossier?.candles;
+    if (!ch || !candles || candles.length === 0) return;
+
+    if (code === "ALL") {
+      ch.timeScale().fitContent();
+      return;
+    }
+    const lastTs = candles[candles.length - 1].timestamp;
+    let days = 366;
+    if (code === "1M") days = 31;
+    else if (code === "3M") days = 92;
+    else if (code === "6M") days = 183;
+    const cutoff = lastTs - days * 86400;
+    let idx = candles.findIndex((c) => c.timestamp >= cutoff);
+    if (idx < 0) idx = 0;
+    ch.timeScale().setVisibleLogicalRange({
+      from: Math.max(0, idx - 1),
+      to: candles.length + 2,
+    });
+  }
+
+  /* =================== HUB 2: LEGENDARY MASTERS COUNCIL (/masters) =================== */
+
+  function renderMastersCouncilUI() {
+    const council = state.investorDossier?.guru_council || state.mastersCatalog || [];
+    if (council.length === 0) return;
+
+    $("masters-active-sym").textContent = state.symbol;
+    const cardsWrap = $("masters-selector-cards");
+    cardsWrap.innerHTML = "";
+
+    let activeMaster = council.find((m) => m.id === state.selectedMasterId) || council[0];
+    state.selectedMasterId = activeMaster.id;
+
+    for (const m of council) {
+      const isAct = m.id === activeMaster.id;
+      const bCls =
+        m.conviction_score >= 75
+          ? "badge-pass"
+          : m.conviction_score >= 55
+          ? "badge-warn"
+          : "badge-fail";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `master-tab-card ${isAct ? "active" : ""}`;
+      btn.innerHTML = `
+        <span class="mtc-name">${escapeHtml(m.name)}</span>
+        <span class="mtc-firm">${escapeHtml(m.firm_or_fund)}</span>
+        <div class="mtc-bottom">
+          <span class="badge ${bCls}">${escapeHtml(m.verdict)}</span>
+          <strong class="mono-val">${m.conviction_score.toFixed(0)}/100</strong>
+        </div>
+      `;
+      btn.addEventListener("click", () => {
+        state.selectedMasterId = m.id;
+        renderMastersCouncilUI();
+      });
+      cardsWrap.appendChild(btn);
+    }
+
+    // Populate Left Rubric Evaluation Card
+    $("ms-firm-kicker").textContent = `${activeMaster.firm_or_fund.toUpperCase()} · ${activeMaster.style_tag.toUpperCase()}`;
+    $("ms-title").textContent = `${activeMaster.name} — Thesis on ${state.symbol}`;
+    $("ms-philosophy").textContent = activeMaster.philosophy;
+    $("ms-score").textContent = `${activeMaster.conviction_score.toFixed(0)} / 100`;
+    $("ms-verdict").textContent = activeMaster.verdict;
+    $("ms-commentary").textContent = activeMaster.commentary;
+
+    $("ms-checks-list").innerHTML = (activeMaster.checks || [])
+      .map(
+        (chk) => `
+        <div class="ms-check-row">
+          <div class="ms-check-left">
+            <span class="check-icon-pill ${chk.passed ? "pass" : "fail"}">
+              <svg class="icon-13"><use href="${chk.passed ? "#ic-check" : "#ic-close"}"></use></svg>
+            </span>
+            <span>${escapeHtml(chk.label)}</span>
+          </div>
+          <span class="mono-val" style="font-size:11.5px;color:var(--text-secondary)">${escapeHtml(
+            chk.detail
+          )}</span>
+        </div>
+      `
+      )
+      .join("");
+
+    // Populate Right Signature Model Portfolio Picks
+    $("ms-picks-title").textContent = `${activeMaster.name} — Signature Stock & Fund Picks`;
+    const picksTbody = $("ms-picks-tbody");
+    picksTbody.innerHTML = "";
+    for (const p of activeMaster.signature_picks || []) {
+      const tr = document.createElement("tr");
+      tr.title = `Click to open ${p.symbol} Ticker Dossier`;
+      tr.innerHTML = `
+        <td class="mono-val" style="font-weight:700">${escapeHtml(p.symbol)}</td>
+        <td style="font-weight:500">${escapeHtml(p.name)}</td>
+        <td class="num-col" style="font-weight:600">${p.weight_pct.toFixed(0)}%</td>
+        <td style="font-size:11.5px;color:var(--text-secondary)">${escapeHtml(p.rationale)}</td>
+      `;
+      tr.addEventListener("click", async () => {
+        await navigateTo("investor", { symbol: p.symbol });
+      });
+      picksTbody.appendChild(tr);
+    }
+
+    $("btn-ms-load-portfolio").onclick = async () => {
+      state.portfolioSymbols = (activeMaster.signature_picks || []).map((p) => p.symbol);
+      renderPortfolioBasketTags();
+      document
+        .querySelectorAll("#portfolio-presets .preset-chip")
+        .forEach((c) => c.classList.remove("active"));
+      if (state.experienceMode === "investor") {
+        await setExperienceMode("advanced", {
+          navigateIfHidden: false,
+          toast: `Loaded ${activeMaster.name}'s portfolio sleeve & unlocked Portfolio Studio`,
+        });
+      } else {
+        showToast(`Loaded ${activeMaster.name}'s model picks into Portfolio Studio`);
+      }
+      await navigateTo("portfolio");
+      await runPortfolioEngine();
+    };
+  }
+
+  async function runPortfolioMastersAudit() {
+    $("masters-basket-label").textContent = state.portfolioSymbols.join(", ");
+    const vol = state.portfolioReport?.metrics?.annualized_volatility_pct ?? 16.5;
+    const sharpe = state.portfolioReport?.metrics?.sharpe_ratio ?? 0.95;
+    const divBenefit = state.portfolioReport?.diversification_benefit_pct ?? 14.0;
+
+    let verdicts = [];
+    try {
+      if (state.runtimeMode === "server") {
+        const resp = await fetch(`${ASSET_PREFIX}api/masters/portfolio`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            symbols: state.portfolioSymbols,
+            portfolio_vol_pct: vol,
+            portfolio_sharpe: sharpe,
+            diversification_benefit_pct: divBenefit,
+          }),
+        });
+        verdicts = await resp.json();
+      } else {
+        verdicts = JSON.parse(
+          state.wasm.wasm_evaluate_portfolio_masters_json(
+            JSON.stringify({
+              symbols: state.portfolioSymbols,
+              portfolio_vol_pct: vol,
+              portfolio_sharpe: sharpe,
+              diversification_benefit_pct: divBenefit,
+            })
+          )
+        );
+      }
+      state.portfolioMasterVerdicts = verdicts;
+      $("masters-portfolio-verdicts").innerHTML = verdicts
+        .map((v) => {
+          const bCls =
+            v.alignment_score >= 75
+              ? "badge-pass"
+              : v.alignment_score >= 55
+              ? "badge-warn"
+              : "badge-fail";
+          return `
+            <div class="pc-verdict-card">
+              <div class="pc-head">
+                <strong>${escapeHtml(v.name)}</strong>
+                <span class="badge ${bCls}">${v.alignment_score.toFixed(0)} · ${escapeHtml(
+            v.verdict
+          )}</span>
+              </div>
+              <div style="font-size:10.5px;color:var(--text-muted)">${escapeHtml(v.style_tag)}</div>
+              <div class="pc-feedback">${escapeHtml(v.feedback)}</div>
+              <div class="pc-suggest">Complement idea: <strong>${escapeHtml(
+                v.suggested_addition
+              )}</strong></div>
+            </div>
+          `;
+        })
+        .join("");
+    } catch (_) {}
+  }
+
+  /* =================== HUB 3: PLAIN-ENGLISH MARKET IDEAS (/ideas) =================== */
+
+  function plainSignalLabel(row) {
+    if (row.signal_badge === "ENTRY_SIGNAL" || row.signal_badge === "TREND_LEADER") {
+      return { text: "Strong Uptrend", cls: "badge-pass" };
+    }
+    if (row.signal_badge === "SQUEEZE_COIL") {
+      return { text: "Breakout Coil", cls: "badge-warn" };
+    }
+    if (row.signal_badge === "OVERSOLD_SETUP") {
+      return { text: "Oversold Value", cls: "badge-warn" };
+    }
+    return row.return_60d_pct >= 0
+      ? { text: "Steady Compounder", cls: "badge-pass" }
+      : { text: "Consolidating", cls: "" };
+  }
+
+  function renderIdeaCardsInto(containerId, rows) {
+    const wrap = $(containerId);
+    if (!wrap) return;
+    if (!rows || rows.length === 0) {
+      wrap.innerHTML = `<div class="empty-cell">Loading live market ideas...</div>`;
+      return;
+    }
+    wrap.innerHTML = "";
+    for (const r of rows) {
+      const sig = plainSignalLabel(r);
+      const cls60 = r.return_60d_pct >= 0 ? "positive" : "negative";
+      const card = document.createElement("div");
+      card.className = "idea-item-card";
+      card.innerHTML = `
+        <div>
+          <div class="idea-sym">${escapeHtml(r.symbol)}</div>
+          <div class="idea-name">${escapeHtml(r.name)}</div>
+          <div class="idea-sub">${escapeHtml(r.issuer_or_industry)} · Vol ${r.annualized_volatility_pct.toFixed(
+        1
+      )}%</div>
+        </div>
+        <div class="idea-right">
+          <div class="mono-val" style="font-weight:600">${fmtPrice(r.last_price)}</div>
+          <div class="mono-val ${cls60}" style="font-size:11.5px">60D ${fmtPct(r.return_60d_pct)}</div>
+          <div class="mt-8"><span class="badge ${sig.cls}">${escapeHtml(sig.text)}</span></div>
+        </div>
+      `;
+      card.addEventListener("click", async () => {
+        await navigateTo("investor", { symbol: r.symbol });
+      });
+      wrap.appendChild(card);
+    }
+  }
+
+  function renderMarketIdeasUI() {
+    const rows = state.screenerReport?.rows || [];
+    const stocks = rows
+      .filter((r) => r.universe === "Nasdaq-100" || r.universe === "S&P 500")
+      .slice(0, 7);
+    const funds = rows.filter((r) => r.universe === "Mutual Funds").slice(0, 7);
+    const etfs = rows.filter((r) => r.universe === "Passive ETFs").slice(0, 7);
+
+    renderIdeaCardsInto("ideas-stocks-list", stocks);
+    renderIdeaCardsInto("ideas-funds-list", funds);
+    renderIdeaCardsInto("ideas-etfs-list", etfs);
+  }
+
+  /* =================== PURE QUANT EXTRA ANALYTICS: FRICTION & PNL HISTOGRAM =================== */
+
+  function renderQuantFrictionAndDistribution(res) {
+    const panel = $("quant-friction-panel");
+    const strip = $("quant-expectancy-strip");
+    if (!panel || !res) return;
+
+    const m = res.metrics;
+    const trades = res.trades || [];
+    const initCap = Math.max(100, Number($("param-capital").value) || 10000);
+
+    const totalFeesUsd = trades.reduce((acc, t) => acc + (t.fees_paid || 0), 0);
+    const totalImpactUsd = trades.reduce(
+      (acc, t) => acc + ((t.notional || 0) * ((t.slippage_impact_bps || 0) * 2)) / 10000,
+      0
+    );
+    const netPnlUsd = m.final_equity - initCap;
+    const grossPnlUsd = netPnlUsd + totalFeesUsd + totalImpactUsd;
+    const grossRetPct = (grossPnlUsd / initCap) * 100;
+    const feeDragPct = (totalFeesUsd / initCap) * 100;
+    const impactDragPct = (totalImpactUsd / initCap) * 100;
+    const totalNotionalTurned = trades.reduce((acc, t) => acc + (t.notional || 0) * 2, 0);
+    const breakEvenExtraBps =
+      totalNotionalTurned > 0 && netPnlUsd > 0
+        ? (netPnlUsd / totalNotionalTurned) * 10000
+        : 0;
+
+    const maxAbs = Math.max(1, Math.abs(grossRetPct), Math.abs(m.total_return_pct), feeDragPct + impactDragPct);
+
+    panel.innerHTML = `
+      <div class="friction-bar-row">
+        <div class="friction-bar-head">
+          <span>Pre-Friction Gross Alpha</span>
+          <strong class="mono-val ${grossRetPct >= 0 ? "positive" : "negative"}">${fmtPct(
+      grossRetPct
+    )} (${fmtUsd(grossPnlUsd, 0)})</strong>
+        </div>
+        <div class="friction-track"><div class="friction-fill" style="width:${Math.min(
+          100,
+          (Math.abs(grossRetPct) / maxAbs) * 100
+        ).toFixed(1)}%;background:var(--accent-primary)"></div></div>
+      </div>
+
+      <div class="friction-bar-row">
+        <div class="friction-bar-head">
+          <span>Brokerage Commission Drag</span>
+          <strong class="mono-val negative">-${feeDragPct.toFixed(2)}% (${fmtUsd(totalFeesUsd, 2)})</strong>
+        </div>
+        <div class="friction-track"><div class="friction-fill" style="width:${Math.min(
+          100,
+          (feeDragPct / maxAbs) * 100
+        ).toFixed(1)}%;background:var(--warn-color)"></div></div>
+      </div>
+
+      <div class="friction-bar-row">
+        <div class="friction-bar-head">
+          <span>Spread + Sqrt(Volume) Slippage Impact (avg ${m.avg_impact_bps.toFixed(1)} bps/side)</span>
+          <strong class="mono-val negative">-${impactDragPct.toFixed(2)}% (${fmtUsd(
+      totalImpactUsd,
+      2
+    )})</strong>
+        </div>
+        <div class="friction-track"><div class="friction-fill" style="width:${Math.min(
+          100,
+          (impactDragPct / maxAbs) * 100
+        ).toFixed(1)}%;background:var(--neg-color)"></div></div>
+      </div>
+
+      <div class="friction-bar-row">
+        <div class="friction-bar-head">
+          <span>Realized Net T+1 Return</span>
+          <strong class="mono-val ${m.total_return_pct >= 0 ? "positive" : "negative"}">${fmtPct(
+      m.total_return_pct
+    )} (${fmtUsd(netPnlUsd, 0)})</strong>
+        </div>
+        <div class="friction-track"><div class="friction-fill" style="width:${Math.min(
+          100,
+          (Math.abs(m.total_return_pct) / maxAbs) * 100
+        ).toFixed(1)}%;background:${m.total_return_pct >= 0 ? posHex() : negHex()}"></div></div>
+      </div>
+
+      <div class="info-callout mt-8" style="font-size:11.5px">
+        Turnover: <strong>${(totalNotionalTurned / initCap).toFixed(
+          1
+        )}x capital</strong> across ${trades.length} round-trips · Break-even extra friction headroom: <strong>${
+      netPnlUsd > 0 ? `+${breakEvenExtraBps.toFixed(1)} bps/side` : "0.0 bps"
+    }</strong>.
+      </div>
+    `;
+
+    // Expectancy & Streak Stats + Return Distribution Canvas
+    const wins = trades.filter((t) => t.return_pct >= 0);
+    const losses = trades.filter((t) => t.return_pct < 0);
+    const avgWin = wins.length ? wins.reduce((a, t) => a + t.return_pct, 0) / wins.length : 0;
+    const avgLoss = losses.length ? losses.reduce((a, t) => a + t.return_pct, 0) / losses.length : 0;
+    const expectancyPct = trades.length
+      ? trades.reduce((a, t) => a + t.return_pct, 0) / trades.length
+      : 0;
+    let maxWinStreak = 0;
+    let maxLossStreak = 0;
+    let curW = 0;
+    let curL = 0;
+    for (const t of trades) {
+      if (t.return_pct >= 0) {
+        curW += 1;
+        curL = 0;
+        if (curW > maxWinStreak) maxWinStreak = curW;
+      } else {
+        curL += 1;
+        curW = 0;
+        if (curL > maxLossStreak) maxLossStreak = curL;
+      }
+    }
+
+    if (strip) {
+      strip.innerHTML = `
+        <div class="exp-stat"><span>Expectancy / Trade</span><strong class="${
+          expectancyPct >= 0 ? "positive" : "negative"
+        }">${fmtPct(expectancyPct)}</strong></div>
+        <div class="exp-stat"><span>Avg Win / Loss</span><strong>+${avgWin.toFixed(
+          1
+        )}% / ${avgLoss.toFixed(1)}%</strong></div>
+        <div class="exp-stat"><span>Payoff Ratio</span><strong>${
+          Math.abs(avgLoss) > 0.01 ? (avgWin / Math.abs(avgLoss)).toFixed(2) : "—"
+        }x</strong></div>
+        <div class="exp-stat"><span>Max Streaks</span><strong>${maxWinStreak}W / ${maxLossStreak}L</strong></div>
+      `;
+    }
+
+    drawTradeDistributionCanvas(trades);
+  }
+
+  function drawTradeDistributionCanvas(trades) {
+    const canvas = $("canvas-pnl-dist");
+    if (!canvas) return;
+    const rect = canvas.parentElement.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = rect.width * dpr;
+    canvas.height = rect.height * dpr;
+    const ctx = canvas.getContext("2d");
+    ctx.scale(dpr, dpr);
+
+    const w = rect.width;
+    const h = rect.height;
+    ctx.clearRect(0, 0, w, h);
+
+    if (!trades || trades.length === 0) {
+      ctx.fillStyle = state.theme === "light" ? "#6b7280" : "#8b95a5";
+      ctx.font = "12px 'IBM Plex Mono', monospace";
+      ctx.fillText("No closed trades in sample window.", 20, h / 2);
+      return;
+    }
+
+    const bins = [
+      { label: "<-8%", min: -999, max: -8, count: 0, pos: false },
+      { label: "-8..-4%", min: -8, max: -4, count: 0, pos: false },
+      { label: "-4..-1%", min: -4, max: -1, count: 0, pos: false },
+      { label: "-1..0%", min: -1, max: 0, count: 0, pos: false },
+      { label: "0..+2%", min: 0, max: 2, count: 0, pos: true },
+      { label: "+2..+5%", min: 2, max: 5, count: 0, pos: true },
+      { label: "+5..+10%", min: 5, max: 10, count: 0, pos: true },
+      { label: ">+10%", min: 10, max: 999, count: 0, pos: true },
+    ];
+
+    for (const t of trades) {
+      const r = t.return_pct;
+      const b = bins.find((x) => r >= x.min && r < x.max) || bins[bins.length - 1];
+      b.count += 1;
+    }
+
+    const maxCount = Math.max(1, ...bins.map((b) => b.count));
+    const pad = { l: 18, r: 18, t: 22, b: 28 };
+    const plotW = w - pad.l - pad.r;
+    const plotH = h - pad.t - pad.b;
+    const slotW = plotW / bins.length;
+
+    ctx.font = "10px 'IBM Plex Mono', monospace";
+    ctx.textAlign = "center";
+
+    bins.forEach((b, idx) => {
+      const barH = (b.count / maxCount) * plotH;
+      const x = pad.l + idx * slotW + slotW * 0.14;
+      const bw = slotW * 0.72;
+      const y = pad.t + plotH - barH;
+
+      ctx.fillStyle = b.pos ? posAlpha(0.75) : negAlpha(0.75);
+      ctx.fillRect(x, y, bw, Math.max(2, barH));
+
+      if (b.count > 0) {
+        ctx.fillStyle = state.theme === "light" ? "#111827" : "#eef1f6";
+        ctx.fillText(String(b.count), x + bw / 2, y - 5);
+      }
+      ctx.fillStyle = state.theme === "light" ? "#6b7280" : "#8b95a5";
+      ctx.fillText(b.label, x + bw / 2, h - 8);
+    });
   }
 
   /* =================== SUPABASE AUTH & CLOUD PERSISTENCE =================== */
@@ -445,7 +1567,7 @@
       if (wsBanner) {
         wsBanner.innerHTML = `Connected to Supabase Postgres as <strong>${escapeHtml(
           state.user.email
-        )}</strong> — Row-Level Security active (<code>(select auth.uid()) = user_id</code>). All preferences, watchlists, snapshots, portfolios, and broker state sync to the cloud.`;
+        )}</strong> — Row-Level Security active (<code>(select auth.uid()) = user_id</code>). Hub preferences, watchlists, portfolios, strategy snapshots, and paper broker state sync across devices.`;
       }
     } else {
       authLabel.textContent = "Sign In";
@@ -454,7 +1576,7 @@
       if (wsGotoAuth) wsGotoAuth.hidden = false;
       if (wsSignout) wsSignout.hidden = true;
       if (wsBanner) {
-        wsBanner.innerHTML = `Guest Mode active — preferences, watchlists, and saved snapshots are stored locally in this browser. Sign in on <code>/auth</code> to persist and sync across devices via Supabase Postgres with Row-Level Security.`;
+        wsBanner.innerHTML = `Guest Mode active — preferences, watchlists, and saved portfolios are stored locally in this browser. Sign in on <code>/auth</code> to persist and sync across devices via Supabase Postgres with Row-Level Security.`;
       }
     }
   }
@@ -507,6 +1629,10 @@
         $("pref-fee-bps").value = Number(p.commission_bps || 4);
         $("pref-sizing-mode").value = p.position_sizing_mode || "atr_risk_parity";
 
+        if (p.ui_layout && p.ui_layout.experienceMode) {
+          await setExperienceMode(p.ui_layout.experienceMode, { navigateIfHidden: false });
+        }
+
         $("param-capital").value = String(Number(p.initial_capital || 10000));
         $("param-risk-pct").value = String(Number(p.risk_per_trade_pct || 2.0));
         $("param-fee-bps").value = String(Number(p.commission_bps || 4));
@@ -525,12 +1651,8 @@
         }
       }
 
-      if (Array.isArray(stratRes.data)) {
-        state.savedStrategies = stratRes.data;
-      }
-      if (Array.isArray(portRes.data)) {
-        state.savedPortfolios = portRes.data;
-      }
+      if (Array.isArray(stratRes.data)) state.savedStrategies = stratRes.data;
+      if (Array.isArray(portRes.data)) state.savedPortfolios = portRes.data;
 
       if (brokerRes.data) {
         const b = brokerRes.data;
@@ -548,6 +1670,9 @@
   }
 
   async function savePreferencesToCloudOrLocal() {
+    const chosenMode = $("pref-exp-mode")?.value || state.experienceMode;
+    await setExperienceMode(chosenMode, { navigateIfHidden: false });
+
     const payload = {
       display_name: $("pref-display-name").value.trim(),
       theme: state.theme,
@@ -561,6 +1686,7 @@
       position_sizing_mode: $("pref-sizing-mode").value || "atr_risk_parity",
       target_volatility_pct: state.targetVolatilityPct,
       ui_layout: {
+        experienceMode: state.experienceMode,
         visiblePanels: state.visiblePanels,
         chartLayers: state.chartLayers,
         chartSubpanes: state.chartSubpanes,
@@ -669,7 +1795,8 @@
   }
 
   async function createNamedWatchlist() {
-    const rawName = $("input-new-wl-name").value.trim() || `Watchlist ${state.savedWatchlists.length + 1}`;
+    const rawName =
+      $("input-new-wl-name").value.trim() || `Watchlist ${state.savedWatchlists.length + 1}`;
     const rawSyms = $("input-new-wl-syms").value.trim();
     const symbols = rawSyms
       ? rawSyms
@@ -722,7 +1849,10 @@
     if (!snap) return;
     if (!state.sb || !state.user) {
       await navigateTo("auth");
-      setAuthFeedback("Sign in or create an account to persist your paper brokerage ledger in Postgres.", "info");
+      setAuthFeedback(
+        "Sign in or create an account to persist your paper brokerage ledger in Postgres.",
+        "info"
+      );
       return;
     }
 
@@ -748,7 +1878,6 @@
   }
 
   function renderWorkspaceLibraryUI() {
-    // 1. Named Watchlists
     const wlWrap = $("saved-watchlists-container");
     if (wlWrap) {
       if (state.savedWatchlists.length === 0) {
@@ -782,10 +1911,7 @@
               await state.sb.from("user_watchlists").delete().eq("id", wl.id);
             }
             state.savedWatchlists = state.savedWatchlists.filter((x) => x.id !== wl.id);
-            localStorage.setItem(
-              "oxide_named_watchlists_v3",
-              JSON.stringify(state.savedWatchlists)
-            );
+            localStorage.setItem("oxide_named_watchlists_v3", JSON.stringify(state.savedWatchlists));
             renderWorkspaceLibraryUI();
           });
           wlWrap.appendChild(row);
@@ -793,11 +1919,10 @@
       }
     }
 
-    // 2. Saved Strategy Snapshots
     const stratTbody = $("saved-strategies-tbody");
     if (stratTbody) {
       if (state.savedStrategies.length === 0) {
-        stratTbody.innerHTML = `<tr><td colspan="8" class="empty-cell">No saved strategy snapshots yet. Click "Save Snapshot" in /terminal to store configurations.</td></tr>`;
+        stratTbody.innerHTML = `<tr><td colspan="8" class="empty-cell">No saved quant backtest snapshots yet. Switch to Pure Quant Lab and click "Save Snapshot" to store configurations.</td></tr>`;
       } else {
         stratTbody.innerHTML = "";
         for (const s of state.savedStrategies) {
@@ -816,7 +1941,7 @@
             <td class="mono-val">${escapeHtml((s.created_at || "").slice(0, 10))}</td>
             <td>
               <div class="saved-wl-actions">
-                <button type="button" class="btn-tonal xs btn-load-strat">Open in Terminal</button>
+                <button type="button" class="btn-tonal xs btn-load-strat">Open in Quant Lab</button>
                 <button type="button" class="icon-btn xs btn-del-strat" title="Delete snapshot">
                   <svg class="icon-13"><use href="#ic-trash"></use></svg>
                 </button>
@@ -857,11 +1982,10 @@
       }
     }
 
-    // 3. Saved Portfolios
     const portTbody = $("saved-portfolios-tbody");
     if (portTbody) {
       if (state.savedPortfolios.length === 0) {
-        portTbody.innerHTML = `<tr><td colspan="7" class="empty-cell">No saved portfolios yet. Click "Save Portfolio" in /portfolio to store baskets.</td></tr>`;
+        portTbody.innerHTML = `<tr><td colspan="7" class="empty-cell">No saved portfolios yet. Load a Legendary Master's sleeve on /masters or build one in Portfolio Studio.</td></tr>`;
       } else {
         portTbody.innerHTML = "";
         for (const p of state.savedPortfolios) {
@@ -931,8 +2055,12 @@
     }
 
     refreshAllChartsTheme();
+    if (state.investorDossier && state.activeRoute === "investor") {
+      populateInvestorChart(state.investorDossier);
+    }
     if (state.backtestResult) {
       drawMonteCarloCanvas(state.backtestResult.monte_carlo);
+      renderQuantFrictionAndDistribution(state.backtestResult);
       renderMonthlyHeatmap(state.backtestResult.monthly_returns);
     }
     if (state.portfolioReport) {
@@ -962,9 +2090,7 @@
         vertLines: { color: isLight ? "rgba(15, 23, 42, 0.055)" : "rgba(255, 255, 255, 0.045)" },
         horzLines: { color: isLight ? "rgba(15, 23, 42, 0.055)" : "rgba(255, 255, 255, 0.045)" },
       },
-      crosshair: {
-        mode: LWC.CrosshairMode.Normal,
-      },
+      crosshair: { mode: LWC.CrosshairMode.Normal },
       handleScroll: {
         mouseWheel: true,
         pressedMouseMove: allowPressedPan,
@@ -974,18 +2100,10 @@
       handleScale: {
         mouseWheel: true,
         pinch: false,
-        axisPressedMouseMove: {
-          time: true,
-          price: true,
-        },
-        axisDoubleClickReset: {
-          time: true,
-          price: true,
-        },
+        axisPressedMouseMove: { time: true, price: true },
+        axisDoubleClickReset: { time: true, price: true },
       },
-      rightPriceScale: {
-        borderColor: isLight ? "#e5e7eb" : "#252a36",
-      },
+      rightPriceScale: { borderColor: isLight ? "#e5e7eb" : "#252a36" },
       timeScale: {
         borderColor: isLight ? "#e5e7eb" : "#252a36",
         timeVisible: true,
@@ -1000,6 +2118,7 @@
     }
     const panOpts = tvThemeOptions(true);
     for (const ch of [
+      state.charts.investorChart,
       state.charts.equityChart,
       state.charts.portfolioChart,
       state.charts.arenaChart,
@@ -1009,25 +2128,21 @@
       if (ch) ch.applyOptions(panOpts);
     }
 
-    if (state.charts.candleSeries) {
-      state.charts.candleSeries.applyOptions({
-        upColor: posHex(),
-        downColor: negHex(),
-        borderUpColor: posHex(),
-        borderDownColor: negHex(),
-        wickUpColor: posHex(),
-        wickDownColor: negHex(),
-      });
-    }
-    if (state.charts.liveCandleSeries) {
-      state.charts.liveCandleSeries.applyOptions({
-        upColor: posHex(),
-        downColor: negHex(),
-        borderUpColor: posHex(),
-        borderDownColor: negHex(),
-        wickUpColor: posHex(),
-        wickDownColor: negHex(),
-      });
+    for (const cs of [
+      state.charts.investorCandleSeries,
+      state.charts.candleSeries,
+      state.charts.liveCandleSeries,
+    ]) {
+      if (cs) {
+        cs.applyOptions({
+          upColor: posHex(),
+          downColor: negHex(),
+          borderUpColor: posHex(),
+          borderDownColor: negHex(),
+          wickUpColor: posHex(),
+          wickDownColor: negHex(),
+        });
+      }
     }
   }
 
@@ -1046,12 +2161,14 @@
           const badge = $("runtime-badge");
           badge.textContent = "NATIVE RUST";
           badge.classList.remove("wasm");
-          const [catRes, valRes] = await Promise.all([
+          const [catRes, valRes, masRes] = await Promise.all([
             fetch(`${ASSET_PREFIX}api/catalog`),
             fetch(`${ASSET_PREFIX}api/validate`),
+            fetch(`${ASSET_PREFIX}api/masters`),
           ]);
           state.catalog = await catRes.json();
           state.validationReport = await valRes.json();
+          state.mastersCatalog = await masRes.json();
           indexCatalogInstruments();
           return;
         }
@@ -1069,6 +2186,7 @@
 
     state.catalog = JSON.parse(wasmMod.wasm_catalog_json());
     state.validationReport = JSON.parse(wasmMod.wasm_run_validation_suite_json());
+    state.mastersCatalog = JSON.parse(wasmMod.wasm_legendary_masters_json());
     indexCatalogInstruments();
 
     const liveInitDs = await loadWasmMarketDataset("BTC-USD", "1h", 200);
@@ -1104,7 +2222,11 @@
       symbol: upper,
       name: `${upper} (Custom Security)`,
       universe: isCrypto ? "Crypto Spot" : isMf ? "Mutual Funds" : "Custom Equity / ETF",
-      issuer_or_industry: isCrypto ? "Digital Asset" : isMf ? "Open-End Fund NAV" : "Live Market Series",
+      issuer_or_industry: isCrypto
+        ? "Digital Asset"
+        : isMf
+        ? "Open-End Fund NAV"
+        : "Live Market Series",
       sector: isCrypto ? "crypto_spot" : isMf ? "mutual_fund" : "passive_etf",
       sector_label: isCrypto ? "Digital Assets (24/7)" : isMf ? "Mutual Funds" : "Equities & ETFs",
       trading_days_per_year: isCrypto ? 365.25 : 252,
@@ -1358,12 +2480,9 @@
     const meta = getInstrumentMeta(state.symbol);
     $("trig-symbol").textContent = meta.symbol;
     $("trig-name").textContent = meta.name;
-    $("sidebar-sym-code").textContent = meta.symbol;
-    $("sidebar-sym-universe").textContent = meta.universe;
-    $("sidebar-sym-name").textContent = meta.name;
-    $("sidebar-sym-issuer").textContent = meta.issuer_or_industry;
-    $("sector-pill").textContent = meta.universe;
+    if ($("sector-pill")) $("sector-pill").textContent = meta.universe;
     if ($("research-active-sym")) $("research-active-sym").textContent = meta.symbol;
+    if ($("masters-active-sym")) $("masters-active-sym").textContent = meta.symbol;
 
     const sel = $("select-symbol");
     if (sel) sel.value = meta.symbol;
@@ -1416,6 +2535,11 @@
     localStorage.setItem("oxide_watchlist_v3", JSON.stringify(state.watchlist));
     renderWatchlistBar();
     renderCommandResults();
+    if (state.investorDossier && state.investorDossier.symbol === upper) {
+      $("inv-pin-label").textContent = state.watchlist.includes(upper)
+        ? "Pinned in Watchlist"
+        : "Pin to Watchlist";
+    }
   }
 
   async function selectPrimarySymbol(symbol) {
@@ -1426,7 +2550,10 @@
     state.customSource = null;
     syncActiveSecurityChrome();
 
-    if (state.activeRoute === "research") {
+    if (state.activeRoute === "masters") {
+      await runInvestorDossier();
+      renderMastersCouncilUI();
+    } else if (state.activeRoute === "research") {
       await Promise.all([runBacktest(), runArenaComparison()]);
     } else if (state.activeRoute === "broker") {
       await sendLiveControl({
@@ -1434,13 +2561,16 @@
         symbol: state.symbol,
         timeframe: state.timeframe,
       });
-    } else {
+    } else if (state.experienceMode === "quant") {
       await navigateTo("terminal", { symbol: state.symbol });
       await runBacktest();
+    } else {
+      await navigateTo("investor", { symbol: state.symbol });
+      await runInvestorDossier();
     }
   }
 
-  /* =================== ROUTE 1: CROSS-SECTIONAL MARKET SCREENER =================== */
+  /* =================== CROSS-SECTIONAL MARKET SCREENER =================== */
 
   async function runMarketScreener() {
     const btn = $("btn-run-screener");
@@ -1486,6 +2616,7 @@
 
       state.screenerReport = report;
       renderScreenerReport();
+      renderMarketIdeasUI();
     } catch (err) {
       $("screener-tbody").innerHTML = `<tr><td colspan="14" class="empty-cell">Screener error: ${escapeHtml(
         err.message || err
@@ -1533,6 +2664,7 @@
           ? "badge-warn"
           : "";
 
+      const primaryTargetLabel = state.experienceMode === "quant" ? "Terminal" : "Dossier";
       const tr = document.createElement("tr");
       tr.innerHTML = `
         <td class="mono-val">#${idx + 1}</td>
@@ -1557,13 +2689,14 @@
       }${r.composite_alpha_score.toFixed(1)}</td>
         <td>
           <div class="saved-wl-actions">
-            <button type="button" class="btn-tonal xs btn-scr-term">Terminal</button>
+            <button type="button" class="btn-tonal xs btn-scr-open">${primaryTargetLabel}</button>
             <button type="button" class="btn-outline xs btn-scr-port">+ Basket</button>
           </div>
         </td>
       `;
-      tr.querySelector(".btn-scr-term").addEventListener("click", async () => {
-        await navigateTo("terminal", { symbol: r.symbol });
+      tr.querySelector(".btn-scr-open").addEventListener("click", async () => {
+        const dest = state.experienceMode === "quant" ? "terminal" : "investor";
+        await navigateTo(dest, { symbol: r.symbol });
       });
       tr.querySelector(".btn-scr-port").addEventListener("click", () => {
         addSymbolToPortfolio(r.symbol);
@@ -1578,7 +2711,7 @@
   function openCommandModal(target = "primary") {
     state.commandTarget = target;
     $("cmd-target-label").textContent =
-      target === "portfolio" ? "Add to Portfolio Basket" : "Load Active Security";
+      target === "portfolio" ? "Add to Portfolio Basket" : "Research Security";
     $("command-modal").classList.add("open");
     $("command-modal").setAttribute("aria-hidden", "false");
     renderCommandResults();
@@ -1677,7 +2810,7 @@
     listEl.appendChild(frag);
   }
 
-  /* =================== STRATEGY CARDS =================== */
+  /* =================== STRATEGY CARDS & PANELS =================== */
 
   function renderStrategyCards() {
     const wrap = $("strategy-cards");
@@ -1709,8 +2842,6 @@
       }
     }
   }
-
-  /* =================== PANEL & LAYER VISIBILITY =================== */
 
   function syncWorkspacePanelsUI() {
     const map = {
@@ -1959,6 +3090,31 @@
   }
 
   function initTradingViewCharts() {
+    // 1. Clean Investor Dossier Chart
+    const invChart = LWC.createChart($("tv-investor-chart"), tvThemeOptions(true));
+    const investorCandleSeries = invChart.addSeries(LWC.CandlestickSeries, {
+      upColor: posHex(),
+      downColor: negHex(),
+      borderUpColor: posHex(),
+      borderDownColor: negHex(),
+      wickUpColor: posHex(),
+      wickDownColor: negHex(),
+    });
+    const investorSma50 = invChart.addSeries(LWC.LineSeries, {
+      color: "#38bdf8",
+      lineWidth: 1.9,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    const investorSma120 = invChart.addSeries(LWC.LineSeries, {
+      color: "#f59e0b",
+      lineWidth: 1.8,
+      lineStyle: LWC.LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+
+    // 2. Pure Quant Terminal Price Chart
     buildMasterPriceChart();
 
     const eqEl = $("tv-equity-chart");
@@ -2085,6 +3241,10 @@
     });
 
     Object.assign(state.charts, {
+      investorChart: invChart,
+      investorCandleSeries,
+      investorSma50,
+      investorSma120,
       equityChart,
       stratEqSeries,
       benchEqSeries,
@@ -2107,6 +3267,11 @@
     });
 
     attachMasterPriceZoomGestures();
+    attachTwoFingerPinchZoom(
+      $("tv-investor-chart"),
+      () => state.charts.investorChart,
+      () => state.investorDossier?.candles?.length || 0
+    );
     attachTwoFingerPinchZoom(
       $("tv-equity-chart"),
       () => state.charts.equityChart,
@@ -2330,6 +3495,7 @@
 
   function resizeAllCharts() {
     const pairs = [
+      [state.charts.investorChart, $("tv-investor-chart")],
       [state.charts.priceChart, $("tv-price-chart")],
       [state.charts.equityChart, $("tv-equity-chart")],
       [state.charts.portfolioChart, $("tv-portfolio-chart")],
@@ -2344,6 +3510,7 @@
     }
     if (state.backtestResult && state.activeRoute === "research") {
       drawMonteCarloCanvas(state.backtestResult.monte_carlo);
+      drawTradeDistributionCanvas(state.backtestResult.trades);
     }
   }
 
@@ -2514,7 +3681,7 @@
     $("hud-price").innerHTML = parts.join("");
   }
 
-  /* =================== BACKTEST EXECUTION & TEAR-SHEET =================== */
+  /* =================== PURE QUANT BACKTEST EXECUTION & TEAR-SHEET =================== */
 
   async function runBacktest() {
     const btn = $("btn-run-primary");
@@ -2570,6 +3737,7 @@
       indexBacktestTelemetry(resData);
       renderTearSheetLab(resData);
       renderRiskAndWalkForward(resData);
+      renderQuantFrictionAndDistribution(resData);
     } catch (err) {
       $("global-datasource").textContent = `Backtest error: ${err.message || err}`;
     } finally {
@@ -2872,7 +4040,7 @@
     }
   }
 
-  /* =================== ROUTE 3: PORTFOLIO & MARKOWITZ STUDIO =================== */
+  /* =================== PORTFOLIO & MARKOWITZ STUDIO =================== */
 
   function renderPortfolioBasketTags() {
     const wrap = $("portfolio-basket-tags");
@@ -2956,6 +4124,7 @@
 
       state.portfolioReport = report;
       renderPortfolioReport(report);
+      runPortfolioMastersAudit();
     } catch (err) {
       $("port-kpi-ret").textContent = "Error";
       $("port-kpi-eq").textContent = String(err.message || err);
@@ -3044,7 +4213,7 @@
     wrap.innerHTML = `${html}</tbody></table>`;
   }
 
-  /* =================== ROUTE 4: RESEARCH, OPTIMIZER & 5-STRATEGY MATRIX =================== */
+  /* =================== WALK-FORWARD, OPTIMIZER & 5-STRATEGY MATRIX =================== */
 
   function renderRiskAndWalkForward(res) {
     const wf = res.walk_forward;
@@ -3366,7 +4535,7 @@
     });
   }
 
-  /* =================== ROUTE 5: LIVE PAPER BROKER =================== */
+  /* =================== LIVE PAPER BROKER =================== */
 
   async function pollLiveStatus() {
     if (state.runtimeMode !== "server") return;
@@ -3590,7 +4759,7 @@
     }
   }
 
-  /* =================== ROUTE 7: ENGINE AUDIT =================== */
+  /* =================== ENGINE AUDIT =================== */
 
   function renderAuditUI() {
     const rep = state.validationReport;
@@ -3684,6 +4853,40 @@
   }
 
   function bindEvents() {
+    // Progressive Experience Mode Switcher
+    $("btn-mode-investor").addEventListener("click", async () => {
+      await setExperienceMode("investor", {
+        navigateIfHidden: true,
+        toast: "Investor Hub active — clean, plain-English research view",
+      });
+      if (!["investor", "masters", "ideas", "workspace"].includes(state.activeRoute)) {
+        await navigateTo("investor", { symbol: state.symbol });
+      }
+    });
+
+    $("btn-toggle-advanced").addEventListener("click", async () => {
+      const next = state.experienceMode === "advanced" ? "investor" : "advanced";
+      await setExperienceMode(next, {
+        navigateIfHidden: true,
+        toast:
+          next === "advanced"
+            ? "Advanced Mode ON — unlocked Factor Screener, Portfolio Studio & technical telemetry"
+            : "Advanced Mode OFF — returned to uncluttered Investor Hub",
+      });
+    });
+
+    $("btn-mode-quant").addEventListener("click", async () => {
+      await setExperienceMode("quant", {
+        navigateIfHidden: false,
+        toast: "Pure Quant Lab active — full T+1 backtester, walk-forward optimizer & live paper desk",
+      });
+      if (["investor", "masters", "ideas"].includes(state.activeRoute)) {
+        await navigateTo("terminal", { symbol: state.symbol });
+      } else {
+        await navigateTo(state.activeRoute, { symbol: state.symbol });
+      }
+    });
+
     // Route Links Interception & Browser History Back/Forward
     document.querySelectorAll("[data-route]").forEach((el) => {
       el.addEventListener("click", (e) => {
@@ -3696,13 +4899,70 @@
     $("brand-home-link").addEventListener("click", (e) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
       e.preventDefault();
-      navigateTo("terminal");
+      navigateTo(state.experienceMode === "quant" ? "terminal" : "investor");
     });
 
     window.addEventListener("popstate", () => {
       const parsed = parseWindowLocation();
       navigateTo(parsed.route, { symbol: parsed.symbol, pushHistory: false });
     });
+
+    // Investor Dossier Interactive Actions
+    $("btn-inv-pin-watch").addEventListener("click", () => {
+      toggleWatchlistPin(state.symbol);
+      showToast(
+        state.watchlist.includes(state.symbol)
+          ? `Pinned ${state.symbol} to Watchlist`
+          : `Removed ${state.symbol} from Watchlist`
+      );
+    });
+    $("btn-inv-add-portfolio").addEventListener("click", () => {
+      addSymbolToPortfolio(state.symbol);
+      showToast(`Added ${state.symbol} to Portfolio basket`);
+    });
+    $("btn-inv-open-masters").addEventListener("click", () => navigateTo("masters"));
+    $("btn-inv-open-quant").addEventListener("click", async () => {
+      await setExperienceMode("quant", { navigateIfHidden: false });
+      await navigateTo("terminal", { symbol: state.symbol });
+    });
+    $("btn-inv-adv-to-quant").addEventListener("click", async () => {
+      await setExperienceMode("quant", { navigateIfHidden: false });
+      await navigateTo("terminal", { symbol: state.symbol });
+    });
+    $("btn-term-view-dossier").addEventListener("click", async () => {
+      await setExperienceMode("investor", { navigateIfHidden: false });
+      await navigateTo("investor", { symbol: state.symbol });
+    });
+
+    $("cb-inv-trendlines").addEventListener("change", (e) => {
+      state.investorShowTrends = e.target.checked;
+      state.charts.investorSma50?.applyOptions({ visible: state.investorShowTrends });
+      state.charts.investorSma120?.applyOptions({ visible: state.investorShowTrends });
+    });
+    document.querySelectorAll("#inv-chart-range .seg-item").forEach((btn) => {
+      btn.addEventListener("click", () => applyInvestorChartRange(btn.dataset.irange));
+    });
+
+    // Legendary Masters & Market Ideas Controls
+    $("btn-masters-pick-sym").addEventListener("click", () => openCommandModal("primary"));
+    $("btn-masters-audit-portfolio").addEventListener("click", async () => {
+      await runPortfolioMastersAudit();
+      $("masters-portfolio-audit-card")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      showToast("Evaluated your active portfolio across all 6 Legendary Masters");
+    });
+    $("btn-masters-open-studio").addEventListener("click", async () => {
+      if (state.experienceMode === "investor") {
+        await setExperienceMode("advanced", { navigateIfHidden: false });
+      }
+      await navigateTo("portfolio");
+    });
+    $("btn-port-audit-masters").addEventListener("click", async () => {
+      await setExperienceMode("advanced", { navigateIfHidden: false });
+      await navigateTo("masters");
+      await runPortfolioMastersAudit();
+      $("masters-portfolio-audit-card")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+    $("btn-refresh-ideas").addEventListener("click", runMarketScreener);
 
     // Collapsible Left Parameter Rail on /terminal
     $("btn-toggle-rail").addEventListener("click", () => {
@@ -3719,7 +4979,6 @@
 
     // Command Modal & Shortcuts
     $("btn-open-command").addEventListener("click", () => openCommandModal("primary"));
-    $("btn-sidebar-security").addEventListener("click", () => openCommandModal("primary"));
     $("btn-watchlist-manage").addEventListener("click", () => openCommandModal("primary"));
     $("btn-research-change-sym").addEventListener("click", () => openCommandModal("primary"));
     $("btn-portfolio-pick-catalog").addEventListener("click", () => openCommandModal("portfolio"));
@@ -3979,6 +5238,10 @@
       if (state.backtestResult) {
         renderTearSheetLab(state.backtestResult);
         renderRiskAndWalkForward(state.backtestResult);
+        renderQuantFrictionAndDistribution(state.backtestResult);
+      }
+      if (state.investorDossier) {
+        populateInvestorChart(state.investorDossier);
       }
     });
 
@@ -4241,6 +5504,7 @@
     if (initialRoute.symbol) state.symbol = initialRoute.symbol;
 
     $("input-td-key").value = state.twelveDataKey;
+    syncExperienceModeChrome();
     applyTheme(state.theme);
     bindEvents();
     syncSliderLabels();

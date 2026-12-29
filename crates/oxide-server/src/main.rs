@@ -7,11 +7,17 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use market_provider::{fetch_live_spot_price, load_market_candles};
+use market_provider::{
+    fetch_fundamental_snapshot, fetch_live_spot_price, fetch_ticker_news, load_market_candles,
+};
 use oxide_core::{
     backtest::{compare_all_strategies, run_backtest},
     broker::{LiveBotSnapshot, PaperBroker},
     catalog::default_catalog,
+    investor_hub::{
+        build_investor_dossier_with_source, evaluate_portfolio_with_masters,
+        legendary_masters_catalog, GuruEvaluation, InvestorDossierReport, PortfolioGuruVerdict,
+    },
     optimizer::{
         run_walk_forward_optimization, OptimizationObjective, WalkForwardOptimizationReport,
     },
@@ -154,6 +160,28 @@ struct ScreenerRequest {
 }
 
 #[derive(Deserialize)]
+struct InvestorDossierRequest {
+    #[serde(default = "default_symbol")]
+    symbol: String,
+    #[serde(default = "default_limit")]
+    limit: usize,
+    twelve_data_key: Option<String>,
+    custom_candles: Option<Vec<Candle>>,
+    custom_source: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PortfolioMastersRequest {
+    symbols: Vec<String>,
+    #[serde(default)]
+    portfolio_vol_pct: f64,
+    #[serde(default)]
+    portfolio_sharpe: f64,
+    #[serde(default)]
+    diversification_benefit_pct: f64,
+}
+
+#[derive(Deserialize)]
 struct LiveControlRequest {
     action: String,
     symbol: Option<String>,
@@ -236,8 +264,12 @@ async fn main() {
     };
 
     let app = Router::new()
-        // Multi-Page SPA Routes
+        // Multi-Page SPA Routes (Investor Hub, Advanced Mode & Pure Quant Lab)
         .route("/", get(serve_index))
+        .route("/investor", get(serve_index))
+        .route("/investor/{symbol}", get(serve_index))
+        .route("/masters", get(serve_index))
+        .route("/ideas", get(serve_index))
         .route("/screener", get(serve_index))
         .route("/terminal", get(serve_index))
         .route("/terminal/{symbol}", get(serve_index))
@@ -263,9 +295,12 @@ async fn main() {
         )
         .route("/vendor/supabase.min.js", get(serve_supabase_js))
         .route("/data/real_snapshots.json", get(serve_snapshots_json))
-        // Quantitative JSON APIs
+        // Investor Hub & Quantitative JSON APIs
         .route("/api/health", get(api_health))
         .route("/api/catalog", get(api_catalog))
+        .route("/api/masters", get(api_masters))
+        .route("/api/masters/portfolio", post(api_masters_portfolio))
+        .route("/api/investor/dossier", post(api_investor_dossier))
         .route("/api/validate", get(api_validate))
         .route("/api/backtest", post(api_backtest))
         .route("/api/compare", post(api_compare))
@@ -544,6 +579,63 @@ async fn api_health() -> Json<HealthResponse> {
 
 async fn api_catalog() -> Json<CatalogResponse> {
     Json(default_catalog())
+}
+
+async fn api_masters() -> Json<Vec<GuruEvaluation>> {
+    Json(legendary_masters_catalog())
+}
+
+async fn api_masters_portfolio(
+    Json(req): Json<PortfolioMastersRequest>,
+) -> Json<Vec<PortfolioGuruVerdict>> {
+    Json(evaluate_portfolio_with_masters(
+        &req.symbols,
+        req.portfolio_vol_pct,
+        req.portfolio_sharpe,
+        req.diversification_benefit_pct,
+    ))
+}
+
+async fn api_investor_dossier(
+    State(state): State<AppState>,
+    Json(req): Json<InvestorDossierRequest>,
+) -> Json<InvestorDossierReport> {
+    let sym = req.symbol.trim().to_uppercase();
+    let lim = req.limit.clamp(160, 650);
+
+    if let Some(candles) = req.custom_candles.filter(|c| c.len() >= 30) {
+        let (fund, news) = tokio::join!(
+            fetch_fundamental_snapshot(&state.http_client, &sym),
+            fetch_ticker_news(&state.http_client, &sym),
+        );
+        let src = req
+            .custom_source
+            .unwrap_or_else(|| "Imported OHLCV CSV".to_string());
+        return Json(build_investor_dossier_with_source(
+            &sym, &src, &candles, &fund, &news,
+        ));
+    }
+
+    let (dataset, fund, news) = tokio::join!(
+        load_market_candles(
+            &state.http_client,
+            &sym,
+            "1d",
+            lim,
+            None,
+            req.twelve_data_key.as_deref()
+        ),
+        fetch_fundamental_snapshot(&state.http_client, &sym),
+        fetch_ticker_news(&state.http_client, &sym),
+    );
+
+    Json(build_investor_dossier_with_source(
+        &dataset.symbol,
+        &dataset.source,
+        &dataset.candles,
+        &fund,
+        &news,
+    ))
 }
 
 async fn api_validate() -> Json<EngineValidationReport> {

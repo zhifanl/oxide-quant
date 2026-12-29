@@ -2,6 +2,10 @@ use oxide_core::{
     backtest::{compare_all_strategies, run_backtest},
     broker::PaperBroker,
     catalog::default_catalog,
+    investor_hub::{
+        build_investor_dossier_with_source, evaluate_portfolio_with_masters,
+        legendary_masters_catalog, FundamentalSnapshot, NewsArticleInput,
+    },
     optimizer::{run_walk_forward_optimization, OptimizationObjective},
     portfolio::{
         run_multi_asset_portfolio_with_options, AssetSeriesInput, PortfolioAllocationMode,
@@ -82,6 +86,29 @@ struct WasmScreenerInput {
     params: StrategyParameters,
     #[serde(default)]
     risk: ExecutionRiskConfig,
+}
+
+#[derive(Deserialize)]
+struct WasmDossierInput {
+    symbol: String,
+    #[serde(default)]
+    data_source: String,
+    candles: Vec<Candle>,
+    #[serde(default)]
+    fundamentals: FundamentalSnapshot,
+    #[serde(default)]
+    news: Vec<NewsArticleInput>,
+}
+
+#[derive(Deserialize)]
+struct WasmPortfolioMastersInput {
+    symbols: Vec<String>,
+    #[serde(default)]
+    portfolio_vol_pct: f64,
+    #[serde(default)]
+    portfolio_sharpe: f64,
+    #[serde(default)]
+    diversification_benefit_pct: f64,
 }
 
 #[derive(Deserialize)]
@@ -238,6 +265,43 @@ pub fn wasm_run_screener_json(request_json: &str) -> Result<String, JsValue> {
 
     let report = run_multi_factor_screener(&req.assets, req.strategy_id, &req.params, &req.risk);
     serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub fn wasm_legendary_masters_json() -> String {
+    serde_json::to_string(&legendary_masters_catalog()).unwrap_or_else(|_| "[]".to_string())
+}
+
+#[wasm_bindgen]
+pub fn wasm_build_investor_dossier_json(request_json: &str) -> Result<String, JsValue> {
+    let req: WasmDossierInput = serde_json::from_str(request_json)
+        .map_err(|e| JsValue::from_str(&format!("Invalid dossier payload: {e}")))?;
+    let src = if req.data_source.is_empty() {
+        "Live Market Feed (WASM)"
+    } else {
+        req.data_source.as_str()
+    };
+    let report = build_investor_dossier_with_source(
+        &req.symbol,
+        src,
+        &req.candles,
+        &req.fundamentals,
+        &req.news,
+    );
+    serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub fn wasm_evaluate_portfolio_masters_json(request_json: &str) -> Result<String, JsValue> {
+    let req: WasmPortfolioMastersInput = serde_json::from_str(request_json)
+        .map_err(|e| JsValue::from_str(&format!("Invalid portfolio council payload: {e}")))?;
+    let verdicts = evaluate_portfolio_with_masters(
+        &req.symbols,
+        req.portfolio_vol_pct,
+        req.portfolio_sharpe,
+        req.diversification_benefit_pct,
+    );
+    serde_json::to_string(&verdicts).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 #[wasm_bindgen]

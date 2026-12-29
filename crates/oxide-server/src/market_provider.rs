@@ -1,6 +1,7 @@
 use chrono::{Duration, Utc};
 use oxide_core::{
-    catalog::infer_sector_for_symbol,
+    catalog::{infer_sector_for_symbol, market_instruments},
+    investor_hub::{FundamentalSnapshot, NewsArticleInput},
     stress_scenarios::{default_seed_for, generate_stress_scenario_candles, timeframe_to_seconds},
     types::{AssetSector, Candle},
 };
@@ -506,4 +507,303 @@ pub async fn fetch_live_spot_price(client: &reqwest::Client, symbol: &str) -> Re
     bars.last()
         .map(|b| b.close)
         .ok_or_else(|| "No equity quote".to_string())
+}
+
+fn parse_clean_f64(val: Option<&serde_json::Value>) -> Option<f64> {
+    let v = val?;
+    match v {
+        serde_json::Value::Number(n) => n.as_f64().filter(|x| x.is_finite()),
+        serde_json::Value::String(s) => {
+            let cleaned = s.trim().trim_end_matches('%').replace(',', "");
+            if cleaned.is_empty() || cleaned == "--" || cleaned == "N/A" || cleaned == "UNCH" {
+                None
+            } else {
+                cleaned.parse::<f64>().ok().filter(|x| x.is_finite())
+            }
+        }
+        _ => None,
+    }
+}
+
+fn parse_clean_str(val: Option<&serde_json::Value>) -> Option<String> {
+    let s = val?.as_str()?.trim();
+    if s.is_empty() || s == "--" || s == "N/A" {
+        None
+    } else {
+        Some(s.to_string())
+    }
+}
+
+fn strip_html_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        if ch == '<' {
+            in_tag = true;
+        } else if ch == '>' {
+            in_tag = false;
+        } else if !in_tag {
+            out.push(ch);
+        }
+    }
+    out.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Fetches real-time fundamental valuation, margin, ROE, leverage, 52W range, and earnings/dividend
+/// calendar snapshot from CNBC's public REST quote service (zero API key required).
+pub async fn fetch_fundamental_snapshot(
+    client: &reqwest::Client,
+    symbol: &str,
+) -> FundamentalSnapshot {
+    let upper = symbol.trim().to_uppercase();
+    if upper.starts_with("STRESS-") || upper.ends_with("-USD") || upper.ends_with("USDT") {
+        return FundamentalSnapshot {
+            symbol: upper,
+            ..Default::default()
+        };
+    }
+
+    let url = format!(
+        "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols={upper}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1"
+    );
+
+    let resp = match client
+        .get(&url)
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        )
+        .header("Accept", "application/json")
+        .timeout(StdDuration::from_secs(6))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r,
+        _ => {
+            return FundamentalSnapshot {
+                symbol: upper,
+                ..Default::default()
+            }
+        }
+    };
+
+    let root: serde_json::Value = match resp.json().await {
+        Ok(v) => v,
+        Err(_) => {
+            return FundamentalSnapshot {
+                symbol: upper,
+                ..Default::default()
+            }
+        }
+    };
+
+    let quote = match root
+        .get("FormattedQuoteResult")
+        .and_then(|r| r.get("FormattedQuote"))
+        .and_then(|arr| arr.as_array())
+        .and_then(|arr| arr.first())
+    {
+        Some(q) => q,
+        None => {
+            return FundamentalSnapshot {
+                symbol: upper,
+                ..Default::default()
+            }
+        }
+    };
+
+    let events = quote.get("EventData");
+
+    FundamentalSnapshot {
+        symbol: upper,
+        name: parse_clean_str(quote.get("name")),
+        security_subtype: parse_clean_str(quote.get("subType")),
+        market_cap_view: parse_clean_str(quote.get("mktcapView"))
+            .or_else(|| parse_clean_str(quote.get("mktcap"))),
+        trailing_pe: parse_clean_f64(quote.get("pe")),
+        forward_pe: parse_clean_f64(quote.get("fpe")),
+        trailing_eps: parse_clean_f64(quote.get("eps")),
+        forward_eps: parse_clean_f64(quote.get("feps")),
+        price_to_sales: parse_clean_f64(quote.get("psales")),
+        forward_price_to_sales: parse_clean_f64(quote.get("fpsales")),
+        revenue_ttm: parse_clean_str(quote.get("revenuettm")),
+        gross_margin_pct: parse_clean_f64(quote.get("GROSMGNTTM")),
+        net_margin_pct: parse_clean_f64(quote.get("NETPROFTTM")),
+        roe_pct: parse_clean_f64(quote.get("ROETTM")),
+        debt_to_equity_pct: parse_clean_f64(quote.get("DEBTEQTYQ")),
+        dividend_yield_pct: parse_clean_f64(quote.get("dividendyield")),
+        beta: parse_clean_f64(quote.get("beta")),
+        high_52w: parse_clean_f64(quote.get("yrhiprice")),
+        low_52w: parse_clean_f64(quote.get("yrloprice")),
+        next_earnings_date: events.and_then(|e| parse_clean_str(e.get("next_earnings_date"))),
+        div_ex_date: events.and_then(|e| parse_clean_str(e.get("div_ex_date"))),
+    }
+}
+
+/// Fetches recent financial headlines & news catalysts for a symbol using CNBC Queryly JSON
+/// with automatic fallback to Yahoo Finance RSS2JSON.
+pub async fn fetch_ticker_news(client: &reqwest::Client, symbol: &str) -> Vec<NewsArticleInput> {
+    let upper = symbol.trim().to_uppercase();
+    if upper.starts_with("STRESS-") {
+        return Vec::new();
+    }
+
+    let catalog = market_instruments();
+    let search_term = if let Some(inst) = catalog.iter().find(|i| i.symbol == upper) {
+        let first_word = inst
+            .name
+            .split_whitespace()
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" ");
+        if upper.len() <= 2 || (upper.len() == 5 && upper.ends_with('X')) {
+            format!("{upper} {first_word}")
+        } else {
+            upper.clone()
+        }
+    } else {
+        upper.replace("-USD", " crypto")
+    };
+
+    let mut articles: Vec<NewsArticleInput> = Vec::new();
+    let encoded_q: String = search_term
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b == b'-' || b == b'.' {
+                (b as char).to_string()
+            } else if b == b' ' {
+                "%20".to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+
+    let queryly_url = format!(
+        "https://api.queryly.com/cnbc/json.aspx?queryly_key=31a35d40a9a64ab3&query={encoded_q}&endindex=0&batchsize=6&callback=&showfaceted=false&timezoneoffset=420&facetedfields=formats&facetedkey=formats%7C&facetedvalue=!Press%20Release%7C&additionalindexes=4cd6f71fbf22424d,937d600b0d0d4e23,3bfbe40caee7443e,626fdfcd96444f28"
+    );
+
+    if let Ok(resp) = client
+        .get(&queryly_url)
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/124 Safari/537.36",
+        )
+        .timeout(StdDuration::from_secs(5))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(json) = resp.json::<serde_json::Value>().await {
+                if let Some(results) = json.get("results").and_then(|r| r.as_array()) {
+                    for item in results.iter().take(6) {
+                        let title = item
+                            .get("cn:title")
+                            .or_else(|| item.get("title"))
+                            .and_then(|v| v.as_str())
+                            .map(strip_html_tags)
+                            .unwrap_or_default();
+                        if title.is_empty() {
+                            continue;
+                        }
+                        let summary = item
+                            .get("description")
+                            .or_else(|| item.get("summary"))
+                            .and_then(|v| v.as_str())
+                            .map(strip_html_tags)
+                            .unwrap_or_default();
+                        let url = item
+                            .get("cn:liveURL")
+                            .or_else(|| item.get("url"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("https://www.cnbc.com")
+                            .to_string();
+                        let published_at = item
+                            .get("datePublished")
+                            .or_else(|| item.get("_pubDate"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .chars()
+                            .take(16)
+                            .collect();
+                        articles.push(NewsArticleInput {
+                            title,
+                            summary,
+                            source: "CNBC".to_string(),
+                            published_at,
+                            url,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if articles.len() < 2 {
+        let yahoo_sym = upper.replace('.', "-");
+        let rss_url = format!(
+            "https://api.rss2json.com/v1/api.json?rss_url=https%3A%2F%2Ffeeds.finance.yahoo.com%2Frss%2F2.0%2Fheadline%3Fs%3D{yahoo_sym}%26region%3DUS%26lang%3Den-US"
+        );
+        if let Ok(resp) = client
+            .get(&rss_url)
+            .timeout(StdDuration::from_secs(5))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    if let Some(items) = json.get("items").and_then(|r| r.as_array()) {
+                        for item in items.iter().take(6) {
+                            let title = item
+                                .get("title")
+                                .and_then(|v| v.as_str())
+                                .map(strip_html_tags)
+                                .unwrap_or_default();
+                            if title.is_empty()
+                                || articles
+                                    .iter()
+                                    .any(|a| a.title.eq_ignore_ascii_case(&title))
+                            {
+                                continue;
+                            }
+                            let summary = item
+                                .get("description")
+                                .and_then(|v| v.as_str())
+                                .map(strip_html_tags)
+                                .unwrap_or_default();
+                            let url = item
+                                .get("link")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("https://finance.yahoo.com")
+                                .to_string();
+                            let published_at = item
+                                .get("pubDate")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .chars()
+                                .take(16)
+                                .collect();
+                            articles.push(NewsArticleInput {
+                                title,
+                                summary,
+                                source: "Yahoo Finance".to_string(),
+                                published_at,
+                                url,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    articles.truncate(6);
+    articles
 }
