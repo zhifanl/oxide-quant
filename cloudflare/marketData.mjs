@@ -87,7 +87,7 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
     kvTtl = 1800;
     edgeMaxAge = 600;
   } else if (action === "universe") {
-    kvKey = "universe:v3";
+    kvKey = "universe:v4";
     kvTtl = 900;
     edgeMaxAge = 300;
   } else if (action === "search") {
@@ -193,7 +193,8 @@ export async function loadEdgeMarketCandles(
   limit = 400,
   seed = 0,
   ctx = null,
-  twelveDataKey = ""
+  twelveDataKey = "",
+  skipEdgeCache = false
 ) {
   const upper = String(symbol || "").trim().toUpperCase() || "STRESS-REGIME";
   const nowSec = Math.floor(Date.now() / 1000);
@@ -210,69 +211,38 @@ export async function loadEdgeMarketCandles(
     };
   }
 
-  const cacheReq = new Request(
-    `https://edge-cache.oxidequant.internal/ohlcv/${encodeURIComponent(upper)}/${timeframe}/${limit}`
-  );
-  try {
-    const hit = await caches.default.match(cacheReq);
-    if (hit) return await hit.json();
-  } catch (_) {}
+  const cacheReq = skipEdgeCache
+    ? null
+    : new Request(
+        `https://edge-cache.oxidequant.internal/ohlcv/${encodeURIComponent(upper)}/${timeframe}/${limit}`
+      );
+  if (cacheReq) {
+    try {
+      const hit = await caches.default.match(cacheReq);
+      if (hit) return await hit.json();
+    } catch (_) {}
+  }
 
   let dataset = null;
 
   if (isCryptoSymbol(upper)) {
-    const pair = upper.endsWith("-USD") ? `${upper.slice(0, -4)}USDT` : upper.replace("-", "");
-    const interval =
-      timeframe === "15m"
-        ? "15m"
-        : timeframe === "1h"
-        ? "1h"
-        : timeframe === "4h"
-        ? "4h"
-        : timeframe === "1w"
-        ? "1w"
-        : "1d";
-    try {
-      const resp = await fetch(
-        `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=${interval}&limit=${Math.min(
-          1000,
-          limit
-        )}`,
-        { signal: AbortSignal.timeout(9_000) }
-      );
-      if (resp.ok) {
-        const rows = await resp.json();
-        const candles = dedupSortCandles(
-          rows.map((r) => ({
-            timestamp: Math.floor(Number(r[0]) / 1000),
-            open: parseFloat(r[1]),
-            high: parseFloat(r[2]),
-            low: parseFloat(r[3]),
-            close: parseFloat(r[4]),
-            volume: parseFloat(r[5]),
-          }))
-        );
-        if (candles.length >= 40) {
-          dataset = {
-            symbol: upper,
-            timeframe,
-            source: "Binance Vision Spot CDN -> Cloudflare Edge Rust-WASM",
-            candles,
-          };
-        }
-      }
-    } catch (_) {}
-
-    if (!dataset && upper.includes("-")) {
+    if (upper.includes("-")) {
       try {
-        const gran = timeframe === "15m" ? 900 : timeframe === "1h" ? 3600 : 86400;
+        const gran =
+          timeframe === "15m"
+            ? 900
+            : timeframe === "1h"
+            ? 3600
+            : timeframe === "4h"
+            ? 21600
+            : 86400;
         const resp = await fetch(
           `https://api.exchange.coinbase.com/products/${encodeURIComponent(
             upper
           )}/candles?granularity=${gran}`,
           {
-            headers: { "User-Agent": "OxideQuant-Cloudflare-Edge/4.3" },
-            signal: AbortSignal.timeout(9_000),
+            headers: { "User-Agent": "OxideQuant-Cloudflare-Edge/4.4" },
+            signal: AbortSignal.timeout(8_500),
           }
         );
         if (resp.ok) {
@@ -292,6 +262,50 @@ export async function loadEdgeMarketCandles(
               symbol: upper,
               timeframe,
               source: "Coinbase Exchange Spot -> Cloudflare Edge Rust-WASM",
+              candles,
+            };
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!dataset) {
+      const pair = upper.endsWith("-USD") ? `${upper.slice(0, -4)}USDT` : upper.replace("-", "");
+      const interval =
+        timeframe === "15m"
+          ? "15m"
+          : timeframe === "1h"
+          ? "1h"
+          : timeframe === "4h"
+          ? "4h"
+          : timeframe === "1w"
+          ? "1w"
+          : "1d";
+      try {
+        const resp = await fetch(
+          `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=${interval}&limit=${Math.min(
+            1000,
+            limit
+          )}`,
+          { signal: AbortSignal.timeout(8_500) }
+        );
+        if (resp.ok) {
+          const rows = await resp.json();
+          const candles = dedupSortCandles(
+            rows.map((r) => ({
+              timestamp: Math.floor(Number(r[0]) / 1000),
+              open: parseFloat(r[1]),
+              high: parseFloat(r[2]),
+              low: parseFloat(r[3]),
+              close: parseFloat(r[4]),
+              volume: parseFloat(r[5]),
+            }))
+          );
+          if (candles.length >= 40) {
+            dataset = {
+              symbol: upper,
+              timeframe,
+              source: "Binance Vision Spot CDN -> Cloudflare Edge Rust-WASM",
               candles,
             };
           }
@@ -420,7 +434,7 @@ export async function loadEdgeMarketCandles(
       source: "Controlled Fallback Series (Upstream Unreachable)",
       candles: fallback,
     };
-  } else {
+  } else if (cacheReq) {
     const cachePut = caches.default
       .put(
         cacheReq,

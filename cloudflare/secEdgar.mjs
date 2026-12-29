@@ -639,11 +639,11 @@ export async function buildBroadEdgeUniverse(env) {
 
   const screenerSymbols = Array.from(
     new Set([
-      ...equitySymbols.slice(0, 20),
-      ...etfSymbols.slice(0, 8),
+      ...equitySymbols.slice(0, 18),
+      ...etfSymbols.slice(0, 7),
       ...bondCmdSymbols.slice(0, 5),
       ...fundSymbols.slice(0, 6),
-      ...cryptoSymbols.slice(0, 5),
+      ...cryptoSymbols.slice(0, 6),
     ])
   ).slice(0, 42);
 

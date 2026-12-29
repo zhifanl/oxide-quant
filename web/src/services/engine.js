@@ -375,25 +375,75 @@ export async function executeOptimizer() {
 export async function executeScreener() {
   const params = buildParamsPayload();
   const risk = buildRiskPayload();
+  const syms =
+    state.liveUniverse?.screener_symbols?.length > 0
+      ? state.liveUniverse.screener_symbols.slice(0, 42)
+      : (state.catalog?.instruments || []).slice(0, 36).map((i) => i.symbol);
   let report;
 
   if (state.runtimeMode === "server") {
-    const resp = await fetch(`${ASSET_PREFIX}api/screener`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        twelve_data_key: state.twelveDataKey || null,
-        strategy_id: state.strategyId,
-        params,
-        risk,
-      }),
-    });
-    report = await resp.json();
+    if (state.isCloudflareEdge && syms.length > 16) {
+      // Shard across parallel Cloudflare Edge Worker isolates so each invocation stays well under the 50-subrequest Free-Plan cap
+      const chunks = [];
+      for (let i = 0; i < syms.length; i += 14) {
+        chunks.push(syms.slice(i, i + 14));
+      }
+      const partReports = await Promise.all(
+        chunks.map(async (chunkSyms) => {
+          const resp = await fetch(`${ASSET_PREFIX}api/screener`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              symbols: chunkSyms,
+              twelve_data_key: state.twelveDataKey || null,
+              strategy_id: state.strategyId,
+              params,
+              risk,
+            }),
+          });
+          return resp.ok ? await resp.json() : null;
+        })
+      );
+      const mergedRows = [];
+      const seen = new Set();
+      let bullCount = 0;
+      let squeezeCount = 0;
+      let actionableCount = 0;
+      for (const pr of partReports) {
+        if (!pr || !Array.isArray(pr.rows)) continue;
+        bullCount += Number(pr.bull_regime_count || 0);
+        squeezeCount += Number(pr.squeeze_count || 0);
+        actionableCount += Number(pr.actionable_signals_count || 0);
+        for (const row of pr.rows) {
+          if (row?.symbol && !seen.has(row.symbol)) {
+            seen.add(row.symbol);
+            mergedRows.push(row);
+          }
+        }
+      }
+      mergedRows.sort((a, b) => (b.composite_alpha_score || 0) - (a.composite_alpha_score || 0));
+      report = {
+        scanned_count: mergedRows.length,
+        bull_regime_count: bullCount,
+        squeeze_count: squeezeCount,
+        actionable_signals_count: actionableCount,
+        rows: mergedRows,
+      };
+    } else {
+      const resp = await fetch(`${ASSET_PREFIX}api/screener`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          symbols: syms.length ? syms : undefined,
+          twelve_data_key: state.twelveDataKey || null,
+          strategy_id: state.strategyId,
+          params,
+          risk,
+        }),
+      });
+      report = await resp.json();
+    }
   } else {
-    const syms =
-      state.liveUniverse?.screener_symbols?.length > 0
-        ? state.liveUniverse.screener_symbols.slice(0, 40)
-        : (state.catalog?.instruments || []).slice(0, 36).map((i) => i.symbol);
     const datasets = await Promise.all(syms.map((sym) => loadWasmMarketDataset(sym, "1d", 160)));
     const assets = datasets.map((ds) => {
       const meta = getInstrumentMeta(ds.symbol);

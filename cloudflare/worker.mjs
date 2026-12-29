@@ -446,13 +446,15 @@ export default {
         const { uni, map } = await getLiveUniverseMap(env, ctx);
         const syms =
           Array.isArray(req.symbols) && req.symbols.length > 0
-            ? req.symbols.slice(0, 48)
+            ? req.symbols.slice(0, 24)
             : uni?.screener_symbols?.length > 0
-            ? uni.screener_symbols.slice(0, 40)
-            : Array.from(map.keys()).slice(0, 36);
+            ? uni.screener_symbols.slice(0, 20)
+            : Array.from(map.keys()).slice(0, 20);
 
         const datasets = await Promise.all(
-          syms.map((s) => loadEdgeMarketCandles(wasm, s, "1d", 160, 0, ctx, req.twelve_data_key))
+          syms.map((s) =>
+            loadEdgeMarketCandles(wasm, s, "1d", 160, 0, ctx, req.twelve_data_key, true)
+          )
         );
         const assets = datasets.map((ds) => {
           const meta = inferMeta(ds.symbol, map);
