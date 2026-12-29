@@ -263,6 +263,7 @@ export function createPageController({ navigateTo }) {
       outlet.querySelectorAll("#auth-mode-tabs .seg-item").forEach((btn) => {
         btn.addEventListener("click", () => switchTab(btn.dataset.authTab));
       });
+      switchTab(state.authTabMode || "signin");
 
       $("btn-auth-signout").addEventListener("click", signOutCloud);
       $("btn-auth-check-confirmed").addEventListener("click", () =>

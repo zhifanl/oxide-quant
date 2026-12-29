@@ -1,5 +1,5 @@
 use crate::analytics::compute_psr_and_dsr;
-use crate::backtest::{run_backtest_core_from_index, run_backtest_core_only};
+use crate::backtest::{infer_bars_per_year, run_backtest_core_from_index, run_backtest_core_only};
 use crate::indicators::build_indicators;
 use crate::types::{Candle, ExecutionRiskConfig, StrategyId, StrategyParameters};
 use serde::{Deserialize, Serialize};
@@ -57,6 +57,17 @@ pub fn run_walk_forward_optimization(
     min_in_sample_trades: usize,
 ) -> WalkForwardOptimizationReport {
     let n = candles.len();
+    if n < 120 {
+        return WalkForwardOptimizationReport {
+            symbol: symbol.to_uppercase(),
+            strategy_id,
+            strategy_name: strategy_id.display_name().to_string(),
+            objective,
+            combinations_evaluated: 0,
+            split_index: 0,
+            top_candidates: Vec::new(),
+        };
+    }
     let split_idx = (((n as f64) * 0.70).round() as usize).clamp(40, n.saturating_sub(20).max(40));
     let is_candles = &candles[..split_idx.min(n)];
     let oos_start_idx = if split_idx < n { split_idx } else { 0 };
@@ -97,7 +108,8 @@ pub fn run_walk_forward_optimization(
                         OptimizationObjective::SortinoRatio => is_m.sortino_ratio,
                         OptimizationObjective::OmegaRatio => is_m.omega_ratio,
                         OptimizationObjective::DeflatedSharpe => {
-                            let non_ann_sr = is_m.sharpe_ratio / 252.0_f64.sqrt();
+                            let non_ann_sr =
+                                is_m.sharpe_ratio / infer_bars_per_year(symbol, candles).sqrt();
                             let (_, dsr_k) = compute_psr_and_dsr(
                                 non_ann_sr,
                                 is_candles.len().saturating_sub(1),
@@ -215,5 +227,22 @@ mod tests {
         for pair in report.top_candidates.windows(2) {
             assert!(pair[0].objective_score >= pair[1].objective_score);
         }
+    }
+
+    #[test]
+    fn test_optimizer_refuses_small_sample_overlap() {
+        let candles =
+            generate_stress_scenario_candles("STRESS-REGIME", "1d", 50, 42, 1_750_000_000);
+        let report = run_walk_forward_optimization(
+            "SYNTH_EQUITY",
+            &candles,
+            StrategyId::EmaRegime,
+            &StrategyParameters::default(),
+            &ExecutionRiskConfig::default(),
+            OptimizationObjective::SharpeRatio,
+            1,
+        );
+        assert_eq!(report.combinations_evaluated, 0);
+        assert!(report.top_candidates.is_empty());
     }
 }

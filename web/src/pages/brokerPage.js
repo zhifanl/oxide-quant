@@ -9,7 +9,7 @@ import {
   sendBrokerControl,
 } from "../services/engine.js";
 import { getInstrumentMeta } from "../services/liveIntel.js";
-import { saveJsonStorage, state, subscribeStore } from "../store.js";
+import { loadJsonStorage, saveJsonStorage, state, subscribeStore } from "../store.js";
 import {
   $,
   escapeHtml,
@@ -781,7 +781,7 @@ export function createPageController({ navigateTo }) {
         const nextStrat = e.target.value;
         state.strategyId = nextStrat;
         saveJsonStorage("oxide_prefs_v3", {
-          ...(state.savedPrefs || {}),
+          ...(loadJsonStorage("oxide_prefs_v3", {}) || {}),
           default_strategy: nextStrat,
         });
         await sendBrokerControl({

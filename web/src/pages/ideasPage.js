@@ -160,7 +160,7 @@ export function createPageController({ navigateTo }) {
       $("btn-refresh-ideas").addEventListener("click", async () => {
         $("btn-refresh-ideas").disabled = true;
         try {
-          await executeScreener();
+          await executeScreener({ cohort: "broad_multi_cap" });
         } finally {
           if ($("btn-refresh-ideas")) $("btn-refresh-ideas").disabled = false;
         }
@@ -170,7 +170,7 @@ export function createPageController({ navigateTo }) {
         if (topic === "screener") renderAll();
       });
 
-      if (!state.screenerReport) await executeScreener();
+      if (!state.screenerReport || state.screenerReport.cohort !== "broad_multi_cap") await executeScreener({ cohort: "broad_multi_cap" });
       renderAll();
     },
 

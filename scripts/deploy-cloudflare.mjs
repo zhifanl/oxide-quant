@@ -203,12 +203,17 @@ async function main() {
     },
     bindings: [
       { type: "assets", name: "ASSETS" },
-      { type: "kv_namespace", name: "OXIDE_INTEL_KV", namespace_id: KV_NAMESPACE_ID },
-      {
-        type: "durable_object_namespace",
-        name: "BROKER_DO",
-        class_name: "AutonomousBrokerDO",
-      },
+      // Preview versions must never bind production KV/DO or retain secrets.
+      ...(IS_PREVIEW
+        ? []
+        : [
+            { type: "kv_namespace", name: "OXIDE_INTEL_KV", namespace_id: KV_NAMESPACE_ID },
+            {
+              type: "durable_object_namespace",
+              name: "BROKER_DO",
+              class_name: "AutonomousBrokerDO",
+            },
+          ]),
       {
         type: "plain_text",
         name: "TURNSTILE_HOSTNAMES",
@@ -220,7 +225,7 @@ async function main() {
         ? [{ type: "plain_text", name: "TURNSTILE_SITEKEY", text: TURNSTILE_SITEKEY }]
         : []),
     ],
-    keep_bindings: ["secret_text"],
+    ...(IS_PREVIEW ? {} : { keep_bindings: ["secret_text"] }),
     observability: {
       enabled: true,
       logs: { enabled: true, invocation_logs: true, head_sampling_rate: 1 },

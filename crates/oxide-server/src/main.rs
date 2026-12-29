@@ -700,7 +700,8 @@ async fn api_investor_dossier(
     Ok(Json(rep))
 }
 
-async fn api_validate() -> Result<Json<EngineValidationReport>, (StatusCode, Json<serde_json::Value>)> {
+async fn api_validate(
+) -> Result<Json<EngineValidationReport>, (StatusCode, Json<serde_json::Value>)> {
     let rep = tokio::task::spawn_blocking(run_engine_validation_suite)
         .await
         .map_err(|_| internal_task_error("validation"))?;

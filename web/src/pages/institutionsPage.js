@@ -19,6 +19,7 @@ import {
   fmtPrice,
   normalizeCnbcEquitySymbol,
   plainSignalLabel,
+  safeHttpUrl,
   showToast,
 } from "../utils/format.js";
 
@@ -632,7 +633,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       rep.total_reported_value_usd
     )} across ${rep.total_positions_count} equity positions${optNote}`;
 
-    if ($("link-sec-filing") && rep.sec_filing_url) $("link-sec-filing").href = rep.sec_filing_url;
+    if ($("link-sec-filing")) $("link-sec-filing").href = safeHttpUrl(rep.sec_filing_url);
     if ($("pin-inst-label")) {
       $("pin-inst-label").textContent = state.trackedInstitutions.some((x) => x.cik === rep.cik)
         ? "Pinned Institution"

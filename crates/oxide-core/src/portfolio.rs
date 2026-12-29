@@ -216,7 +216,8 @@ pub fn run_multi_asset_portfolio_with_options(
     //    Target weights are computed strictly causally at `t` from trailing history `0..=t`
     //    (using Equal-Weight during initial warmup `t < min_warmup` for statistical estimators).
     let initial_capital = risk.initial_capital.max(100.0);
-    let fee_frac = ((risk.commission_bps + risk.spread_bps + risk.slippage_bps) / 10_000.0).max(0.0);
+    let fee_frac =
+        ((risk.commission_bps + risk.spread_bps + risk.slippage_bps) / 10_000.0).max(0.0);
     let mut total_fees_usd = initial_capital * fee_frac;
     let start_net = initial_capital - total_fees_usd;
 
@@ -399,7 +400,9 @@ pub fn run_multi_asset_portfolio_with_options(
                 asset_return_pct: sleeve_total_rets[i],
                 annualized_volatility_pct: standalone_vols[i],
                 standalone_sharpe: standalone_sharpes[i],
-                return_contribution_pct: round2((sleeve_pnl_contrib[i] / initial_capital.max(1.0)) * 100.0),
+                return_contribution_pct: round2(
+                    (sleeve_pnl_contrib[i] / initial_capital.max(1.0)) * 100.0,
+                ),
             }
         })
         .collect();

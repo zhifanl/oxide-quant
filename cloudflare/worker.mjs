@@ -85,8 +85,22 @@ async function verifyDeskAuth(request, env, fallbackDeskId) {
   }
 
   const authHeader = request.headers.get("Authorization") || "";
-  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  let token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
   if (!token) {
+    const protocols = (request.headers.get("Sec-WebSocket-Protocol") || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const idx = protocols.indexOf("oxide-auth");
+    if (idx >= 0 && protocols[idx + 1]) token = protocols[idx + 1];
+  }
+  if (!token) {
+    const fallback = sanitizeDeskId(fallbackDeskId);
+    // Guest desks are random 80-bit ids minted client-side; user desks
+    // require a verified JWT so they cannot be claimed by guessing a UUID.
+    if (/^desk_[a-zA-Z0-9_-]{16,}$/.test(fallback)) {
+      return { ok: true, deskId: fallback, authenticated: false };
+    }
     return { ok: false, status: 401, error: "missing_bearer_token" };
   }
 
@@ -114,8 +128,12 @@ async function verifyDeskAuth(request, env, fallbackDeskId) {
 
     const payload = JSON.parse(new TextDecoder().decode(base64UrlToBytes(pB64)));
     const nowSec = Math.floor(Date.now() / 1000);
-    if (payload?.exp && Number(payload.exp) <= nowSec) {
+    if (!payload?.exp || Number(payload.exp) <= nowSec) {
       return { ok: false, status: 401, error: "jwt_expired" };
+    }
+    const aud = Array.isArray(payload?.aud) ? payload.aud : [payload?.aud];
+    if (!aud.includes("authenticated")) {
+      return { ok: false, status: 401, error: "invalid_jwt_audience" };
     }
     const sub = String(payload?.sub || "").trim();
     if (!sub) return { ok: false, status: 401, error: "missing_jwt_sub" };
@@ -253,6 +271,10 @@ export default {
     const colo = request.cf?.colo || "EDGE";
 
     const corsHeaders = buildCorsHeaders(request, env);
+    const contentLength = Number(request.headers.get("Content-Length") || 0);
+    if (path.startsWith("/api/") && contentLength > 2_000_000) {
+      return jsonResponse({ error: "request_too_large" }, 413, {}, corsHeaders);
+    }
     const replyJson = (body, status = 200, extraHeaders = {}) =>
       jsonResponse(body, status, extraHeaders, corsHeaders);
 
@@ -368,10 +390,13 @@ export default {
           return replyJson({ error: auth.error }, auth.status);
         }
         const stub = env.BROKER_DO.getByName(auth.deskId);
-        return stub.fetch(request);
+        const forwarded = new URL(request.url);
+        forwarded.searchParams.set("desk", auth.deskId);
+        return stub.fetch(new Request(forwarded.toString(), request));
       }
 
       if (path === "/api/live/status" && request.method === "GET") {
+        if (!env.BROKER_DO) return replyJson({ error: "Durable Object binding unavailable" }, 503);
         const auth = await verifyDeskAuth(
           request,
           env,
@@ -387,6 +412,7 @@ export default {
       }
 
       if (path === "/api/live/control" && request.method === "POST") {
+        if (!env.BROKER_DO) return replyJson({ error: "Durable Object binding unavailable" }, 503);
         const body = await request.json();
         const auth = await verifyDeskAuth(
           request,
@@ -651,7 +677,7 @@ export default {
         })
       );
       return replyJson(
-        { error: err instanceof Error ? err.message : String(err) },
+        { error: "internal_error" },
         500,
         { "X-Oxide-Colo": colo }
       );

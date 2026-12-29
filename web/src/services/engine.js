@@ -16,6 +16,37 @@ import {
   loadWasmMarketDataset,
 } from "./liveIntel.js";
 
+const requestTokens = new Map();
+function nextRequestToken(key) {
+  const token = (requestTokens.get(key) || 0) + 1;
+  requestTokens.set(key, token);
+  return token;
+}
+function isCurrentRequest(key, token) {
+  return requestTokens.get(key) === token;
+}
+async function fetchJson(url, options = {}) {
+  const resp = await fetch(url, options);
+  let data = null;
+  try {
+    data = await resp.json();
+  } catch (_) {}
+  if (!resp.ok) {
+    throw new Error(data?.error || `Request failed (${resp.status})`);
+  }
+  if (!data || typeof data !== "object") throw new Error("Invalid server response");
+  return data;
+}
+async function brokerAuthHeaders(extra = {}) {
+  const headers = { ...extra };
+  try {
+    const { data } = (await state.sb?.auth?.getSession?.()) || {};
+    const token = data?.session?.access_token;
+    if (token) headers.Authorization = `Bearer ${token}`;
+  } catch (_) {}
+  return headers;
+}
+
 export function getActiveBrokerDeskId() {
   if (state.user?.id) {
     return `user_${String(state.user.id).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48)}`;
@@ -23,7 +54,7 @@ export function getActiveBrokerDeskId() {
   return state.brokerDeskId || "desk_guest";
 }
 
-export function connectBrokerWebSocket() {
+export async function connectBrokerWebSocket() {
   if (state.runtimeMode !== "server" || !state.edgeCapabilities?.websocket_streaming) return;
   if (
     state.brokerWs &&
@@ -41,7 +72,9 @@ export function connectBrokerWebSocket() {
   )}${symParam}`;
 
   try {
-    const ws = new WebSocket(wsUrl);
+    const headers = await brokerAuthHeaders();
+    const token = headers.Authorization?.replace(/^Bearer\s+/, "");
+    const ws = token ? new WebSocket(wsUrl, ["oxide-auth", token]) : new WebSocket(wsUrl);
     state.brokerWs = ws;
 
     ws.addEventListener("open", () => {
@@ -166,9 +199,11 @@ export async function initRuntimeEngine() {
 }
 
 export async function executeInvestorDossier() {
+  const reqToken = nextRequestToken("dossier");
+  const reqSymbol = state.symbol;
   let dossier;
   if (state.runtimeMode === "server") {
-    const resp = await fetch(`${ASSET_PREFIX}api/investor/dossier`, {
+    dossier = await fetchJson(`${ASSET_PREFIX}api/investor/dossier`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -179,7 +214,6 @@ export async function executeInvestorDossier() {
         custom_source: state.customSource,
       }),
     });
-    dossier = await resp.json();
   } else {
     const [ds, fundamentals, news] = await Promise.all([
       state.customCandles && state.customCandles.length >= 30
@@ -205,6 +239,7 @@ export async function executeInvestorDossier() {
     );
   }
 
+  if (!isCurrentRequest("dossier", reqToken) || state.symbol !== reqSymbol) return null;
   state.investorDossier = dossier;
   if ($("global-datasource")) {
     $("global-datasource").textContent = `${dossier.data_source} (${dossier.candles.length} daily bars)`;
@@ -217,12 +252,14 @@ export async function executeInvestorDossier() {
 }
 
 export async function executeBacktest() {
+  const reqToken = nextRequestToken("backtest");
+  const reqSymbol = state.symbol;
   const params = buildParamsPayload();
   const risk = buildRiskPayload();
   let resData;
 
   if (state.runtimeMode === "server") {
-    const resp = await fetch(`${ASSET_PREFIX}api/backtest`, {
+    resData = await fetchJson(`${ASSET_PREFIX}api/backtest`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -238,7 +275,6 @@ export async function executeBacktest() {
         risk,
       }),
     });
-    resData = await resp.json();
   } else {
     let candles = state.customCandles;
     let source = state.customSource || "Imported OHLCV CSV (WASM)";
@@ -262,6 +298,7 @@ export async function executeBacktest() {
     );
   }
 
+  if (!isCurrentRequest("backtest", reqToken) || state.symbol !== reqSymbol) return null;
   state.backtestResult = resData;
   if ($("global-datasource")) {
     $("global-datasource").textContent = `${resData.data_source} (${resData.candles.length} bars)`;
@@ -282,12 +319,14 @@ export async function executeBacktest() {
 }
 
 export async function executeArenaComparison() {
+  const reqToken = nextRequestToken("compare");
+  const reqSymbol = state.symbol;
   const params = buildParamsPayload();
   const risk = buildRiskPayload();
   let cmp;
 
   if (state.runtimeMode === "server") {
-    const resp = await fetch(`${ASSET_PREFIX}api/compare`, {
+    cmp = await fetchJson(`${ASSET_PREFIX}api/compare`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -301,7 +340,6 @@ export async function executeArenaComparison() {
         risk,
       }),
     });
-    cmp = await resp.json();
   } else {
     let candles = state.customCandles;
     let source = state.customSource || "Imported OHLCV CSV";
@@ -323,18 +361,21 @@ export async function executeArenaComparison() {
       )
     );
   }
+  if (!isCurrentRequest("compare", reqToken) || state.symbol !== reqSymbol) return null;
   state.arenaResult = cmp;
   notifyStore("arena");
   return cmp;
 }
 
 export async function executeOptimizer() {
+  const reqToken = nextRequestToken("optimizer");
+  const reqSymbol = state.symbol;
   const params = buildParamsPayload();
   const risk = buildRiskPayload();
   let report;
 
   if (state.runtimeMode === "server") {
-    const resp = await fetch(`${ASSET_PREFIX}api/optimize`, {
+    report = await fetchJson(`${ASSET_PREFIX}api/optimize`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -349,7 +390,6 @@ export async function executeOptimizer() {
         risk,
       }),
     });
-    report = await resp.json();
   } else {
     let candles = state.customCandles;
     if (!candles || candles.length < 50) {
@@ -369,6 +409,7 @@ export async function executeOptimizer() {
       )
     );
   }
+  if (!isCurrentRequest("optimizer", reqToken) || state.symbol !== reqSymbol) return null;
   state.optimizerReport = report;
   notifyStore("optimizer");
   return report;
@@ -431,6 +472,7 @@ export async function executeScreener(opts = {}) {
       ? opts.symbols.slice(0, 70)
       : resolveScreenerCohortSymbols(activeCohort);
 
+  const reqToken = nextRequestToken("screener");
   state.screenerLoading = true;
   notifyStore("screener_loading");
   let report;
@@ -486,7 +528,7 @@ export async function executeScreener(opts = {}) {
           rows: mergedRows,
         };
       } else {
-        const resp = await fetch(`${ASSET_PREFIX}api/screener`, {
+        report = await fetchJson(`${ASSET_PREFIX}api/screener`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -497,7 +539,6 @@ export async function executeScreener(opts = {}) {
             risk,
           }),
         });
-        report = await resp.json();
         if (report) report.cohort = activeCohort;
       }
     } else {
@@ -532,6 +573,7 @@ export async function executeScreener(opts = {}) {
     state.screenerLoading = false;
   }
 
+  if (!isCurrentRequest("screener", reqToken)) return null;
   state.screenerReport = report;
   notifyStore("screener");
   return report;
@@ -601,7 +643,7 @@ export async function executePortfolioDisciplines() {
 
   let verdicts = [];
   if (state.runtimeMode === "server") {
-    const resp = await fetch(`${ASSET_PREFIX}api/disciplines/portfolio`, {
+    verdicts = await fetchJson(`${ASSET_PREFIX}api/disciplines/portfolio`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -611,7 +653,6 @@ export async function executePortfolioDisciplines() {
         diversification_benefit_pct: divBenefit,
       }),
     });
-    verdicts = await resp.json();
   } else {
     verdicts = JSON.parse(
       state.wasm.wasm_evaluate_portfolio_disciplines_json(
@@ -631,8 +672,7 @@ export async function executePortfolioDisciplines() {
 
 export async function executeValidationAudit() {
   if (state.runtimeMode === "server") {
-    const r = await fetch(`${ASSET_PREFIX}api/validate`);
-    state.validationReport = await r.json();
+    state.validationReport = await fetchJson(`${ASSET_PREFIX}api/validate`);
   } else {
     state.validationReport = JSON.parse(state.wasm.wasm_run_validation_suite_json());
   }
@@ -647,7 +687,7 @@ export async function pollServerBrokerStatus() {
     const symParam = state.symbol ? `&symbol=${encodeURIComponent(state.symbol)}` : "";
     const res = await fetch(
       `${ASSET_PREFIX}api/live/status?desk=${encodeURIComponent(deskId)}${symParam}`,
-      { headers: { "X-Oxide-Desk": deskId } }
+      { headers: await brokerAuthHeaders({ "X-Oxide-Desk": deskId }) }
     );
     if (res.ok) {
       state.liveSnapshot = await res.json();
@@ -702,18 +742,24 @@ export async function sendBrokerControl(payload) {
       `${ASSET_PREFIX}api/live/control?desk=${encodeURIComponent(deskId)}`,
       {
         method: "POST",
-        headers: {
+        headers: await brokerAuthHeaders({
           "Content-Type": "application/json",
           "X-Oxide-Desk": deskId,
-        },
+        }),
         body: JSON.stringify(fullPayload),
       }
     );
-    if (resp.ok) {
-      state.liveSnapshot = await resp.json();
-      updateHeaderBrokerPill();
-      notifyStore("broker");
+    if (!resp.ok) {
+      let msg = `Broker control failed (${resp.status})`;
+      try {
+        const data = await resp.json();
+        if (data?.error) msg = data.error;
+      } catch (_) {}
+      throw new Error(msg);
     }
+    state.liveSnapshot = await resp.json();
+    updateHeaderBrokerPill();
+    notifyStore("broker");
     return;
   }
 

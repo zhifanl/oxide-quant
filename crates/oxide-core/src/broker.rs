@@ -390,15 +390,18 @@ impl PaperBroker {
         };
         let tf_secs = timeframe_to_seconds(&self.timeframe).max(60);
         let bucket = (now_unix_secs / tf_secs) * tf_secs;
+        if bucket < last.timestamp {
+            return;
+        }
         let is_new = bucket > last.timestamp;
         let adv = self.causal_reference_volume(self.candles.len().saturating_sub(1));
         let next_c = if is_new {
             self.subticks_in_bar = 0;
             Candle {
                 timestamp: bucket,
-                open: last.close,
-                high: last.close.max(price),
-                low: last.close.min(price),
+                open: price,
+                high: price,
+                low: price,
                 close: price,
                 volume: (adv * 0.25).max(1_200.0),
             }
@@ -423,6 +426,28 @@ impl PaperBroker {
         is_new_bar: bool,
         is_bar_closing_subtick: bool,
     ) {
+        if !updated_candle.open.is_finite()
+            || !updated_candle.high.is_finite()
+            || !updated_candle.low.is_finite()
+            || !updated_candle.close.is_finite()
+            || !updated_candle.volume.is_finite()
+            || updated_candle.open <= 0.0
+            || updated_candle.high < updated_candle.open.max(updated_candle.close)
+            || updated_candle.low > updated_candle.open.min(updated_candle.close)
+            || updated_candle.low <= 0.0
+            || updated_candle.volume < 0.0
+        {
+            return;
+        }
+        if let Some(last) = self.candles.last() {
+            if is_new_bar && updated_candle.timestamp <= last.timestamp {
+                return;
+            }
+            if !is_new_bar && updated_candle.timestamp != last.timestamp {
+                return;
+            }
+        }
+        let is_new_bar = is_new_bar || self.candles.is_empty();
         if is_new_bar {
             // Before opening bar `T+1`, finalize bar `T`'s closing signal if it has not yet been evaluated
             let prev_last_idx = self.candles.len().saturating_sub(1);
@@ -458,7 +483,7 @@ impl PaperBroker {
 
         // Uninvested cash sweep at risk-free rate on each new bar (parity with backtest.rs)
         if is_new_bar && self.cash > 0.0 && self.risk.risk_free_rate_pct > 0.0 {
-            let cash_sweep_rate = (self.risk.risk_free_rate_pct / 100.0) / bars_per_year.max(252.0);
+            let cash_sweep_rate = (self.risk.risk_free_rate_pct / 100.0) / bars_per_year.max(12.0);
             self.cash *= 1.0 + cash_sweep_rate;
         }
 
@@ -575,15 +600,14 @@ impl PaperBroker {
                 &self.risk,
             );
             let slip_frac = (impact_bps / 10_000.0).clamp(0.0, 0.05);
-            let spread_frac = (self.risk.spread_bps / 10_000.0).max(0.0);
             let mut closed: Option<(f64, f64, String)> = None;
 
             if is_new_bar {
                 if let Some(tp) = pos.take_profit {
                     if candle.open >= tp {
                         closed = Some((
-                            candle.open * (1.0 - spread_frac),
-                            self.risk.spread_bps,
+                            candle.open * (1.0 - slip_frac),
+                            impact_bps,
                             format!("Gap-open above take-profit target @ ${:.2}", tp),
                         ));
                     }
@@ -592,7 +616,14 @@ impl PaperBroker {
 
             if closed.is_none() {
                 if candle.low <= pos.stop_loss {
-                    let raw = pos.stop_loss.min(candle.open);
+                    // Gap through the stop at the open fills at the open; an
+                    // intrabar/trailing-stop trigger fills at the stop itself,
+                    // not at a stale bar open.
+                    let raw = if is_new_bar && candle.open < pos.stop_loss {
+                        candle.open
+                    } else {
+                        pos.stop_loss
+                    };
                     closed = Some((
                         raw * (1.0 - slip_frac),
                         impact_bps,
@@ -601,8 +632,8 @@ impl PaperBroker {
                 } else if let Some(tp) = pos.take_profit {
                     if candle.high >= tp {
                         closed = Some((
-                            tp * (1.0 - spread_frac),
-                            self.risk.spread_bps,
+                            tp * (1.0 - slip_frac),
+                            impact_bps,
                             format!("Live take-profit target hit @ ${:.2}", tp),
                         ));
                     }
@@ -620,8 +651,15 @@ impl PaperBroker {
                     reason,
                 );
             } else {
-                if candle.high > pos.highest_price {
-                    pos.highest_price = candle.high;
+                // On the entry bar, candle.high may predate the fill; only
+                // the close is known to be post-entry.
+                let observed_high = if pos.entry_bar == idx {
+                    candle.close
+                } else {
+                    candle.high
+                };
+                if observed_high > pos.highest_price {
+                    pos.highest_price = observed_high;
                 }
                 if pos.trailing_stop {
                     if let Some(atr) = ind.atr {
@@ -736,7 +774,7 @@ impl PaperBroker {
         let idx = self.candles.len().saturating_sub(1);
         let fee_rate = (self.risk.commission_bps / 10_000.0).max(0.0);
         let impact_bps = (self.risk.spread_bps + self.risk.slippage_bps).max(0.0);
-        let fill = candle.close * (1.0 - impact_bps / 10_000.0);
+        let fill = candle.close * (1.0 - (impact_bps / 10_000.0).clamp(0.0, 0.05));
         self.execute_close(
             pos,
             candle.timestamp,
@@ -899,7 +937,8 @@ mod tests {
     use crate::stress_scenarios::generate_stress_scenario_candles;
 
     fn make_broker() -> PaperBroker {
-        let candles = generate_stress_scenario_candles("STRESS-REGIME", "1d", 80, 42, 1_750_000_000);
+        let candles =
+            generate_stress_scenario_candles("STRESS-REGIME", "1d", 80, 42, 1_750_000_000);
         PaperBroker::new(
             "SYNTH_EQUITY".to_string(),
             "1d".to_string(),

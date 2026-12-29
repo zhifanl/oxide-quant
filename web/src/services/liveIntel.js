@@ -407,7 +407,7 @@ export async function loadWasmMarketDataset(symbol, timeframe, limit) {
       );
       if (resp.ok) {
         const rows = await resp.json();
-        const candles = dedupSortCandles(
+        let candles = dedupSortCandles(
           rows.map((r) => ({
             timestamp: Math.floor(r[0] / 1000),
             open: parseFloat(r[1]),
@@ -477,7 +477,24 @@ export async function loadWasmMarketDataset(symbol, timeframe, limit) {
               volume: parseFloat(b.volume || 0),
             }))
             .filter((c) => Number.isFinite(c.close) && c.close > 0 && Number.isFinite(c.timestamp))
-        ).slice(-limit);
+        );
+        if (effectiveTf === "4h") {
+          const aggregated = [];
+          for (let i = 0; i < candles.length; i += 4) {
+            const chunk = candles.slice(i, i + 4);
+            if (!chunk.length) continue;
+            aggregated.push({
+              timestamp: chunk[0].timestamp,
+              open: chunk[0].open,
+              high: Math.max(...chunk.map((c) => c.high)),
+              low: Math.min(...chunk.map((c) => c.low)),
+              close: chunk[chunk.length - 1].close,
+              volume: chunk.reduce((sum, c) => sum + (c.volume || 0), 0),
+            });
+          }
+          candles = aggregated;
+        }
+        candles = candles.slice(-limit);
 
         if (candles.length >= 40) {
           const name = bd.companyName ? `${bd.companyName} · ` : "";
@@ -500,7 +517,8 @@ export async function loadWasmMarketDataset(symbol, timeframe, limit) {
   return {
     symbol: upper,
     timeframe,
-    source: "Offline Fallback Series (Upstream Unreachable)",
+    source: "SYNTHETIC OFFLINE FALLBACK — NOT REAL MARKET DATA",
+    isSynthetic: true,
     candles: fallback,
   };
 }

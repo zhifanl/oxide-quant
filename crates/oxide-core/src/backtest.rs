@@ -42,32 +42,45 @@ pub fn calculate_position_size_for_mode(
     prior_trades: &[TradeRecord],
     risk: &ExecutionRiskConfig,
 ) -> (f64, f64) {
-    let safe_equity = equity.max(1.0);
-    let safe_price = reference_price.max(1e-9);
+    if !equity.is_finite()
+        || equity <= 0.0
+        || !reference_price.is_finite()
+        || reference_price <= 0.0
+        || !atr.is_finite()
+        || atr <= 0.0
+        || !stop_atr_multiplier.is_finite()
+        || stop_atr_multiplier <= 0.0
+        || !bars_per_year.is_finite()
+        || bars_per_year <= 0.0
+    {
+        return (0.0, 0.0);
+    }
+    let safe_equity = equity;
+    let safe_price = reference_price;
     let stop_distance = (atr * stop_atr_multiplier)
         .max(safe_price * 0.004)
         .max(1e-9);
     let stop_loss = (safe_price - stop_distance).max(safe_price * 0.05);
     let fee_rate = (risk.commission_bps / 10_000.0).max(0.0);
     let max_notional =
-        safe_equity * (risk.max_position_pct / 100.0).clamp(0.05, 0.99) / (1.0 + fee_rate);
+        safe_equity * (risk.max_position_pct / 100.0).clamp(0.0, 0.99) / (1.0 + fee_rate);
     let cap_units = max_notional / safe_price;
 
     let raw_units = match risk.position_sizing_mode {
         PositionSizingMode::AtrRiskParity => {
-            let risk_dollars = safe_equity * (risk.risk_per_trade_pct / 100.0).clamp(0.001, 0.25);
+            let risk_dollars = safe_equity * (risk.risk_per_trade_pct / 100.0).clamp(0.0, 0.25);
             risk_dollars / stop_distance
         }
         PositionSizingMode::VolatilityTarget => {
             let bar_vol_frac = (atr / safe_price).clamp(0.003, 0.20);
             let ann_vol_pct = bar_vol_frac * bars_per_year.max(12.0).sqrt() * 100.0;
             let target_vol = risk.target_volatility_pct.clamp(4.0, 60.0);
-            let alloc_frac = (target_vol / ann_vol_pct.max(3.0)).clamp(0.05, 0.98);
+            let alloc_frac = (target_vol / ann_vol_pct.max(3.0)).clamp(0.0, 0.98);
             (safe_equity * alloc_frac) / safe_price
         }
         PositionSizingMode::HalfKelly => {
             if prior_trades.len() < 5 {
-                let risk_dollars = safe_equity * (risk.risk_per_trade_pct / 100.0).clamp(0.001, 0.25);
+                let risk_dollars = safe_equity * (risk.risk_per_trade_pct / 100.0).clamp(0.0, 0.25);
                 risk_dollars / stop_distance
             } else {
                 let wins: Vec<f64> = prior_trades
@@ -93,32 +106,35 @@ pub fn calculate_position_size_for_mode(
                 };
                 let payoff_b = (avg_win / avg_loss).clamp(0.3, 6.0);
                 let full_kelly = p_win - ((1.0 - p_win) / payoff_b);
-                let half_kelly_frac = (0.5 * full_kelly).clamp(0.08, 0.95);
+                let half_kelly_frac = (0.5 * full_kelly).clamp(0.0, 0.95);
                 (safe_equity * half_kelly_frac) / safe_price
             }
         }
         PositionSizingMode::CvarTailParity => {
             if prior_trades.len() < 4 {
-                let risk_dollars = safe_equity * (risk.risk_per_trade_pct / 100.0).clamp(0.001, 0.25);
+                let risk_dollars = safe_equity * (risk.risk_per_trade_pct / 100.0).clamp(0.0, 0.25);
                 risk_dollars / stop_distance
             } else {
                 let mut rets: Vec<f64> =
                     prior_trades.iter().map(|t| t.return_pct / 100.0).collect();
                 rets.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                let tail_n = ((rets.len() as f64) * 0.20).ceil() as usize;
+                let tail_n = ((rets.len() as f64) * 0.05).ceil() as usize;
                 let worst = &rets[..tail_n.max(1).min(rets.len())];
                 let cvar_loss = (worst.iter().map(|r| (-*r).max(0.005)).sum::<f64>()
                     / worst.len() as f64)
                     .clamp(0.008, 0.35);
-                let target_tail_budget =
-                    (risk.risk_per_trade_pct / 100.0).clamp(0.0025, 0.15) * 1.6;
-                let alloc_frac = (target_tail_budget / cvar_loss).clamp(0.06, 0.95);
+                let target_tail_budget = (risk.risk_per_trade_pct / 100.0).clamp(0.0, 0.15) * 1.6;
+                let alloc_frac = (target_tail_budget / cvar_loss).clamp(0.0, 0.95);
                 (safe_equity * alloc_frac) / safe_price
             }
         }
     };
 
-    let units = raw_units.min(cap_units).max(0.0);
+    let units = if raw_units.is_finite() && cap_units.is_finite() {
+        raw_units.min(cap_units).max(0.0)
+    } else {
+        0.0
+    };
     (units, stop_loss)
 }
 
@@ -182,7 +198,15 @@ pub fn run_backtest_core_from_index(
 ) -> PerformanceMetrics {
     let safe_start = start_idx.min(candles.len().saturating_sub(1));
     let (equity_curve, trades, max_dd, bars_in_mkt, fees_usd, cb_hit) =
-        simulate_execution_loop_from(symbol, candles, indicators, safe_start, strategy_id, params, risk);
+        simulate_execution_loop_from(
+            symbol,
+            candles,
+            indicators,
+            safe_start,
+            strategy_id,
+            params,
+            risk,
+        );
     compute_performance_metrics(
         symbol,
         risk.initial_capital.max(100.0),
@@ -323,7 +347,8 @@ fn simulate_execution_loop_from(
     let mut pending_order: Option<PendingOrder> = None;
     let mut trades: Vec<TradeRecord> = Vec::new();
     let safe_start = start_idx.min(candles.len());
-    let mut equity_curve: Vec<EquityPoint> = Vec::with_capacity(candles.len().saturating_sub(safe_start));
+    let mut equity_curve: Vec<EquityPoint> =
+        Vec::with_capacity(candles.len().saturating_sub(safe_start));
     let mut peak_equity = initial_capital;
     let mut max_drawdown_pct = 0.0_f64;
     let mut bars_in_market = 0_usize;
@@ -1203,11 +1228,26 @@ mod tests {
 
     #[test]
     fn test_infer_bars_per_year_supports_weekly_monthly_daily_and_intraday() {
-        assert!((infer_bars_per_year("AAPL", &synthetic_spaced_candles(86_400, 30)) - 252.0).abs() < 1e-6);
-        assert!((infer_bars_per_year("BTC-USD", &synthetic_spaced_candles(86_400, 30)) - 365.25).abs() < 1e-6);
-        assert!((infer_bars_per_year("AAPL", &synthetic_spaced_candles(604_800, 30)) - 52.0).abs() < 1e-6);
-        assert!((infer_bars_per_year("BTC-USD", &synthetic_spaced_candles(604_800, 30)) - 52.0).abs() < 1e-6);
-        assert!((infer_bars_per_year("AAPL", &synthetic_spaced_candles(2_629_746, 30)) - 12.0).abs() < 1e-6);
+        assert!(
+            (infer_bars_per_year("AAPL", &synthetic_spaced_candles(86_400, 30)) - 252.0).abs()
+                < 1e-6
+        );
+        assert!(
+            (infer_bars_per_year("BTC-USD", &synthetic_spaced_candles(86_400, 30)) - 365.25).abs()
+                < 1e-6
+        );
+        assert!(
+            (infer_bars_per_year("AAPL", &synthetic_spaced_candles(604_800, 30)) - 52.0).abs()
+                < 1e-6
+        );
+        assert!(
+            (infer_bars_per_year("BTC-USD", &synthetic_spaced_candles(604_800, 30)) - 52.0).abs()
+                < 1e-6
+        );
+        assert!(
+            (infer_bars_per_year("AAPL", &synthetic_spaced_candles(2_629_746, 30)) - 12.0).abs()
+                < 1e-6
+        );
         let eq_1h = infer_bars_per_year("AAPL", &synthetic_spaced_candles(3_600, 30));
         assert!(eq_1h > 252.0 && eq_1h < 2_000.0);
     }
@@ -1229,10 +1269,29 @@ mod tests {
             &StrategyParameters::default(),
             &risk,
         );
-        assert_eq!(bt.equity_curve.last().map(|p| p.position_value).unwrap_or(1.0), 0.0);
+        assert_eq!(
+            bt.equity_curve
+                .last()
+                .map(|p| p.position_value)
+                .unwrap_or(1.0),
+            0.0
+        );
         let realized: f64 = bt.trades.iter().map(|t| t.net_pnl).sum();
         let expected = risk.initial_capital + realized;
         let tol = 0.05 * (bt.trades.len().max(1) as f64);
         assert!((bt.metrics.final_equity - expected).abs() <= tol);
+    }
+
+    #[test]
+    fn test_position_sizing_rejects_non_finite_inputs() {
+        let risk = ExecutionRiskConfig::default();
+        assert_eq!(
+            calculate_position_size_for_mode(100_000.0, 100.0, f64::NAN, 2.5, 252.0, &[], &risk),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            calculate_position_size_for_mode(f64::INFINITY, 100.0, 2.0, 2.5, 252.0, &[], &risk),
+            (0.0, 0.0)
+        );
     }
 }

@@ -18,7 +18,7 @@ permissions:
 
 concurrency:
   group: "supabase-${{ github.ref }}"
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   verify-and-deploy-supabase:
@@ -42,22 +42,22 @@ jobs:
           test -f supabase/config.toml
           test -f supabase/functions/live-intel/index.ts
           ls -1 supabase/migrations/*.sql
-          deno check supabase/functions/live-intel/index.ts || deno cache supabase/functions/live-intel/index.ts
+          deno check supabase/functions/live-intel/index.ts
 
       - name: Setup Supabase CLI
-        if: ${{ github.event_name != 'pull_request' && env.SUPABASE_ACCESS_TOKEN != '' }}
+        if: ${{ github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && env.SUPABASE_ACCESS_TOKEN != '' }}
         uses: supabase/setup-cli@v1
         with:
           version: latest
 
       - name: Push Postgres Migrations (when SUPABASE_DB_PASSWORD is set)
-        if: ${{ github.event_name != 'pull_request' && env.SUPABASE_ACCESS_TOKEN != '' && env.SUPABASE_DB_PASSWORD != '' }}
+        if: ${{ github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && env.SUPABASE_ACCESS_TOKEN != '' && env.SUPABASE_DB_PASSWORD != '' }}
         run: |
           supabase link --project-ref "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
           supabase db push
 
       - name: Deploy live-intel Edge Function & Run Live Smoke Check
-        if: ${{ github.event_name != 'pull_request' && env.SUPABASE_ACCESS_TOKEN != '' }}
+        if: ${{ github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && env.SUPABASE_ACCESS_TOKEN != '' }}
         run: |
           supabase functions deploy live-intel --project-ref "$SUPABASE_PROJECT_REF" --no-verify-jwt
           curl -fsSL "https://${SUPABASE_PROJECT_REF}.supabase.co/functions/v1/live-intel?action=universe" | python3 -c '

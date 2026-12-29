@@ -117,7 +117,12 @@ export function parseWindowLocation() {
   const head = rawHead === "masters" ? "institutions" : rawHead;
 
   if (head === "investor" || head === "terminal") {
-    const sym = parts[1] ? decodeURIComponent(parts[1]).toUpperCase() : null;
+    let sym = null;
+    try {
+      sym = parts[1] ? decodeURIComponent(parts[1]).toUpperCase() : null;
+    } catch (_) {
+      sym = null;
+    }
     return { route: head, symbol: sym, explicitUrl: true };
   }
 
@@ -229,7 +234,9 @@ export async function navigateTo(rawRoute, options = {}) {
   // If already mounted on the same route and only symbol changed, let the controller update smoothly
   if (activeRouteKey === route && activeController) {
     if (symbolChanged && typeof activeController.onSymbolChange === "function") {
-      await activeController.onSymbolChange(state.symbol);
+      try {
+        await activeController.onSymbolChange(state.symbol);
+      } catch (_) {}
     }
     return;
   }
@@ -244,15 +251,30 @@ export async function navigateTo(rawRoute, options = {}) {
   activeRouteKey = null;
   outlet.innerHTML = `<div class="surface-card"><div class="empty-cell">Loading ${def.title}...</div></div>`;
 
-  const mod = await def.loader();
-  if (gen !== navGeneration) return;
-
-  outlet.innerHTML = "";
-  const controller = mod.createPageController({ navigateTo, setExperienceMode });
-  activeController = controller;
-  activeRouteKey = route;
-  await controller.mount(outlet);
-  window.scrollTo({ top: 0, behavior: "instant" });
+  try {
+    const mod = await def.loader();
+    if (gen !== navGeneration) return;
+    outlet.innerHTML = "";
+    const controller = mod.createPageController({ navigateTo, setExperienceMode });
+    await controller.mount(outlet);
+    if (gen !== navGeneration) {
+      try {
+        controller.unmount?.();
+      } catch (_) {}
+      return;
+    }
+    activeController = controller;
+    activeRouteKey = route;
+    window.scrollTo({ top: 0, behavior: "instant" });
+  } catch (err) {
+    if (gen !== navGeneration) return;
+    activeController = null;
+    activeRouteKey = null;
+    outlet.innerHTML = `<div class="surface-card"><div class="empty-cell">Failed to load ${def.title}. <button type="button" class="btn-outline" id="route-retry-btn">Retry</button></div></div>`;
+    outlet.querySelector("#route-retry-btn")?.addEventListener("click", () =>
+      navigateTo(route, { symbol: state.symbol, pushHistory: false })
+    );
+  }
 }
 
 export function initRouterEvents() {

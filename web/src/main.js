@@ -38,7 +38,9 @@ async function bootstrapApp() {
         type: authCallback.tokenType,
       });
       window.history.replaceState(null, "", `${APP_BASE}/workspace`);
-    } catch (_) {}
+    } catch (_) {
+      window.history.replaceState(null, "", `${APP_BASE}/auth`);
+    }
   } else if (state.sb && authCallback.hasTokenCallback) {
     try {
       await state.sb.auth.getSession();
@@ -55,7 +57,6 @@ async function bootstrapApp() {
     if ($("global-datasource")) {
       $("global-datasource").textContent = `Engine initialization error: ${err.message || err}`;
     }
-    return;
   }
 
   initCommandModal();

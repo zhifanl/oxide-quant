@@ -8,7 +8,13 @@ use crate::types::{
 
 /// Standard normal CDF approximation (Abramowitz & Stegun 7.1.26, max error < 1.5e-7).
 pub fn normal_cdf(x: f64) -> f64 {
-    if !x.is_finite() {
+    if x == f64::INFINITY {
+        return 1.0;
+    }
+    if x == f64::NEG_INFINITY {
+        return 0.0;
+    }
+    if x.is_nan() {
         return 0.5;
     }
     let sign = if x < 0.0 { -1.0 } else { 1.0 };
@@ -83,12 +89,18 @@ pub fn compute_psr_and_dsr(
     excess_kurtosis: f64,
     num_trials: usize,
 ) -> (f64, f64) {
-    if sample_len < 8 || !non_annualized_sr.is_finite() {
+    if sample_len < 8
+        || !non_annualized_sr.is_finite()
+        || !skewness.is_finite()
+        || !excess_kurtosis.is_finite()
+    {
         return (50.0, 50.0);
     }
     let t_minus_1 = (sample_len - 1) as f64;
+    // Bailey & Lopez de Prado variance term uses raw kurtosis:
+    // 1 - skew*SR + ((excess_kurtosis + 2) / 4) * SR^2.
     let inner = (1.0 - skewness * non_annualized_sr
-        + 0.25 * excess_kurtosis * non_annualized_sr * non_annualized_sr)
+        + ((excess_kurtosis + 2.0) / 4.0) * non_annualized_sr * non_annualized_sr)
         .max(1e-6);
     let sr_std_err = (inner / t_minus_1).sqrt();
 
@@ -237,7 +249,9 @@ pub fn compute_parameter_sensitivity(
     risk: &ExecutionRiskConfig,
 ) -> ParameterSensitivityReport {
     let base_fast = match strategy_id {
-        StrategyId::BbRsiReversion | StrategyId::VwapInstitutional => params.bollinger_period.max(8),
+        StrategyId::BbRsiReversion | StrategyId::VwapInstitutional => {
+            params.bollinger_period.max(8)
+        }
         StrategyId::DonchianTurtle => params.donchian_period.max(8),
         _ => params.fast_ema_period.max(6),
     };
@@ -393,8 +407,12 @@ pub fn compute_walk_forward(
 
     let is_fees: f64 = is_trades.iter().map(|t| t.fees_paid).sum();
     let oos_fees: f64 = oos_trades.iter().map(|t| t.fees_paid).sum();
-    let is_cb = is_trades.iter().any(|t| t.exit_reason.contains("Circuit Breaker"));
-    let oos_cb = oos_trades.iter().any(|t| t.exit_reason.contains("Circuit Breaker"));
+    let is_cb = is_trades
+        .iter()
+        .any(|t| t.exit_reason.contains("Circuit Breaker"));
+    let oos_cb = oos_trades
+        .iter()
+        .any(|t| t.exit_reason.contains("Circuit Breaker"));
 
     let is_metrics = compute_performance_metrics(
         symbol,
@@ -688,5 +706,15 @@ mod tests {
         // True fractional equity returns are both +50%, so 8 steps -> 10000 * 1.5^8 = 256,289.06
         // whereas dividing trade #2 by static initial_capital would have produced +75% per draw.
         assert!((report.median_final_equity - 256_289.06).abs() < 1.0);
+    }
+
+    #[test]
+    fn test_normal_cdf_infinities_and_psr_finite_guards() {
+        assert_eq!(normal_cdf(f64::INFINITY), 1.0);
+        assert_eq!(normal_cdf(f64::NEG_INFINITY), 0.0);
+        assert_eq!(
+            compute_psr_and_dsr(0.1, 100, f64::NAN, 0.0, 10),
+            (50.0, 50.0)
+        );
     }
 }

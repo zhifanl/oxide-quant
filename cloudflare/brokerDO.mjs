@@ -522,7 +522,11 @@ export class AutonomousBrokerDO extends DurableObject {
         await this.scheduleOrCancelAlarm(snap);
       }
 
-      return new Response(null, { status: 101, webSocket: client });
+      return new Response(null, {
+        status: 101,
+        webSocket: client,
+        headers: { "Sec-WebSocket-Protocol": "oxide-auth" },
+      });
     }
 
     const snap = await this.getStatus(deskId, prefSym);

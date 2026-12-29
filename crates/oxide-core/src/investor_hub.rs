@@ -604,15 +604,36 @@ pub fn build_investor_dossier_with_source(
         },
     ];
 
-    let overall_score = round2(
-        0.22 * val_score
-            + 0.22 * growth_score
-            + 0.22 * prof_score
-            + 0.22 * tech_score
-            + 0.12 * news_grade_score,
-    );
+    let has_price_data = n >= 35
+        && candles
+            .last()
+            .map(|c| c.close.is_finite() && c.close > 0.0)
+            .unwrap_or(false);
+    let has_fundamental_data = is_fund
+        || is_crypto
+        || fund.trailing_pe.is_some()
+        || fund.forward_pe.is_some()
+        || fund.trailing_eps.is_some()
+        || fund.forward_eps.is_some()
+        || fund.roe_pct.is_some()
+        || fund.net_margin_pct.is_some()
+        || fund.gross_margin_pct.is_some();
+    let insufficient_data = !has_price_data || !has_fundamental_data;
+    let overall_score = if insufficient_data {
+        0.0
+    } else {
+        round2(
+            0.22 * val_score
+                + 0.22 * growth_score
+                + 0.22 * prof_score
+                + 0.22 * tech_score
+                + 0.12 * news_grade_score,
+        )
+    };
 
-    let overall_verdict = if overall_score >= 78.0 {
+    let overall_verdict = if insufficient_data {
+        "INSUFFICIENT DATA"
+    } else if overall_score >= 78.0 {
         "STRONG BUY"
     } else if overall_score >= 66.0 {
         "BUY / ACCUMULATE"
@@ -1721,7 +1742,7 @@ fn build_technical_structure_and_zones(
     // Separate the most recent 4 bars from the prior 20-day and 60-day structural windows
     // so genuine breakouts above prior resistance or breakdowns below prior support are detected accurately.
     let recent_breakout_bars = 4_usize.min(n.saturating_sub(5));
-    let prior_end = n.saturating_sub(recent_breakout_bars).max(1);
+    let prior_end = n.saturating_sub(recent_breakout_bars).min(n);
     let prior_20_start = prior_end.saturating_sub(22);
     let prior_60_start = prior_end.saturating_sub(62);
 
@@ -2393,5 +2414,13 @@ mod tests {
             "PRIOR_SUPPORT_BROKEN"
         );
         assert!(bd_dossier.technical_guide.broken_level.is_some());
+    }
+
+    #[test]
+    fn test_empty_dossier_is_insufficient_data_not_buy() {
+        let dossier =
+            build_investor_dossier("TEST_ASSET", &[], &FundamentalSnapshot::default(), &[]);
+        assert_eq!(dossier.overall_verdict, "INSUFFICIENT DATA");
+        assert_eq!(dossier.overall_score, 0.0);
     }
 }

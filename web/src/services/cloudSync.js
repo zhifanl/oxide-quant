@@ -11,7 +11,7 @@ import {
   SUPABASE_URL,
 } from "../store.js";
 import { $, showToast } from "../utils/format.js";
-import { executePortfolio, sendBrokerControl } from "./engine.js";
+import { disconnectBrokerWebSocket, executePortfolio, sendBrokerControl } from "./engine.js";
 
 export function inspectAuthCallbackParams() {
   const rawHash = (window.location.hash || "").replace(/^#/, "");
@@ -127,6 +127,16 @@ export async function syncFromSupabaseCloud() {
       }
     }
 
+    const syncErrors = [prefRes, wlRes, stratRes, portRes, brokerRes, trackedRes]
+      .map((r) => r.error)
+      .filter(Boolean);
+    if (syncErrors.length > 0) {
+      showToast(`Cloud sync incomplete: ${syncErrors[0].message}`);
+      return;
+    }
+    if (Array.isArray(wlRes.data)) {
+      state.savedWatchlists = wlRes.data;
+    }
     if (Array.isArray(wlRes.data) && wlRes.data.length > 0) {
       state.savedWatchlists = wlRes.data;
       const activeWl = wlRes.data.find((w) => w.is_active) || wlRes.data[0];
@@ -138,7 +148,7 @@ export async function syncFromSupabaseCloud() {
 
     if (Array.isArray(stratRes.data)) state.savedStrategies = stratRes.data;
     if (Array.isArray(portRes.data)) state.savedPortfolios = portRes.data;
-    if (Array.isArray(trackedRes.data) && trackedRes.data.length > 0) {
+    if (Array.isArray(trackedRes.data)) {
       state.trackedInstitutions = trackedRes.data.map((r) => ({
         cik: r.cik,
         name: r.institution_name,
@@ -366,8 +376,13 @@ export async function syncPaperBrokerToCloud(onNavigate) {
 }
 
 export async function signOutCloud() {
-  if (state.sb) await state.sb.auth.signOut();
+  disconnectBrokerWebSocket();
+  if (state.sb) {
+    const { error } = await state.sb.auth.signOut();
+    if (error) showToast(`Sign out error: ${error.message}`);
+  }
   state.user = null;
+  state.liveSnapshot = null;
   renderAuthHeaderBadge();
   notifyStore("auth");
   showToast("Signed out — returned to local Guest Mode");
