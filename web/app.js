@@ -82,6 +82,8 @@
     user: null,
     authTabMode: "signin",
     otpSentToEmail: "",
+    pendingSignup: null, // { email, password, lastAutoCheckAt }
+    authUrlNotice: null, // { message, kind }
     savedWatchlists: loadJsonStorage("oxide_named_watchlists_v3", [
       {
         id: "local-core",
@@ -1527,6 +1529,43 @@
 
   /* =================== SUPABASE AUTH & CLOUD PERSISTENCE =================== */
 
+  function inspectAuthCallbackParams() {
+    const rawHash = (window.location.hash || "").replace(/^#/, "");
+    const hashParams = new URLSearchParams(rawHash);
+    const searchParams = new URLSearchParams(window.location.search || "");
+
+    const errDesc =
+      hashParams.get("error_description") || searchParams.get("error_description");
+    const errCode = hashParams.get("error_code") || searchParams.get("error_code") || "";
+
+    if (errDesc || hashParams.get("error") || searchParams.get("error")) {
+      const cleanPath = `${APP_BASE}/auth`;
+      window.history.replaceState(null, "", cleanPath);
+      const friendly =
+        errCode === "otp_expired"
+          ? "That email link was already used or expired. If you already clicked it once, your email is confirmed — sign in with your password below."
+          : `${errDesc || "Email confirmation error"}. Try signing in with your password or request a one-time code.`;
+      state.authUrlNotice = { message: friendly, kind: "info" };
+      return { forceRoute: "auth", hasTokenCallback: false, tokenHash: null, tokenType: null };
+    }
+
+    const hasAccessToken = hashParams.has("access_token") || rawHash.includes("access_token=");
+    const code = searchParams.get("code");
+    const tokenHash = searchParams.get("token_hash");
+    const tokenType = searchParams.get("type");
+
+    if (hasAccessToken || code || (tokenHash && tokenType)) {
+      return {
+        forceRoute: "workspace",
+        hasTokenCallback: true,
+        tokenHash,
+        tokenType,
+      };
+    }
+
+    return { forceRoute: null, hasTokenCallback: false, tokenHash: null, tokenType: null };
+  }
+
   function initSupabaseClient() {
     if (!window.supabase || typeof window.supabase.createClient !== "function") return;
     state.sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
@@ -1537,13 +1576,24 @@
       },
     });
 
-    state.sb.auth.onAuthStateChange(async (_event, session) => {
+    state.sb.auth.onAuthStateChange(async (event, session) => {
       const prevUserId = state.user?.id || null;
       state.user = session?.user || null;
+      if (state.user) {
+        state.pendingSignup = null;
+        if ($("auth-signup-confirm-actions")) $("auth-signup-confirm-actions").hidden = true;
+      }
       renderAuthChrome();
       renderAuthPageUI();
       if (state.user && state.user.id !== prevUserId) {
+        if ((window.location.hash || "").includes("access_token=")) {
+          window.history.replaceState(null, "", `${APP_BASE}/workspace`);
+        }
         await syncFromSupabaseCloud();
+        if (event === "SIGNED_IN" && state.activeRoute === "auth") {
+          showToast(`Signed in as ${state.user.email}`);
+          await navigateTo("workspace");
+        }
       } else if (!state.user && prevUserId) {
         renderWorkspaceLibraryUI();
       }
@@ -5384,29 +5434,99 @@
     });
 
     // Supabase Authentication Form & Tabs (/auth)
-    document.querySelectorAll("#auth-mode-tabs .seg-item").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.authTabMode = btn.dataset.authTab;
-        state.otpSentToEmail = "";
-        document.querySelectorAll("#auth-mode-tabs .seg-item").forEach((b) => b.classList.toggle("active", b === btn));
-        const pwWrap = $("auth-password-field-wrap");
-        const otpWrap = $("auth-otp-verify-wrap");
-        const submitBtn = $("btn-auth-submit");
-        setAuthFeedback("");
+    const switchAuthTab = (tabName) => {
+      state.authTabMode = tabName;
+      state.otpSentToEmail = "";
+      state.pendingSignup = null;
+      document
+        .querySelectorAll("#auth-mode-tabs .seg-item")
+        .forEach((b) => b.classList.toggle("active", b.dataset.authTab === tabName));
+      const pwWrap = $("auth-password-field-wrap");
+      const otpWrap = $("auth-otp-verify-wrap");
+      const confirmActions = $("auth-signup-confirm-actions");
+      const submitBtn = $("btn-auth-submit");
+      $("auth-otp-code").value = "";
+      if (confirmActions) confirmActions.hidden = true;
+      setAuthFeedback("");
 
-        if (state.authTabMode === "otp") {
-          pwWrap.hidden = true;
-          $("auth-password").required = false;
-          otpWrap.hidden = true;
-          submitBtn.textContent = "Send One-Time Code / Magic Link";
-        } else {
-          pwWrap.hidden = false;
-          $("auth-password").required = true;
-          otpWrap.hidden = true;
-          submitBtn.textContent =
-            state.authTabMode === "signup" ? "Create Cloud Account" : "Sign In to Workspace";
-        }
+      if (tabName === "otp") {
+        pwWrap.hidden = true;
+        $("auth-password").required = false;
+        otpWrap.hidden = true;
+        $("auth-otp-label").textContent = "6-Digit One-Time Code (from email)";
+        submitBtn.textContent = "Send One-Time Code / Magic Link";
+      } else {
+        pwWrap.hidden = false;
+        $("auth-password").required = true;
+        otpWrap.hidden = true;
+        submitBtn.textContent =
+          tabName === "signup" ? "Create Cloud Account" : "Sign In to Workspace";
+      }
+    };
+
+    document.querySelectorAll("#auth-mode-tabs .seg-item").forEach((btn) => {
+      btn.addEventListener("click", () => switchAuthTab(btn.dataset.authTab));
+    });
+
+    const tryAutoSignInAfterConfirmation = async (manualClick = false) => {
+      if (!state.sb || !state.pendingSignup || state.user) return;
+      const now = Date.now();
+      if (!manualClick && now - (state.pendingSignup.lastAutoCheckAt || 0) < 4000) return;
+      state.pendingSignup.lastAutoCheckAt = now;
+
+      const { email, password } = state.pendingSignup;
+      const { data, error } = await state.sb.auth.signInWithPassword({ email, password });
+      if (!error && data?.session) {
+        state.pendingSignup = null;
+        $("auth-signup-confirm-actions").hidden = true;
+        setAuthFeedback("Email confirmed and signed in. Opening Cloud Workspace...", "ok");
+        showToast(`Email confirmed — welcome ${email}`);
+        await navigateTo("workspace");
+      } else if (manualClick) {
+        setAuthFeedback(
+          error?.message?.toLowerCase().includes("not confirmed")
+            ? "Email is not confirmed yet — click the 'Confirm your mail' link in your inbox (check Spam/Promotions), or click Resend Confirmation."
+            : error?.message || "Could not sign in yet.",
+          "error"
+        );
+      }
+    };
+
+    $("btn-auth-check-confirmed")?.addEventListener("click", () =>
+      tryAutoSignInAfterConfirmation(true)
+    );
+
+    $("btn-auth-resend-confirm")?.addEventListener("click", async () => {
+      if (!state.sb) return;
+      const email = (state.pendingSignup?.email || $("auth-email").value || "").trim();
+      if (!email) {
+        setAuthFeedback("Enter your email address first.", "error");
+        return;
+      }
+      const redirectTo = `${window.location.origin}${APP_BASE}/workspace`;
+      const { error } = await state.sb.auth.resend({
+        type: "signup",
+        email,
+        options: { emailRedirectTo: redirectTo },
       });
+      if (error) {
+        setAuthFeedback(error.message, "error");
+      } else {
+        setAuthFeedback(
+          `Resent confirmation email to ${email}. Click the link in your email and return here.`,
+          "ok"
+        );
+      }
+    });
+
+    // Automatically detect when user returns to this tab after clicking confirmation link in email
+    window.addEventListener("focus", () => {
+      if (state.pendingSignup && !state.user) tryAutoSignInAfterConfirmation(false);
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && state.pendingSignup && !state.user) {
+        tryAutoSignInAfterConfirmation(false);
+      }
     });
 
     $("auth-password-form").addEventListener("submit", async (e) => {
@@ -5425,10 +5545,48 @@
       try {
         if (state.authTabMode === "signin") {
           const { error } = await state.sb.auth.signInWithPassword({ email, password });
-          if (error) throw error;
+          if (error) {
+            if (error.message && error.message.toLowerCase().includes("not confirmed")) {
+              state.pendingSignup = { email, password, lastAutoCheckAt: Date.now() };
+              $("auth-signup-confirm-actions").hidden = false;
+              $("auth-otp-verify-wrap").hidden = false;
+              $("auth-otp-label").textContent = "Or Paste 6-Digit Confirmation Code (if shown in email)";
+              throw new Error(
+                "Email not confirmed yet. Click the confirmation link in your email (or click Resend Confirmation below), then click 'I Clicked the Email Link'."
+              );
+            }
+            throw error;
+          }
           setAuthFeedback("Signed in. Redirecting to Cloud Workspace...", "ok");
           await navigateTo("workspace");
         } else if (state.authTabMode === "signup") {
+          // If already waiting on confirmation and user entered a 6-digit OTP code, verify it directly
+          if (state.pendingSignup && otpCode) {
+            let verifyRes = await state.sb.auth.verifyOtp({
+              email,
+              token: otpCode,
+              type: "signup",
+            });
+            if (verifyRes.error) {
+              verifyRes = await state.sb.auth.verifyOtp({
+                email,
+                token: otpCode,
+                type: "email",
+              });
+            }
+            if (verifyRes.error) throw verifyRes.error;
+            state.pendingSignup = null;
+            $("auth-signup-confirm-actions").hidden = true;
+            setAuthFeedback("Email verified and signed in.", "ok");
+            await navigateTo("workspace");
+            return;
+          }
+
+          if (state.pendingSignup && !otpCode) {
+            await tryAutoSignInAfterConfirmation(true);
+            return;
+          }
+
           const redirectTo = `${window.location.origin}${APP_BASE}/workspace`;
           const { data, error } = await state.sb.auth.signUp({
             email,
@@ -5436,12 +5594,29 @@
             options: { emailRedirectTo: redirectTo },
           });
           if (error) throw error;
+
+          // Supabase returns empty identities[] when email is already registered & confirmed
+          if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+            switchAuthTab("signin");
+            $("auth-email").value = email;
+            setAuthFeedback(
+              `An account for ${email} is already registered and confirmed. Enter your password below to sign in.`,
+              "info"
+            );
+            return;
+          }
+
           if (data.session) {
             setAuthFeedback("Account created and signed in.", "ok");
             await navigateTo("workspace");
           } else {
+            state.pendingSignup = { email, password, lastAutoCheckAt: Date.now() };
+            $("auth-signup-confirm-actions").hidden = false;
+            $("auth-otp-verify-wrap").hidden = false;
+            $("auth-otp-label").textContent = "Or Paste 6-Digit Code (if included in email)";
+            submitBtn.textContent = "Verify Code / Complete Sign-In";
             setAuthFeedback(
-              "Account created. Check your inbox for the confirmation link or enter your 6-digit email code under Email Code / Magic Link.",
+              `Confirmation email sent to ${email}. Click the 'Confirm your mail' link in your inbox — as soon as you switch back to this tab (or click 'I Clicked the Email Link'), you will be signed in automatically.`,
               "ok"
             );
           }
@@ -5461,12 +5636,19 @@
               "ok"
             );
           } else {
-            const { error } = await state.sb.auth.verifyOtp({
+            let verifyRes = await state.sb.auth.verifyOtp({
               email: state.otpSentToEmail,
               token: otpCode,
               type: "email",
             });
-            if (error) throw error;
+            if (verifyRes.error) {
+              verifyRes = await state.sb.auth.verifyOtp({
+                email: state.otpSentToEmail,
+                token: otpCode,
+                type: "signup",
+              });
+            }
+            if (verifyRes.error) throw verifyRes.error;
             setAuthFeedback("Verified and signed in.", "ok");
             await navigateTo("workspace");
           }
@@ -5500,7 +5682,11 @@
 
   async function init() {
     restoreSpaRedirectIfNeeded();
+    const authCallback = inspectAuthCallbackParams();
     const initialRoute = parseWindowLocation();
+    if (authCallback.forceRoute) {
+      initialRoute.route = authCallback.forceRoute;
+    }
     if (initialRoute.symbol) state.symbol = initialRoute.symbol;
 
     $("input-td-key").value = state.twelveDataKey;
@@ -5512,6 +5698,25 @@
     syncLayerSwitchesUI();
     renderPortfolioBasketTags();
     initSupabaseClient();
+    if (state.sb && authCallback.tokenHash && authCallback.tokenType) {
+      try {
+        await state.sb.auth.verifyOtp({
+          token_hash: authCallback.tokenHash,
+          type: authCallback.tokenType,
+        });
+        window.history.replaceState(null, "", `${APP_BASE}/workspace`);
+      } catch (_) {}
+    } else if (state.sb && authCallback.hasTokenCallback) {
+      try {
+        await state.sb.auth.getSession();
+        if ((window.location.hash || "").includes("access_token=")) {
+          window.history.replaceState(null, "", `${APP_BASE}/workspace`);
+        }
+      } catch (_) {}
+    }
+    if (state.authUrlNotice) {
+      setAuthFeedback(state.authUrlNotice.message, state.authUrlNotice.kind);
+    }
     renderAuthChrome();
 
     try {

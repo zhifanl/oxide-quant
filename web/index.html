@@ -2012,8 +2012,8 @@
                     <input type="password" id="auth-password" class="text-input" placeholder="Enter password" minlength="6" autocomplete="current-password" />
                   </div>
                   <div id="auth-otp-verify-wrap" hidden>
-                    <label class="field-label" for="auth-otp-code">6-Digit One-Time Code (from email)</label>
-                    <input type="text" id="auth-otp-code" class="text-input mono-val" placeholder="123456" maxlength="10" />
+                    <label class="field-label" for="auth-otp-code" id="auth-otp-label">6-Digit Confirmation / One-Time Code (optional)</label>
+                    <input type="text" id="auth-otp-code" class="text-input mono-val" placeholder="123456" maxlength="10" autocomplete="one-time-code" />
                   </div>
 
                   <div class="auth-status-msg" id="auth-feedback-msg" hidden></div>
@@ -2021,6 +2021,15 @@
                   <button type="submit" class="btn-primary full-width" id="btn-auth-submit">
                     Sign In to Workspace
                   </button>
+
+                  <div id="auth-signup-confirm-actions" class="auth-btn-row" hidden>
+                    <button type="button" class="btn-tonal full-width" id="btn-auth-check-confirmed">
+                      I Clicked the Email Link
+                    </button>
+                    <button type="button" class="btn-outline full-width" id="btn-auth-resend-confirm">
+                      Resend Confirmation
+                    </button>
+                  </div>
                 </form>
 
                 <div class="auth-guest-footer">
