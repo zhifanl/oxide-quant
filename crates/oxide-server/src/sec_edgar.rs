@@ -930,7 +930,9 @@ async fn fetch_institution_13f_native(
     let mut w_fpe_sum = 0.0_f64;
     let mut fpe_acc = 0.0_f64;
     let mut gm_acc = 0.0_f64;
+    let mut w_gm_sum = 0.0_f64;
     let mut nm_acc = 0.0_f64;
+    let mut w_nm_sum = 0.0_f64;
     let mut beta_acc = 0.0_f64;
     let mut beta_w_sum = 0.0_f64;
 
@@ -957,9 +959,11 @@ async fn fetch_institution_13f_native(
             }
             if let Some(g_val) = gm {
                 gm_acc += g_val * w;
+                w_gm_sum += w;
             }
             if let Some(n_val) = nm {
                 nm_acc += n_val * w;
+                w_nm_sum += w;
             }
             if let Some(b_val) = beta {
                 beta_acc += b_val * w;
@@ -985,8 +989,8 @@ async fn fetch_institution_13f_native(
     let empirical_profile = serde_json::json!({
         "weighted_roe_pct": if w_roe_sum > 0.0 { Some(((roe_acc / w_roe_sum) * 10.0).round() / 10.0) } else { None },
         "weighted_forward_pe": if w_fpe_sum > 0.0 { Some(((fpe_acc / w_fpe_sum) * 10.0).round() / 10.0) } else { None },
-        "weighted_gross_margin_pct": if w_roe_sum > 0.0 { Some(((gm_acc / w_roe_sum) * 10.0).round() / 10.0) } else { None },
-        "weighted_net_margin_pct": if w_roe_sum > 0.0 { Some(((nm_acc / w_roe_sum) * 10.0).round() / 10.0) } else { None },
+        "weighted_gross_margin_pct": if w_gm_sum > 0.0 { Some(((gm_acc / w_gm_sum) * 10.0).round() / 10.0) } else { None },
+        "weighted_net_margin_pct": if w_nm_sum > 0.0 { Some(((nm_acc / w_nm_sum) * 10.0).round() / 10.0) } else { None },
         "weighted_beta": if beta_w_sum > 0.0 { Some(((beta_acc / beta_w_sum) * 100.0).round() / 100.0) } else { None },
     });
 

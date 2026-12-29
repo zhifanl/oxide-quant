@@ -765,7 +765,7 @@ pub async fn fetch_ticker_news(
     symbol: &str,
     live_company_name: Option<&str>,
 ) -> Vec<NewsArticleInput> {
-    let upper = symbol.trim().to_uppercase();
+    let upper = sanitize_market_symbol(symbol);
     if upper.starts_with("STRESS-") {
         return Vec::new();
     }

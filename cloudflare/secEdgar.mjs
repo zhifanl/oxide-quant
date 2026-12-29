@@ -457,7 +457,7 @@ export async function buildBroadEdgeUniverse(env) {
       .then((r) => (r.ok ? r.json() : []))
       .catch(() => []),
     fetch("https://api.coinbase.com/api/v3/brokerage/market/products?product_type=SPOT&limit=80", {
-      headers: BROWSER_HEADERS,
+      headers: { "User-Agent": "OxideQuant-Cloudflare-Edge/4.4", Accept: "application/json" },
       signal: AbortSignal.timeout(5_500),
     })
       .then((r) => (r.ok ? r.json() : null))
@@ -589,6 +589,28 @@ export async function buildBroadEdgeUniverse(env) {
         });
       }
     }
+  }
+
+  // Secondary cross-cloud fallback (Supabase Deno/AWS live-intel) when CF-to-CF WAF blocks Worker egress on North American PoPs
+  if (cryptoSymbols.length < 6) {
+    try {
+      const sbResp = await fetch(
+        "https://ocelzaeagahhwmreothi.supabase.co/functions/v1/live-intel?action=universe",
+        {
+          headers: { Accept: "application/json" },
+          signal: AbortSignal.timeout(6_500),
+        }
+      );
+      if (sbResp.ok) {
+        const sbUni = await sbResp.json();
+        for (const inst of sbUni?.instruments || []) {
+          if (inst?.sector === "crypto_spot" && inst?.symbol && !bySymbol.has(inst.symbol)) {
+            cryptoSymbols.push(inst.symbol);
+            bySymbol.set(inst.symbol, inst);
+          }
+        }
+      }
+    } catch (_) {}
   }
 
   const instruments = Array.from(bySymbol.values());
