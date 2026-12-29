@@ -1,72 +1,74 @@
 import { APP_BASE, notifyStore, state } from "./store.js";
 import { $ } from "./utils/format.js";
 
+const ASSET_VER = "?v=4.6.0";
+
 const ROUTE_TABLE = {
   investor: {
     title: "Ticker Research Dossier",
     allowedModes: ["investor", "advanced"],
     hasSymbolParam: true,
-    loader: () => import("./pages/investorPage.js"),
+    loader: () => import(`./pages/investorPage.js${ASSET_VER}`),
   },
   institutions: {
     title: "Live SEC 13F Filings & Factor Disciplines",
     allowedModes: ["investor", "advanced"],
     hasSymbolParam: false,
-    loader: () => import("./pages/institutionsPage.js"),
+    loader: () => import(`./pages/institutionsPage.js${ASSET_VER}`),
   },
   ideas: {
     title: "Live Market Ideas",
     allowedModes: ["investor", "advanced"],
     hasSymbolParam: false,
-    loader: () => import("./pages/ideasPage.js"),
+    loader: () => import(`./pages/ideasPage.js${ASSET_VER}`),
   },
   screener: {
     title: "Cross-Sectional Factor Screener",
     allowedModes: ["advanced", "quant"],
     hasSymbolParam: false,
-    loader: () => import("./pages/screenerPage.js"),
+    loader: () => import(`./pages/screenerPage.js${ASSET_VER}`),
   },
   portfolio: {
     title: "Multi-Asset Markowitz Portfolio Studio",
     allowedModes: ["advanced", "quant"],
     hasSymbolParam: false,
-    loader: () => import("./pages/portfolioPage.js"),
+    loader: () => import(`./pages/portfolioPage.js${ASSET_VER}`),
   },
   terminal: {
     title: "Causal T+1 Quant Terminal",
     allowedModes: ["quant"],
     hasSymbolParam: true,
-    loader: () => import("./pages/terminalPage.js"),
+    loader: () => import(`./pages/terminalPage.js${ASSET_VER}`),
   },
   research: {
     title: "Walk-Forward Optimizer & Friction Attribution",
     allowedModes: ["quant"],
     hasSymbolParam: false,
-    loader: () => import("./pages/researchPage.js"),
+    loader: () => import(`./pages/researchPage.js${ASSET_VER}`),
   },
   broker: {
     title: "Forward Paper Execution Desk",
     allowedModes: ["quant"],
     hasSymbolParam: false,
-    loader: () => import("./pages/brokerPage.js"),
+    loader: () => import(`./pages/brokerPage.js${ASSET_VER}`),
   },
   workspace: {
     title: "Cloud Workspace & Watchlists",
     allowedModes: ["investor", "advanced", "quant"],
     hasSymbolParam: false,
-    loader: () => import("./pages/workspacePage.js"),
+    loader: () => import(`./pages/workspacePage.js${ASSET_VER}`),
   },
   audit: {
     title: "12-Check Quantitative Invariant Audit",
     allowedModes: ["quant"],
     hasSymbolParam: false,
-    loader: () => import("./pages/auditPage.js"),
+    loader: () => import(`./pages/auditPage.js${ASSET_VER}`),
   },
   auth: {
     title: "Cloud Account & Authentication",
     allowedModes: ["investor", "advanced", "quant"],
     hasSymbolParam: false,
-    loader: () => import("./pages/authPage.js"),
+    loader: () => import(`./pages/authPage.js${ASSET_VER}`),
   },
 };
 
