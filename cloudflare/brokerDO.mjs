@@ -42,6 +42,7 @@ export class AutonomousBrokerDO extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.broker = null;
+    this.lastRegisteredRunning = null;
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS desk_meta (
@@ -180,12 +181,20 @@ export class AutonomousBrokerDO extends DurableObject {
           cash: Number(l.cash),
           open_position: openPos,
           trades,
+          pending_order: this.getMeta("pending_order", null),
+          subticks_in_bar: this.getMeta("subticks_in_bar", 0),
+          ticks_processed: this.getMeta("ticks_processed", 0),
+          circuit_breaker_triggered: Boolean(
+            this.getMeta("circuit_breaker_triggered", false)
+          ),
+          max_drawdown_pct: this.getMeta("max_drawdown_pct", 0),
         })
       );
     }
 
     if (running) {
       this.broker.set_running(true);
+      this.lastRegisteredRunning = true;
     }
 
     return this.broker;
@@ -193,49 +202,73 @@ export class AutonomousBrokerDO extends DurableObject {
 
   saveCandlesToSqlite(candles) {
     const trimmed = (candles || []).slice(-260);
-    this.ctx.storage.sql.exec("DELETE FROM desk_candles");
-    for (const c of trimmed) {
-      this.ctx.storage.sql.exec(
-        "INSERT OR REPLACE INTO desk_candles (timestamp, open, high, low, close, volume) VALUES (?, ?, ?, ?, ?, ?)",
-        Math.floor(Number(c.timestamp)),
-        Number(c.open),
-        Number(c.high),
-        Number(c.low),
-        Number(c.close),
-        Number(c.volume || 0)
-      );
-    }
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec("DELETE FROM desk_candles");
+      for (const c of trimmed) {
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO desk_candles (timestamp, open, high, low, close, volume) VALUES (?, ?, ?, ?, ?, ?)",
+          Math.floor(Number(c.timestamp)),
+          Number(c.open),
+          Number(c.high),
+          Number(c.low),
+          Number(c.close),
+          Number(c.volume || 0)
+        );
+      }
+    });
   }
 
   persistSnapshotToSqlite(snap) {
     if (!snap) return;
     const nowSec = Math.floor(Date.now() / 1000);
-    this.setMeta("symbol", snap.symbol);
-    this.setMeta("timeframe", snap.timeframe);
-    this.setMeta("strategy_id", snap.strategy_id);
-    this.setMeta("feed_mode", snap.feed_mode);
-    this.setMeta("speed_multiplier", snap.speed_multiplier);
-    this.setMeta("running", Boolean(snap.running));
-
-    this.ctx.storage.sql.exec(
-      "INSERT OR REPLACE INTO desk_ledger (id, cash, open_position_json, updated_at) VALUES (1, ?, ?, ?)",
-      Number(snap.cash),
-      snap.open_position ? JSON.stringify(snap.open_position) : null,
-      nowSec
-    );
-
-    if (Array.isArray(snap.candles) && snap.candles.length >= 35) {
-      this.saveCandlesToSqlite(snap.candles);
-    }
-
-    this.ctx.storage.sql.exec("DELETE FROM desk_trades");
-    for (const tr of snap.trades || []) {
-      this.ctx.storage.sql.exec(
-        "INSERT OR REPLACE INTO desk_trades (id, trade_json) VALUES (?, ?)",
-        Number(tr.id),
-        JSON.stringify(tr)
+    this.ctx.storage.transactionSync(() => {
+      this.setMeta("symbol", snap.symbol);
+      this.setMeta("timeframe", snap.timeframe);
+      this.setMeta("strategy_id", snap.strategy_id);
+      this.setMeta("feed_mode", snap.feed_mode);
+      this.setMeta("speed_multiplier", snap.speed_multiplier);
+      this.setMeta("running", Boolean(snap.running));
+      this.setMeta("pending_order", snap.pending_order || null);
+      this.setMeta("subticks_in_bar", Number(snap.subticks_in_bar || 0));
+      this.setMeta("ticks_processed", Number(snap.ticks_processed || 0));
+      this.setMeta(
+        "circuit_breaker_triggered",
+        Boolean(snap.circuit_breaker_triggered)
       );
-    }
+      this.setMeta("max_drawdown_pct", Number(snap.max_drawdown_pct || 0));
+
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO desk_ledger (id, cash, open_position_json, updated_at) VALUES (1, ?, ?, ?)",
+        Number(snap.cash),
+        snap.open_position ? JSON.stringify(snap.open_position) : null,
+        nowSec
+      );
+
+      if (Array.isArray(snap.candles) && snap.candles.length >= 35) {
+        const trimmed = snap.candles.slice(-260);
+        this.ctx.storage.sql.exec("DELETE FROM desk_candles");
+        for (const c of trimmed) {
+          this.ctx.storage.sql.exec(
+            "INSERT OR REPLACE INTO desk_candles (timestamp, open, high, low, close, volume) VALUES (?, ?, ?, ?, ?, ?)",
+            Math.floor(Number(c.timestamp)),
+            Number(c.open),
+            Number(c.high),
+            Number(c.low),
+            Number(c.close),
+            Number(c.volume || 0)
+          );
+        }
+      }
+
+      this.ctx.storage.sql.exec("DELETE FROM desk_trades");
+      for (const tr of snap.trades || []) {
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO desk_trades (id, trade_json) VALUES (?, ?)",
+          Number(tr.id),
+          JSON.stringify(tr)
+        );
+      }
+    });
   }
 
   enrichSnapshot(rawSnap) {
@@ -285,27 +318,28 @@ export class AutonomousBrokerDO extends DurableObject {
 
   async syncActiveDeskRegistry(deskId, isRunning) {
     if (!this.env.OXIDE_INTEL_KV || !deskId) return;
+    const nextState = Boolean(isRunning);
+    if (this.lastRegisteredRunning === nextState) return;
+    this.lastRegisteredRunning = nextState;
     try {
-      const raw = (await this.env.OXIDE_INTEL_KV.get("active_desks:v1", "json")) || [];
-      const set = new Set(Array.isArray(raw) ? raw : []);
-      if (isRunning) set.add(deskId);
-      else set.delete(deskId);
-      await this.env.OXIDE_INTEL_KV.put(
-        "active_desks:v1",
-        JSON.stringify(Array.from(set).slice(0, 100))
-      );
+      const perDeskKey = `active_desk:v2:${deskId}`;
+      if (nextState) {
+        await this.env.OXIDE_INTEL_KV.put(perDeskKey, "1", { expirationTtl: 86400 });
+      } else {
+        await this.env.OXIDE_INTEL_KV.delete(perDeskKey);
+      }
     } catch (_) {}
   }
 
-  async scheduleOrCancelAlarm(snap) {
+  async scheduleOrCancelAlarm(snap, syncRegistry = false) {
     const deskId = this.getMeta("desk_id", "default");
     if (snap.running) {
       const delay = this.computeNextAlarmDelayMs(snap);
       await this.ctx.storage.setAlarm(Date.now() + delay);
-      await this.syncActiveDeskRegistry(deskId, true);
+      if (syncRegistry) await this.syncActiveDeskRegistry(deskId, true);
     } else {
       await this.ctx.storage.deleteAlarm();
-      await this.syncActiveDeskRegistry(deskId, false);
+      if (syncRegistry) await this.syncActiveDeskRegistry(deskId, false);
     }
   }
 
@@ -357,7 +391,15 @@ export class AutonomousBrokerDO extends DurableObject {
       const sym = String(payload.symbol || this.getMeta("symbol", "")).trim().toUpperCase();
       const tf = payload.timeframe || this.getMeta("timeframe", "1h");
       const strat = payload.strategy_id || this.getMeta("strategy_id", "regime_ensemble");
-      const ds = await loadEdgeMarketCandles(wasm, sym, tf, 200, 0);
+      const ds = await loadEdgeMarketCandles(
+        wasm,
+        sym,
+        tf,
+        200,
+        0,
+        null,
+        payload.twelve_data_key
+      );
       this.setMeta("data_source", ds.source);
       rawSnap = JSON.parse(
         broker.reload_market(
@@ -406,7 +448,10 @@ export class AutonomousBrokerDO extends DurableObject {
     }
 
     this.persistSnapshotToSqlite(rawSnap);
-    await this.scheduleOrCancelAlarm(rawSnap);
+    await this.scheduleOrCancelAlarm(
+      rawSnap,
+      action === "start" || action === "pause" || action === "reset"
+    );
     const enriched = this.enrichSnapshot(rawSnap);
     this.broadcastSnapshot(enriched);
     return enriched;
@@ -440,7 +485,7 @@ export class AutonomousBrokerDO extends DurableObject {
     this.persistSnapshotToSqlite(nextSnap);
     const enriched = this.enrichSnapshot(nextSnap);
     this.broadcastSnapshot(enriched);
-    await this.scheduleOrCancelAlarm(nextSnap);
+    await this.scheduleOrCancelAlarm(nextSnap, false);
   }
 
   async fetch(request) {
@@ -498,7 +543,19 @@ export class AutonomousBrokerDO extends DurableObject {
 
   async webSocketClose(ws, code, reason) {
     try {
-      ws.close(code, reason || "Closing session");
+      if (
+        typeof code === "number" &&
+        code >= 1000 &&
+        code < 5000 &&
+        code !== 1004 &&
+        code !== 1005 &&
+        code !== 1006 &&
+        code !== 1015
+      ) {
+        ws.close(code, reason || "Closing session");
+      } else {
+        ws.close();
+      }
     } catch (_) {}
   }
 

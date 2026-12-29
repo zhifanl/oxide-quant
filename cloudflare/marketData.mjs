@@ -120,6 +120,7 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
           },
         });
         if (ctx) ctx.waitUntil(caches.default.put(cacheReq, toCache));
+        else await caches.default.put(cacheReq, toCache).catch(() => {});
         return { data: kvVal, status: 200, cacheStatus: "HIT-KV", kvKey };
       }
     } catch (_) {}
@@ -167,22 +168,33 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
         "Cache-Control": `public, max-age=${edgeMaxAge}`,
       },
     });
+    const writes = [caches.default.put(cacheReq, toCache).catch(() => {})];
+    if (env.OXIDE_INTEL_KV) {
+      writes.push(
+        env.OXIDE_INTEL_KV.put(kvKey, JSON.stringify(data), {
+          expirationTtl: kvTtl,
+        }).catch(() => {})
+      );
+    }
     if (ctx) {
-      ctx.waitUntil(caches.default.put(cacheReq, toCache));
-      if (env.OXIDE_INTEL_KV) {
-        ctx.waitUntil(
-          env.OXIDE_INTEL_KV.put(kvKey, JSON.stringify(data), {
-            expirationTtl: kvTtl,
-          })
-        );
-      }
+      ctx.waitUntil(Promise.all(writes));
+    } else {
+      await Promise.all(writes);
     }
   }
 
   return { data, status, cacheStatus: "MISS", kvKey };
 }
 
-export async function loadEdgeMarketCandles(wasm, symbol, timeframe = "1d", limit = 400, seed = 0) {
+export async function loadEdgeMarketCandles(
+  wasm,
+  symbol,
+  timeframe = "1d",
+  limit = 400,
+  seed = 0,
+  ctx = null,
+  twelveDataKey = ""
+) {
   const upper = String(symbol || "").trim().toUpperCase() || "STRESS-REGIME";
   const nowSec = Math.floor(Date.now() / 1000);
 
@@ -287,7 +299,59 @@ export async function loadEdgeMarketCandles(wasm, symbol, timeframe = "1d", limi
       } catch (_) {}
     }
   } else {
-    try {
+    const tdKey = String(twelveDataKey || "").trim();
+    if (tdKey) {
+      try {
+        const cleanSym = normalizeCnbcEquitySymbol(upper);
+        const tdIv =
+          timeframe === "15m"
+            ? "15min"
+            : timeframe === "1h"
+            ? "1h"
+            : timeframe === "4h"
+            ? "4h"
+            : timeframe === "1w"
+            ? "1week"
+            : "1day";
+        const tdResp = await fetch(
+          `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(
+            cleanSym
+          )}&interval=${tdIv}&outputsize=${Math.min(1000, limit)}&apikey=${encodeURIComponent(
+            tdKey
+          )}`,
+          { signal: AbortSignal.timeout(8_000) }
+        );
+        if (tdResp.ok) {
+          const tdJson = await tdResp.json();
+          if (Array.isArray(tdJson?.values) && tdJson.values.length >= 35) {
+            const candles = dedupSortCandles(
+              tdJson.values.map((v) => ({
+                timestamp: Math.floor(
+                  Date.parse(
+                    v.datetime.includes(" ") ? `${v.datetime}Z` : `${v.datetime}T00:00:00Z`
+                  ) / 1000
+                ),
+                open: parseFloat(v.open),
+                high: parseFloat(v.high),
+                low: parseFloat(v.low),
+                close: parseFloat(v.close),
+                volume: parseFloat(v.volume || 0),
+              }))
+            ).slice(-limit);
+            if (candles.length >= 35) {
+              dataset = {
+                symbol: upper,
+                timeframe,
+                source: "Twelve Data API -> Cloudflare Edge Rust-WASM",
+                candles,
+              };
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!dataset) try {
       const cnbcSym = normalizeCnbcEquitySymbol(upper);
       const isMutualFund = upper.length === 5 && upper.endsWith("X");
       const effectiveTf = isMutualFund && timeframe !== "1w" ? "1d" : timeframe;
@@ -357,8 +421,8 @@ export async function loadEdgeMarketCandles(wasm, symbol, timeframe = "1d", limi
       candles: fallback,
     };
   } else {
-    try {
-      await caches.default.put(
+    const cachePut = caches.default
+      .put(
         cacheReq,
         new Response(JSON.stringify(dataset), {
           headers: {
@@ -366,8 +430,10 @@ export async function loadEdgeMarketCandles(wasm, symbol, timeframe = "1d", limi
             "Cache-Control": "public, max-age=45",
           },
         })
-      );
-    } catch (_) {}
+      )
+      .catch(() => {});
+    if (ctx) ctx.waitUntil(cachePut);
+    else await cachePut;
   }
 
   return dataset;
@@ -426,7 +492,7 @@ export async function fetchLiveSpotQuote(symbol) {
   return null;
 }
 
-export async function fetchEdgeFundamentals(symbol) {
+export async function fetchEdgeFundamentals(symbol, ctx = null) {
   const upper = String(symbol || "").trim().toUpperCase();
   if (!upper || upper.startsWith("STRESS-") || isCryptoSymbol(upper)) {
     return { symbol: upper };
@@ -474,15 +540,19 @@ export async function fetchEdgeFundamentals(symbol) {
           next_earnings_date: parseCleanString(ev.next_earnings_date),
           div_ex_date: parseCleanString(ev.div_ex_date),
         };
-        await caches.default.put(
-          cacheReq,
-          new Response(JSON.stringify(snap), {
-            headers: {
-              "Content-Type": "application/json",
-              "Cache-Control": "public, max-age=120",
-            },
-          })
-        );
+        const cachePut = caches.default
+          .put(
+            cacheReq,
+            new Response(JSON.stringify(snap), {
+              headers: {
+                "Content-Type": "application/json",
+                "Cache-Control": "public, max-age=120",
+              },
+            })
+          )
+          .catch(() => {});
+        if (ctx) ctx.waitUntil(cachePut);
+        else await cachePut;
         return snap;
       }
     }
@@ -490,7 +560,7 @@ export async function fetchEdgeFundamentals(symbol) {
   return { symbol: upper };
 }
 
-export async function fetchEdgeNews(symbol, companyName = "") {
+export async function fetchEdgeNews(symbol, companyName = "", ctx = null) {
   const upper = String(symbol || "").trim().toUpperCase();
   if (!upper || upper.startsWith("STRESS-")) return [];
   const cacheReq = new Request(
@@ -530,8 +600,8 @@ export async function fetchEdgeNews(symbol, companyName = "") {
   } catch (_) {}
 
   const finalNews = articles.slice(0, 6);
-  try {
-    await caches.default.put(
+  const cachePut = caches.default
+    .put(
       cacheReq,
       new Response(JSON.stringify(finalNews), {
         headers: {
@@ -539,7 +609,9 @@ export async function fetchEdgeNews(symbol, companyName = "") {
           "Cache-Control": "public, max-age=180",
         },
       })
-    );
-  } catch (_) {}
+    )
+    .catch(() => {});
+  if (ctx) ctx.waitUntil(cachePut);
+  else await cachePut;
   return finalNews;
 }

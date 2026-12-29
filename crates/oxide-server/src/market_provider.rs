@@ -123,8 +123,35 @@ pub async fn fetch_live_universe(client: &reqwest::Client) -> LiveUniversePayloa
     LiveUniversePayload::default()
 }
 
+fn sanitize_market_symbol(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .to_uppercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '^' | '='))
+        .take(16)
+        .collect();
+    if cleaned.is_empty() {
+        "STRESS-REGIME".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn percent_encode_param(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() * 2);
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 fn normalize_cnbc_equity_symbol(symbol: &str) -> String {
-    let upper = symbol.trim().to_uppercase();
+    let upper = sanitize_market_symbol(symbol);
     if upper.ends_with("-USD") || upper.starts_with("STRESS-") {
         upper
     } else {
@@ -145,7 +172,7 @@ pub async fn load_market_candles(
     twelve_data_key: Option<&str>,
 ) -> MarketDataset {
     let limit = limit.clamp(120, 750);
-    let upper = symbol.trim().to_uppercase();
+    let upper = sanitize_market_symbol(symbol);
     let now_ts = Utc::now().timestamp();
     let sector = infer_sector_for_symbol(&upper);
 
@@ -399,10 +426,11 @@ async fn fetch_binance_vision_candles(
 }
 
 fn to_binance_pair(symbol: &str) -> String {
-    if let Some(base) = symbol.strip_suffix("-USD") {
+    let clean = sanitize_market_symbol(symbol);
+    if let Some(base) = clean.strip_suffix("-USD") {
         format!("{base}USDT")
     } else {
-        symbol.replace('-', "")
+        clean.replace('-', "")
     }
 }
 
@@ -412,6 +440,7 @@ async fn fetch_coinbase_candles(
     timeframe: &str,
     limit: usize,
 ) -> Result<Vec<Candle>, String> {
+    let safe_sym = sanitize_market_symbol(symbol);
     let granularity = timeframe_to_seconds(timeframe);
     let now = Utc::now();
     let mut all_rows: Vec<[f64; 6]> = Vec::with_capacity(limit);
@@ -421,7 +450,7 @@ async fn fetch_coinbase_candles(
         let batch_end = now - Duration::seconds(granularity * 300 * b as i64);
         let batch_start = batch_end - Duration::seconds(granularity * 300);
         let url = format!(
-            "https://api.exchange.coinbase.com/products/{symbol}/candles?granularity={granularity}&start={}&end={}",
+            "https://api.exchange.coinbase.com/products/{safe_sym}/candles?granularity={granularity}&start={}&end={}",
             batch_start.to_rfc3339(),
             batch_end.to_rfc3339()
         );
@@ -490,9 +519,10 @@ async fn fetch_twelve_data_candles(
         "4h" | "6h" => "4h",
         _ => "1day",
     };
-    let clean_sym = normalize_cnbc_equity_symbol(symbol);
+    let clean_sym = percent_encode_param(&normalize_cnbc_equity_symbol(symbol));
+    let safe_key = percent_encode_param(api_key.trim());
     let url = format!(
-        "https://api.twelvedata.com/time_series?symbol={clean_sym}&interval={interval}&outputsize={limit}&apikey={api_key}"
+        "https://api.twelvedata.com/time_series?symbol={clean_sym}&interval={interval}&outputsize={limit}&apikey={safe_key}"
     );
     let resp = client
         .get(&url)
@@ -546,7 +576,7 @@ struct CoinbaseTicker {
 }
 
 pub async fn fetch_live_spot_price(client: &reqwest::Client, symbol: &str) -> Result<f64, String> {
-    let upper = symbol.to_uppercase();
+    let upper = sanitize_market_symbol(symbol);
     let sector = infer_sector_for_symbol(&upper);
 
     if sector == AssetSector::CryptoSpot {
@@ -641,7 +671,7 @@ pub async fn fetch_fundamental_snapshot(
     client: &reqwest::Client,
     symbol: &str,
 ) -> FundamentalSnapshot {
-    let upper = symbol.trim().to_uppercase();
+    let upper = sanitize_market_symbol(symbol);
     if upper.starts_with("STRESS-") || upper.ends_with("-USD") || upper.ends_with("USDT") {
         return FundamentalSnapshot {
             symbol: upper,

@@ -596,6 +596,10 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     },
 
     unmount() {
+      if (state.wlSearchDebounceTimer) {
+        clearTimeout(state.wlSearchDebounceTimer);
+        state.wlSearchDebounceTimer = null;
+      }
       if (unsubStore) unsubStore();
     },
   };

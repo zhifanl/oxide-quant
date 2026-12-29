@@ -306,8 +306,7 @@ export function createPageController({ navigateTo }) {
     if (!snap.trades?.length) {
       trTbody.innerHTML = `<tr><td colspan="4" class="empty-cell">No closed session trades yet.</td></tr>`;
     } else {
-      trTbody.innerHTML = [...snap.trades]
-        .reverse()
+      trTbody.innerHTML = snap.trades
         .map((t) => {
           const cls = t.net_pnl >= 0 ? "positive" : "negative";
           return `
@@ -419,7 +418,7 @@ export function createPageController({ navigateTo }) {
         });
       });
 
-      if (state.isCloudflareEdge) {
+      if (state.edgeCapabilities?.websocket_streaming || state.isCloudflareEdge) {
         connectBrokerWebSocket();
       }
 
@@ -444,7 +443,10 @@ export function createPageController({ navigateTo }) {
     unmount() {
       if (unsubStore) unsubStore();
       if (onResize) window.removeEventListener("resize", onResize);
-      if (state.isCloudflareEdge && !state.liveSnapshot?.running) {
+      if (
+        (state.edgeCapabilities?.websocket_streaming || state.isCloudflareEdge) &&
+        !state.liveSnapshot?.running
+      ) {
         disconnectBrokerWebSocket();
       }
       if (priceChart) {

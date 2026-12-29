@@ -551,7 +551,7 @@ pub fn build_indicators(
     let (kama, efficiency_ratio) =
         compute_kama(&closes, params.fast_ema_period.clamp(8, 25), 2, 30);
     let rolling_vwap = compute_rolling_vwap(candles, params.bollinger_period.max(14));
-    let (hurst_exponent, ou_half_life) = compute_rolling_fractal_metrics(&closes, 64);
+    let (hurst_exponent, ou_half_life) = compute_rolling_fractal_metrics(&closes, 65);
 
     candles
         .iter()

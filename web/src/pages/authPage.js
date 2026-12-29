@@ -40,9 +40,22 @@ export function createPageController({ navigateTo }) {
   async function mountTurnstileWidget() {
     const slot = $("auth-turnstile-slot");
     const wrap = $("auth-turnstile-wrap");
-    if (!slot || !wrap || !state.turnstileSitekey) return;
+    if (
+      !slot ||
+      !wrap ||
+      !state.turnstileSitekey ||
+      !state.edgeCapabilities?.turnstile_siteverify
+    ) {
+      return;
+    }
     const ready = await loadTurnstileScriptOnce();
     if (!ready || !window.turnstile || !$("auth-turnstile-slot")) return;
+    if (turnstileWidgetId != null) {
+      try {
+        window.turnstile.remove(turnstileWidgetId);
+      } catch (_) {}
+      turnstileWidgetId = null;
+    }
     wrap.hidden = false;
     slot.innerHTML = "";
     turnstileWidgetId = window.turnstile.render(slot, {
@@ -53,7 +66,7 @@ export function createPageController({ navigateTo }) {
   }
 
   async function verifyTurnstileIfEnabled() {
-    if (!state.turnstileSitekey || !state.isCloudflareEdge) return;
+    if (!state.turnstileSitekey || !state.edgeCapabilities?.turnstile_siteverify) return;
     const token =
       turnstileWidgetId != null && window.turnstile
         ? window.turnstile.getResponse(turnstileWidgetId)

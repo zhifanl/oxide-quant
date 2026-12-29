@@ -36,23 +36,15 @@ Traditional hobbyist quant platforms split into awkward extremes: either a stati
 Most quantitative web apps re-implement indicators in JavaScript for the browser and Python/Rust for the backend, creating subtle numerical drift between charts, backtests, and live paper orders. OxideQuant enforces a **Single Source of Quantitative Truth**:
 
 ```mermaid
-flowchart TD
-    Core["oxide-core (Pure Rust Crate: Zero I/O, Deterministic Math)"]
-    Wasm["oxide-wasm (wasm-bindgen FFI)"]
-    Browser["Browser WebAssembly (Offline-Capable Client Compute)"]
-    Edge["Cloudflare Worker V8 Isolate (/api/* + SQLite Durable Object)"]
-    Native["oxide-server (Multi-Threaded Tokio + Axum Native Binary)"]
-    SecFeeds["Live Upstream Feeds (SEC EDGAR 13F XML, CNBC Adjusted Bars, Binance/Coinbase)"]
-    Supabase["Supabase Postgres + Auth + RLS (Watchlists, 13F Pins, Portfolios, Ledger)"]
-
-    Core --> Wasm
-    Core --> Native
-    Wasm --> Browser
-    Wasm --> Edge
-    SecFeeds --> Edge
+flowchart LR
+    Core["oxide-core (Pure Rust Crate)"] --> Wasm["oxide-wasm (wasm-bindgen)"]
+    Core --> Native["oxide-server (Tokio + Axum)"]
+    Wasm --> Browser["Browser WebAssembly"]
+    Wasm --> Edge["Cloudflare Worker + SQLite DO"]
+    SecFeeds["Live Feeds (SEC 13F XML, CNBC, Binance/Coinbase)"] --> Edge
     SecFeeds --> Native
     Browser <--> Edge
-    Browser <--> Supabase
+    Browser <--> Supabase["Supabase Postgres + Auth + RLS"]
 ```
 
 - **`crates/oxide-core`** contains **100% of the quantitative math** with zero network or filesystem dependencies.
@@ -81,8 +73,12 @@ Before designing `v4.4`, we audited the leading open-source Rust quantitative tr
 
 - **Why `oxide-core` Works This Way (Non-Negotiable Quantitative Invariants)**:
   1. **Strict `0..=t` Point-in-Time Causality**: Every indicator (`EMA`, Wilder `RMA` RSI/ATR/ADX, Bollinger Bandwidth squeeze, `KAMA` efficiency ratio, rolling `VWAP`, rolling `Hurst` $R/S$, and `OU` half-life) is computed strictly from bars `0..=t`. Our automated audit suite (`validation.rs`) mathematically verifies **prefix invariance**: mutating future bars `t+1..N` produces `0.0` bit-level difference in all signals and indicators up to bar `t`.
-  2. **Causal `T+1` Next-Bar-Open Execution**: Signals emitted at `Bar[T].close` never fill at `Bar[T].close` (the #1 source of fake backtest alpha). Instead, `oxide-core` queues a `PendingOrder` that executes at `Bar[T+1].open` plus commission, half-spread, slippage, and Almgren-Chriss square-root market impact:
-     $$\text{Impact}_{\text{bps}} = \gamma \cdot \sigma_{\text{bar}} \cdot \sqrt{\frac{Q_{\text{order}}}{V_{\text{bar}}}} \times 10^{4}$$
+  2. **Causal `T+1` Next-Bar-Open Execution**: Signals emitted at `Bar[T].close` never fill at `Bar[T].close` (the #1 source of fake backtest alpha). Instead, `oxide-core` queues a `PendingOrder` that executes at `Bar[T+1].open` plus commission, half-spread, slippage, and Almgren-Chriss square-root market impact (referencing causal lagged volume $V_{T}$):
+
+```math
+\text{Impact}_{\text{bps}} = \gamma \cdot \sigma_{T} \cdot \sqrt{\frac{Q_{\text{order}}}{V_{T}}} \times 10^{4}
+```
+
   3. **Overnight Gap-Through-Stop & Pessimistic Intrabar Realism**: If `Bar[T+1].open` gaps below an active stop-loss, the exit fills realistically at the gapped `Open` (plus adverse slippage), never at the Theoretical Stop price. When both `Stop` and `Take-Profit` fall inside the same bar's `[Low, High]` range, the engine pessimistically assumes `Stop` was hit first.
   4. **Orthogonal 8-Strategy & 4-Sizing Architecture**:
      - **8 Causal Alpha Models (`strategies.rs`)**: `Adaptive Regime Ensemble`, `Dual EMA + Macro Regime`, `Bollinger + RSI Reversion`, `Donchian ATR Breakout`, `MACD Volatility Squeeze`, `Kaufman Adaptive (KAMA) Trend`, `Rolling VWAP Institutional Reclaim`, and `Fractal Hurst & OU Regime Filter`.
@@ -145,7 +141,7 @@ oxide-quant/
 Both automated Cloudflare deployment pipelines are pre-configured and committed in this repository:
 
 ### Option A: Native Cloudflare Workers Builds + Automatic PR Previews
-- Uses [`cloudflare.config.ts`](./cloudflare.config.ts) and [`package.json`](./package.json) (`npm run build:wasm`, `npm run deploy:cloudflare`, `npm run preview:cloudflare`).
+- Uses [`cloudflare.config.ts`](./cloudflare.config.ts) and [`package.json`](./package.json) (`Build command: npm run build:wasm`, `Deploy command: npm run deploy:cloudflare`, `Non-production branch deploy command: npm run preview:cloudflare`).
 - A scoped Cloudflare Workers Build Token (**`OxideQuant Workers Builds CI`**) is pre-provisioned on the Cloudflare account.
 - **1-Click Activation**: Open **Cloudflare Dashboard -> Workers & Pages -> `oxide-quant` -> Settings -> Build -> Connect Git repository**, select `zhifanl/oxide-quant`, and approve Cloudflare's GitHub OAuth prompt once. Every push to `main` deploys to production and every Pull Request receives an isolated Preview URL (`https://<branch>-oxide-quant.zhifanli2000.workers.dev`).
 

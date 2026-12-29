@@ -1,5 +1,6 @@
 import { addSymbolToPortfolio } from "../components/shell.js";
 import { executeScreener } from "../services/engine.js";
+import { getInstrumentMeta } from "../services/liveIntel.js";
 import { state, subscribeStore } from "../store.js";
 import { $, escapeHtml, fmtPct, fmtPrice, showToast } from "../utils/format.js";
 
@@ -17,7 +18,9 @@ export function createPageController({ navigateTo }) {
 
     const tbody = $("screener-tbody");
     const filtered = rep.rows.filter((r) => {
-      if (state.screenerUniverseFilter === "EQUITIES") {
+      const sector = getInstrumentMeta(r.symbol)?.sector || "listed_equity";
+      const f = state.screenerUniverseFilter;
+      if (f === "EQUITIES") {
         if (
           r.universe === "Mutual Funds" ||
           r.universe === "Passive ETFs" ||
@@ -26,9 +29,24 @@ export function createPageController({ navigateTo }) {
         ) {
           return false;
         }
-      } else if (state.screenerUniverseFilter === "Bond & Commodity ETFs") {
-        if (r.universe !== "Bond & Commodity ETFs") return false;
-      } else if (state.screenerUniverseFilter !== "ALL" && r.universe !== state.screenerUniverseFilter) {
+      } else if (f === "TECH_SEMIS") {
+        if (sector !== "information_technology" && sector !== "technology_semis") return false;
+      } else if (f === "HEALTH_FIN") {
+        if (sector !== "healthcare" && sector !== "financials") return false;
+      } else if (f === "REAL_CONS_IND") {
+        if (
+          sector !== "consumer" &&
+          sector !== "industrials_energy" &&
+          sector !== "communication_utilities" &&
+          sector !== "real_estate_materials"
+        ) {
+          return false;
+        }
+      } else if (f === "Bond & Commodity ETFs") {
+        if (r.universe !== "Bond & Commodity ETFs" && sector !== "fixed_income_commodity") {
+          return false;
+        }
+      } else if (f !== "ALL" && r.universe !== f) {
         return false;
       }
       if (state.screenerSignalFilter === "ACTIONABLE" && r.signal_badge === "NEUTRAL") {
@@ -38,7 +56,7 @@ export function createPageController({ navigateTo }) {
     });
 
     if (!filtered.length) {
-      tbody.innerHTML = `<tr><td colspan="15" class="empty-cell">No scanned securities match the selected filter.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="16" class="empty-cell">No scanned securities match the selected filter.</td></tr>`;
       return;
     }
 
@@ -67,6 +85,7 @@ export function createPageController({ navigateTo }) {
         <td class="num-col">${r.rsi_14.toFixed(1)}</td>
         <td class="num-col">${r.adx_14.toFixed(1)}</td>
         <td class="num-col">${(r.hurst_exponent ?? 0.5).toFixed(2)}</td>
+        <td class="num-col">${(r.efficiency_ratio ?? 0.35).toFixed(2)}</td>
         <td>${escapeHtml(r.regime_label)}</td>
         <td><span class="badge ${badgeCls}">${escapeHtml(r.signal_badge)}</span></td>
         <td class="num-col ${r.composite_alpha_score >= 0 ? "positive" : "negative"}" style="font-weight:700">${r.composite_alpha_score >= 0 ? "+" : ""}${r.composite_alpha_score.toFixed(1)}</td>
@@ -115,10 +134,13 @@ export function createPageController({ navigateTo }) {
 
           <div class="surface-card">
             <div class="card-header">
-              <div class="seg-control compact" id="screener-univ-filter">
+              <div class="seg-control compact" id="screener-univ-filter" style="flex-wrap:wrap">
                 ${[
                   ["ALL", "All 12 Categories"],
-                  ["EQUITIES", "Listed Equities"],
+                  ["EQUITIES", "All Equities"],
+                  ["TECH_SEMIS", "Tech & Semis"],
+                  ["HEALTH_FIN", "Healthcare & Financials"],
+                  ["REAL_CONS_IND", "Consumer, Energy & REITs"],
                   ["Passive ETFs", "Equity ETFs"],
                   ["Bond & Commodity ETFs", "Bonds & Commodities"],
                   ["Mutual Funds", "Mutual Funds"],
@@ -143,11 +165,11 @@ export function createPageController({ navigateTo }) {
                   <tr>
                     <th>Rank</th><th>Symbol</th><th>Security &amp; Universe</th>
                     <th class="num-col">Last Price</th><th class="num-col">1D %</th><th class="num-col">20D %</th><th class="num-col">60D %</th>
-                    <th class="num-col">Ann. Vol</th><th class="num-col">RSI 14</th><th class="num-col">ADX 14</th><th class="num-col">Hurst H</th>
+                    <th class="num-col">Ann. Vol</th><th class="num-col">RSI 14</th><th class="num-col">ADX 14</th><th class="num-col">Hurst H</th><th class="num-col">Kaufman ER</th>
                     <th>Regime</th><th>Signal State</th><th class="num-col">Alpha Score</th><th>Actions</th>
                   </tr>
                 </thead>
-                <tbody id="screener-tbody"><tr><td colspan="15" class="empty-cell">Scanning cross-asset factor universe...</td></tr></tbody>
+                <tbody id="screener-tbody"><tr><td colspan="16" class="empty-cell">Scanning cross-asset factor universe...</td></tr></tbody>
               </table>
             </div>
           </div>

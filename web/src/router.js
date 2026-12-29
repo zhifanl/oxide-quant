@@ -57,7 +57,7 @@ const ROUTE_TABLE = {
     loader: () => import("./pages/workspacePage.js"),
   },
   audit: {
-    title: "8-Check Quantitative Invariant Audit",
+    title: "12-Check Quantitative Invariant Audit",
     allowedModes: ["quant"],
     hasSymbolParam: false,
     loader: () => import("./pages/auditPage.js"),

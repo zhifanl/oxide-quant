@@ -9,7 +9,7 @@ use crate::types::{
     ValidationCheckResult,
 };
 
-/// Run all 8 industry-standard quantitative engine validation audits:
+/// Run all 12 industry-standard quantitative engine validation audits:
 /// 1. Strict Causality / Zero Look-Ahead Invariant (truncation vs future shock mutation)
 /// 2. T+1 Next-Bar Open Execution Timing Audit (`entry_time > signal_time` on 100% of trades)
 /// 3. Double-Entry Capital Conservation Invariant (`equity == initial + sum(net_pnl) + unrealized`)
@@ -17,7 +17,11 @@ use crate::types::{
 /// 5. Gap-Down Stop Slippage Realism (stop fill honors adverse gap open below stop price)
 /// 6. Flat-Market Indicator & Zero-Drift Convergence (`SMA == EMA == P`, `ATR == 0`, `Return == 0`)
 /// 7. Asset-Class Annualization Convention (`252` US Equity days vs `365.25` 24/7 Crypto days)
-/// 8. Multiple-Testing Deflated Sharpe Penalty (`DSR < PSR` for K = 5 strategy trials)
+/// 8. Multiple-Testing Deflated Sharpe Penalty (`DSR < PSR` for K = 8 strategy trials)
+/// 9. Kaufman Adaptive Efficiency Ratio Monotonicity (`ER_trend > ER_noise`)
+/// 10. Fractal Hurst Regime Discrimination (`H_trend > H_mean_reverting`)
+/// 11. Coherent Tail-Risk Ordering (`|CVaR_95| >= |VaR_95| >= 0`)
+/// 12. Omega Gain/Loss Accounting Identity (`Omega > 1 <=> mean_return > Rf`)
 pub fn run_engine_validation_suite() -> EngineValidationReport {
     let checks = vec![
         check_strict_causality(),

@@ -42,12 +42,16 @@ pub fn calculate_position_size_for_mode(
     prior_trades: &[TradeRecord],
     risk: &ExecutionRiskConfig,
 ) -> (f64, f64) {
-    let stop_distance = (atr * stop_atr_multiplier).max(reference_price * 0.004);
-    let stop_loss = (reference_price - stop_distance).max(reference_price * 0.05);
+    let safe_equity = equity.max(1.0);
+    let safe_price = reference_price.max(1e-9);
+    let stop_distance = (atr * stop_atr_multiplier)
+        .max(safe_price * 0.004)
+        .max(1e-9);
+    let stop_loss = (safe_price - stop_distance).max(safe_price * 0.05);
     let fee_rate = (risk.commission_bps / 10_000.0).max(0.0);
     let max_notional =
-        equity * (risk.max_position_pct / 100.0).clamp(0.05, 0.99) / (1.0 + fee_rate);
-    let cap_units = max_notional / reference_price.max(1e-9);
+        safe_equity * (risk.max_position_pct / 100.0).clamp(0.05, 0.99) / (1.0 + fee_rate);
+    let cap_units = max_notional / safe_price;
 
     let raw_units = match risk.position_sizing_mode {
         PositionSizingMode::AtrRiskParity => {
@@ -306,6 +310,11 @@ fn simulate_execution_loop(
         } else {
             ind.atr
         };
+        let prev_volume = if idx > 0 {
+            candles[idx - 1].volume
+        } else {
+            candle.volume
+        };
 
         // STEP 1: Execute orders queued at bar `idx - 1` strictly at `candle.open` (T+1 Open!)
         if let Some(order) = pending_order.take() {
@@ -315,7 +324,7 @@ fn simulate_execution_loop(
                         let exit_impact_bps = estimate_execution_friction_bps(
                             pos.quantity,
                             candle.open,
-                            candle.volume,
+                            prev_volume,
                             prev_atr,
                             risk,
                         );
@@ -358,7 +367,7 @@ fn simulate_execution_loop(
                         let entry_impact_bps = estimate_execution_friction_bps(
                             est_qty,
                             candle.open,
-                            candle.volume,
+                            prev_volume,
                             Some(signal_atr),
                             risk,
                         );
@@ -706,9 +715,14 @@ pub fn compute_performance_metrics(
 
     let bars_per_year = infer_bars_per_year(symbol, candles);
     let n_bars = equity_curve.len().max(1) as f64;
-    let years = (n_bars / bars_per_year).max(1.0 / 365.25);
-    let cagr_pct = if final_equity > 0.0 {
-        ((final_equity / initial_capital).powf(1.0 / years) - 1.0) * 100.0
+    let years = (n_bars / bars_per_year).max(1.0 / 52.0);
+    let cagr_pct = if final_equity > 0.0 && initial_capital > 0.0 {
+        let raw_cagr = ((final_equity / initial_capital.max(1.0)).powf(1.0 / years) - 1.0) * 100.0;
+        if raw_cagr.is_finite() {
+            raw_cagr.clamp(-99.99, 9_999.99)
+        } else {
+            total_return_pct.clamp(-99.99, 9_999.99)
+        }
     } else {
         -100.0
     };
@@ -870,6 +884,8 @@ pub fn compute_performance_metrics(
         let cvar = tail_slice.iter().sum::<f64>() / tail_slice.len() as f64;
         let tail_rat = if q05.abs() > 1e-9 {
             (q95.abs() / q05.abs()).clamp(0.0, 9.99)
+        } else if q95 > 1e-9 {
+            9.99
         } else {
             1.0
         };

@@ -316,8 +316,9 @@ async function main() {
     );
   } else {
     appendStepSummary(
-      `### Cloudflare Edge Bundle Uploaded\n- **Target URL:** [${targetUrl}](${targetUrl})`
+      `### Cloudflare Edge Smoke Verification Failed\n- **Target URL:** [${targetUrl}](${targetUrl})`
     );
+    throw new Error(`Post-deploy smoke check (/api/health + /api/validate) failed on ${targetUrl}`);
   }
 }
 

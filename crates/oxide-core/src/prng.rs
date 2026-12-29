@@ -52,7 +52,7 @@ impl DeterministicRng {
         if upper_exclusive <= 1 {
             0
         } else {
-            (self.next_u64() as usize) % upper_exclusive
+            (self.next_u64() % (upper_exclusive as u64)) as usize
         }
     }
 

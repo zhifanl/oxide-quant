@@ -533,13 +533,19 @@ async function buildLiveMarketUniverse(): Promise<Record<string, unknown>> {
     "Balanced Fund",
   ];
 
-  const [secCompanies, binanceResp, ...symBatches] = await Promise.all([
+  const [secCompanies, binanceResp, coinbaseResp, ...symBatches] = await Promise.all([
     getLiveSecListedCompanies().catch(() => [] as SecTickerEntry[]),
     fetch("https://data-api.binance.vision/api/v3/ticker/24hr", {
       signal: AbortSignal.timeout(5500),
     })
       .then((r) => (r.ok ? r.json() : []))
       .catch(() => []),
+    fetch("https://api.coinbase.com/api/v3/brokerage/market/products?product_type=SPOT&limit=80", {
+      headers: BROWSER_HEADERS,
+      signal: AbortSignal.timeout(5500),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null),
     ...discoveryPrefixes.map((q) => cnbcSymLookup(q, 14)),
   ]);
 
@@ -638,6 +644,41 @@ async function buildLiveMarketUniverse(): Promise<Record<string, unknown>> {
           sector: "crypto_spot",
           sector_label: "Digital Assets (24/7)",
           provider: "Binance Vision + Coinbase Live Feed",
+          trading_days_per_year: 365.25,
+        });
+      }
+    }
+  }
+
+  if (cryptoSymbols.length < 6 && Array.isArray(coinbaseResp?.products)) {
+    const cbUsd = (coinbaseResp.products as Array<Record<string, unknown>>)
+      .filter((p) => {
+        if (p?.quote_currency_id !== "USD" || p?.is_disabled || p?.trading_disabled) return false;
+        const px = Number(p?.price ?? 0);
+        const qv = Number(p?.approximate_quote_24h_volume ?? 0);
+        if (!(px > 0 && qv > 5_000_000)) return false;
+        if (px >= 0.96 && px <= 1.04) return false;
+        return true;
+      })
+      .sort(
+        (a, b) =>
+          Number(b.approximate_quote_24h_volume ?? 0) - Number(a.approximate_quote_24h_volume ?? 0)
+      )
+      .slice(0, 18);
+
+    for (const p of cbUsd) {
+      const pair = String(p.product_id ?? "").trim().toUpperCase();
+      const base = String(p.base_currency_id ?? pair.replace("-USD", ""));
+      if (pair && !bySymbol.has(pair)) {
+        cryptoSymbols.push(pair);
+        bySymbol.set(pair, {
+          symbol: pair,
+          name: `${String(p.base_name ?? base)} / USD Live Spot`,
+          universe: "Crypto Spot",
+          issuer_or_industry: `24h Vol $${(Number(p.approximate_quote_24h_volume ?? 0) / 1e6).toFixed(0)}M`,
+          sector: "crypto_spot",
+          sector_label: "Digital Assets (24/7)",
+          provider: "Coinbase Spot Exchange Live Feed",
           trading_days_per_year: 365.25,
         });
       }

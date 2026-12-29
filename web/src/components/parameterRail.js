@@ -99,7 +99,7 @@ export function mountParameterRail(sidebarEl, onRunBacktest) {
         <div class="disclosure-body">
           <label class="field-label" for="input-csv-file">Custom OHLCV CSV File</label>
           <input type="file" id="input-csv-file" accept=".csv,text/csv" class="file-control" />
-          <label class="field-label mt-8" for="input-td-key">Optional Twelve Data Key (Browser-Only)</label>
+          <label class="field-label mt-8" for="input-td-key">Optional Twelve Data Key (BYOK)</label>
           <input type="password" id="input-td-key" class="text-input" value="${escapeHtml(state.twelveDataKey)}" placeholder="Optional API key for global feeds" />
         </div>
       </details>

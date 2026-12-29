@@ -121,6 +121,8 @@ pub struct InvestorDossierReport {
     pub hurst_exponent: f64,
     #[serde(default)]
     pub half_life_bars: f64,
+    #[serde(default)]
+    pub efficiency_ratio: f64,
     pub regime_label: String,
     pub high_52w: f64,
     pub low_52w: f64,
@@ -150,7 +152,7 @@ pub fn build_investor_dossier(
 }
 
 /// Synthesizes live OHLCV technicals, live fundamental ratios, Seeking Alpha-style A+..F factor grades,
-/// live news catalyst sentiment, actionable price zones, and 6 pure quantitative factor disciplines.
+/// live news catalyst sentiment, actionable price zones, and 10 pure quantitative factor disciplines.
 /// Holds strictly zero hardcoded stock tickers, institution names, or investor names.
 pub fn build_investor_dossier_with_source(
     symbol: &str,
@@ -217,11 +219,16 @@ pub fn build_investor_dossier_with_source(
     let ann_days: f64 = if is_crypto { 365.25 } else { 252.0 };
 
     let n = candles.len();
-    let last_price = candles.last().map(|c| c.close).unwrap_or(100.0);
+    let last_price = candles
+        .last()
+        .map(|c| c.close)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(100.0);
+    let safe_last = last_price.max(1e-9);
     let prev_1 = if n >= 2 {
         candles[n - 2].close.max(1e-9)
     } else {
-        last_price
+        safe_last
     };
     let prev_20 = if n >= 21 {
         candles[n - 21].close.max(1e-9)
@@ -229,7 +236,7 @@ pub fn build_investor_dossier_with_source(
         candles
             .first()
             .map(|c| c.close.max(1e-9))
-            .unwrap_or(last_price)
+            .unwrap_or(safe_last)
     };
     let prev_60 = if n >= 61 {
         candles[n - 61].close.max(1e-9)
@@ -237,7 +244,7 @@ pub fn build_investor_dossier_with_source(
         candles
             .first()
             .map(|c| c.close.max(1e-9))
-            .unwrap_or(last_price)
+            .unwrap_or(safe_last)
     };
     let prev_252 = if n >= 252 {
         candles[n - 252].close.max(1e-9)
@@ -245,7 +252,7 @@ pub fn build_investor_dossier_with_source(
         candles
             .first()
             .map(|c| c.close.max(1e-9))
-            .unwrap_or(last_price)
+            .unwrap_or(safe_last)
     };
 
     let day_change_pct = ((last_price / prev_1) - 1.0) * 100.0;
@@ -316,6 +323,7 @@ pub fn build_investor_dossier_with_source(
     let closes_vec: Vec<f64> = candles.iter().map(|c| c.close).collect();
     let hurst_val = estimate_hurst_exponent(&closes_vec);
     let half_life_val = estimate_ou_half_life(&closes_vec);
+    let er_val = last_ind.and_then(|i| i.efficiency_ratio).unwrap_or(0.35);
 
     let sma_50_series: Vec<(i64, f64)> = indicators
         .iter()
@@ -595,6 +603,7 @@ pub fn build_investor_dossier_with_source(
         adx_14: round2(adx),
         hurst_exponent: round2(hurst_val),
         half_life_bars: round2(half_life_val),
+        efficiency_ratio: round2(er_val),
         regime_label: regime.label().to_string(),
         high_52w: round2(high_52w),
         low_52w: round2(low_52w),

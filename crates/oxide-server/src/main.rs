@@ -12,7 +12,7 @@ use assets::{
 };
 use axum::{
     extract::State,
-    http::StatusCode,
+    http::{HeaderValue, Method, StatusCode},
     middleware as axum_mw,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -52,7 +52,10 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinSet;
-use tower_http::{compression::CompressionLayer, cors::CorsLayer};
+use tower_http::{
+    compression::CompressionLayer,
+    cors::{AllowOrigin, CorsLayer},
+};
 use ws_broker::{api_live_control, api_live_status, api_live_ws};
 
 #[derive(Serialize)]
@@ -206,8 +209,6 @@ struct TurnstileVerifyRequest {
     cf_turnstile_response: String,
     #[serde(default)]
     token: String,
-    #[serde(default = "default_turnstile_action")]
-    action: String,
 }
 
 fn default_timeframe() -> String {
@@ -224,9 +225,6 @@ fn default_objective() -> OptimizationObjective {
 }
 fn default_alloc_mode() -> PortfolioAllocationMode {
     PortfolioAllocationMode::InverseVolatility
-}
-fn default_turnstile_action() -> String {
-    "auth_submit".to_string()
 }
 
 async fn resolve_symbol_or_live_default(client: &reqwest::Client, requested: &str) -> String {
@@ -344,7 +342,26 @@ async fn main() {
             security_and_telemetry_middleware,
         ))
         .layer(CompressionLayer::new())
-        .layer(CorsLayer::permissive())
+        .layer(
+            CorsLayer::new()
+                .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+                .allow_headers([
+                    axum::http::header::CONTENT_TYPE,
+                    axum::http::header::AUTHORIZATION,
+                    axum::http::HeaderName::from_static("x-oxide-desk"),
+                    axum::http::HeaderName::from_static("x-turnstile-token"),
+                ])
+                .allow_origin(AllowOrigin::predicate(|origin: &HeaderValue, _| {
+                    let Ok(s) = origin.to_str() else {
+                        return false;
+                    };
+                    s.starts_with("http://localhost:")
+                        || s.starts_with("http://127.0.0.1:")
+                        || s == "https://oxide-quant.zhifanli2000.workers.dev"
+                        || s == "https://zhifanl.github.io"
+                        || s.ends_with(".zhifanli2000.workers.dev")
+                })),
+        )
         .with_state(app_state);
 
     let env_port = std::env::var("PORT")
@@ -469,16 +486,17 @@ async fn api_health() -> Json<HealthResponse> {
     let has_secret = std::env::var("TURNSTILE_SECRET")
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
+    let ts_enabled = sitekey.is_some() && has_secret;
     Json(HealthResponse {
         status: "ok",
         engine: "oxide-server-native",
         version: env!("CARGO_PKG_VERSION"),
-        turnstile_sitekey: sitekey.clone(),
+        turnstile_sitekey: if ts_enabled { sitekey } else { None },
         capabilities: HealthCapabilities {
             durable_object_sqlite_24_7: true,
             websocket_streaming: true,
             kv_13f_cache: true,
-            turnstile_siteverify: sitekey.is_some() && has_secret,
+            turnstile_siteverify: ts_enabled,
         },
     })
 }
@@ -549,6 +567,17 @@ async fn api_turnstile_verify(
         )
             .into_response();
     };
+    if !r.status().is_success() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "verified": false,
+                "reason": "siteverify_upstream_http_error",
+                "error_codes": [],
+            })),
+        )
+            .into_response();
+    }
 
     let Ok(body) = r.json::<serde_json::Value>().await else {
         return (
@@ -570,7 +599,7 @@ async fn api_turnstile_verify(
         .cloned()
         .unwrap_or_else(|| serde_json::json!([]));
 
-    if !success || action != req.action || !allowed_hosts.contains(hostname) {
+    if !success || action != "auth_submit" || !allowed_hosts.contains(hostname) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({
@@ -618,15 +647,21 @@ async fn api_investor_dossier(
     let sym = resolve_symbol_or_live_default(&state.http_client, &req.symbol).await;
     let lim = req.limit.clamp(160, 750);
 
-    if let Some(candles) = req.custom_candles.filter(|c| c.len() >= 30) {
+    if let Some(mut candles) = req.custom_candles.filter(|c| c.len() >= 30) {
+        if candles.len() > 2_500 {
+            candles = candles.split_off(candles.len() - 2_500);
+        }
         let fund = fetch_fundamental_snapshot(&state.http_client, &sym).await;
         let news = fetch_ticker_news(&state.http_client, &sym, fund.name.as_deref()).await;
         let src = req
             .custom_source
             .unwrap_or_else(|| "Imported OHLCV CSV".to_string());
-        return Json(build_investor_dossier_with_source(
-            &sym, &src, &candles, &fund, &news,
-        ));
+        let rep = tokio::task::spawn_blocking(move || {
+            build_investor_dossier_with_source(&sym, &src, &candles, &fund, &news)
+        })
+        .await
+        .expect("dossier task");
+        return Json(rep);
     }
 
     let (dataset, fund) = tokio::join!(
@@ -652,7 +687,10 @@ async fn api_investor_dossier(
 }
 
 async fn api_validate() -> Json<EngineValidationReport> {
-    Json(run_engine_validation_suite())
+    let rep = tokio::task::spawn_blocking(run_engine_validation_suite)
+        .await
+        .expect("validation task");
+    Json(rep)
 }
 
 async fn api_backtest(
@@ -661,40 +699,45 @@ async fn api_backtest(
 ) -> Json<BacktestResult> {
     let sym = resolve_symbol_or_live_default(&state.http_client, &req.symbol).await;
 
-    if let Some(candles) = req.custom_candles.filter(|c| c.len() >= 30) {
-        let src = req
-            .custom_source
-            .unwrap_or_else(|| "Imported OHLCV CSV".to_string());
-        return Json(run_backtest(
-            &sym,
-            &req.timeframe,
-            &src,
+    let (symbol, timeframe, source, candles) =
+        if let Some(mut c) = req.custom_candles.filter(|c| c.len() >= 30) {
+            if c.len() > 2_500 {
+                c = c.split_off(c.len() - 2_500);
+            }
+            let src = req
+                .custom_source
+                .unwrap_or_else(|| "Imported OHLCV CSV".to_string());
+            (sym, req.timeframe, src, c)
+        } else {
+            let ds = load_market_candles(
+                &state.http_client,
+                &sym,
+                &req.timeframe,
+                req.limit,
+                req.seed,
+                req.twelve_data_key.as_deref(),
+            )
+            .await;
+            (ds.symbol, ds.timeframe, ds.source, ds.candles)
+        };
+
+    let strategy_id = req.strategy_id;
+    let params = req.params;
+    let risk = req.risk;
+    let res = tokio::task::spawn_blocking(move || {
+        run_backtest(
+            &symbol,
+            &timeframe,
+            &source,
             &candles,
-            req.strategy_id,
-            &req.params,
-            &req.risk,
-        ));
-    }
-
-    let dataset = load_market_candles(
-        &state.http_client,
-        &sym,
-        &req.timeframe,
-        req.limit,
-        req.seed,
-        req.twelve_data_key.as_deref(),
-    )
-    .await;
-
-    Json(run_backtest(
-        &dataset.symbol,
-        &dataset.timeframe,
-        &dataset.source,
-        &dataset.candles,
-        req.strategy_id,
-        &req.params,
-        &req.risk,
-    ))
+            strategy_id,
+            &params,
+            &risk,
+        )
+    })
+    .await
+    .expect("backtest task");
+    Json(res)
 }
 
 async fn api_compare(
@@ -703,38 +746,36 @@ async fn api_compare(
 ) -> Json<StrategyComparisonResult> {
     let sym = resolve_symbol_or_live_default(&state.http_client, &req.symbol).await;
 
-    if let Some(candles) = req.custom_candles.filter(|c| c.len() >= 30) {
-        let src = req
-            .custom_source
-            .unwrap_or_else(|| "Imported OHLCV CSV".to_string());
-        return Json(compare_all_strategies(
-            &sym,
-            &req.timeframe,
-            &src,
-            &candles,
-            &req.params,
-            &req.risk,
-        ));
-    }
+    let (symbol, timeframe, source, candles) =
+        if let Some(mut c) = req.custom_candles.filter(|c| c.len() >= 30) {
+            if c.len() > 2_500 {
+                c = c.split_off(c.len() - 2_500);
+            }
+            let src = req
+                .custom_source
+                .unwrap_or_else(|| "Imported OHLCV CSV".to_string());
+            (sym, req.timeframe, src, c)
+        } else {
+            let ds = load_market_candles(
+                &state.http_client,
+                &sym,
+                &req.timeframe,
+                req.limit,
+                req.seed,
+                req.twelve_data_key.as_deref(),
+            )
+            .await;
+            (ds.symbol, ds.timeframe, ds.source, ds.candles)
+        };
 
-    let dataset = load_market_candles(
-        &state.http_client,
-        &sym,
-        &req.timeframe,
-        req.limit,
-        req.seed,
-        req.twelve_data_key.as_deref(),
-    )
-    .await;
-
-    Json(compare_all_strategies(
-        &dataset.symbol,
-        &dataset.timeframe,
-        &dataset.source,
-        &dataset.candles,
-        &req.params,
-        &req.risk,
-    ))
+    let params = req.params;
+    let risk = req.risk;
+    let cmp = tokio::task::spawn_blocking(move || {
+        compare_all_strategies(&symbol, &timeframe, &source, &candles, &params, &risk)
+    })
+    .await
+    .expect("compare task");
+    Json(cmp)
 }
 
 async fn api_optimize(
@@ -743,7 +784,10 @@ async fn api_optimize(
 ) -> Json<WalkForwardOptimizationReport> {
     let sym = resolve_symbol_or_live_default(&state.http_client, &req.symbol).await;
 
-    let candles = if let Some(c) = req.custom_candles.filter(|c| c.len() >= 50) {
+    let candles = if let Some(mut c) = req.custom_candles.filter(|c| c.len() >= 50) {
+        if c.len() > 2_500 {
+            c = c.split_off(c.len() - 2_500);
+        }
         c
     } else {
         load_market_candles(
@@ -758,15 +802,16 @@ async fn api_optimize(
         .candles
     };
 
-    Json(run_walk_forward_optimization(
-        &sym,
-        &candles,
-        req.strategy_id,
-        &req.params,
-        &req.risk,
-        req.objective,
-        3,
-    ))
+    let strategy_id = req.strategy_id;
+    let params = req.params;
+    let risk = req.risk;
+    let objective = req.objective;
+    let rep = tokio::task::spawn_blocking(move || {
+        run_walk_forward_optimization(&sym, &candles, strategy_id, &params, &risk, objective, 3)
+    })
+    .await
+    .expect("optimize task");
+    Json(rep)
 }
 
 async fn api_portfolio(

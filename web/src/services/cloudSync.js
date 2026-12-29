@@ -142,7 +142,7 @@ export async function syncFromSupabaseCloud() {
       state.trackedInstitutions = trackedRes.data.map((r) => ({
         cik: r.cik,
         name: r.institution_name,
-        latest_filing_date: r.notes || "",
+        latest_filing_date: r.latest_filing_date || r.notes || "",
       }));
       saveJsonStorage("oxide_tracked_13f_v4", state.trackedInstitutions);
     }
@@ -309,15 +309,20 @@ export async function togglePinActiveInstitution() {
       latest_filing_date: rep.filing_date,
     });
     if (state.sb && state.user) {
-      await state.sb.from("user_tracked_institutions").upsert(
+      const { error } = await state.sb.from("user_tracked_institutions").upsert(
         {
           user_id: state.user.id,
           cik: rep.cik,
           institution_name: rep.institution_name,
+          latest_filing_date: rep.filing_date || "",
           notes: `Form ${rep.form_type} (${rep.filing_date})`,
         },
         { onConflict: "user_id,cik" }
       );
+      if (error) {
+        showToast(`Cloud pin error: ${error.message}`);
+        return;
+      }
     }
     showToast(
       state.user

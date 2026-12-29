@@ -76,7 +76,12 @@ fn embedded_src_module(rel: &str) -> Option<&'static str> {
 
 pub async fn serve_src_module(Path(path): Path<String>) -> Response {
     let clean = path.trim_start_matches('/');
-    if clean.is_empty() || clean.contains("..") || !clean.ends_with(".js") {
+    if clean.is_empty()
+        || clean.contains("..")
+        || clean.contains('\\')
+        || !clean.ends_with(".js")
+        || embedded_src_module(clean).is_none()
+    {
         return (StatusCode::NOT_FOUND, "Module not found").into_response();
     }
     let disk_path = format!("web/src/{clean}");

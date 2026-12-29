@@ -14,8 +14,8 @@ use oxide_core::{
     screener::run_multi_factor_screener,
     stress_scenarios::{default_seed_for, generate_stress_scenario_candles},
     types::{
-        Candle, ExecutionRiskConfig, LiveFeedMode, OpenPosition, StrategyId, StrategyParameters,
-        TradeRecord,
+        Candle, ExecutionRiskConfig, LiveFeedMode, OpenPosition, PendingOrder, StrategyId,
+        StrategyParameters, TradeRecord,
     },
     validation::run_engine_validation_suite,
 };
@@ -141,6 +141,16 @@ struct WasmBrokerCloudRestore {
     open_position: Option<OpenPosition>,
     #[serde(default)]
     trades: Vec<TradeRecord>,
+    #[serde(default)]
+    pending_order: Option<PendingOrder>,
+    #[serde(default)]
+    subticks_in_bar: Option<u32>,
+    #[serde(default)]
+    ticks_processed: Option<u64>,
+    #[serde(default)]
+    circuit_breaker_triggered: Option<bool>,
+    #[serde(default)]
+    max_drawdown_pct: Option<f64>,
 }
 
 fn default_strategy() -> StrategyId {
@@ -339,6 +349,13 @@ impl WasmPaperBroker {
             .map_err(|e| JsValue::from_str(&format!("Invalid cloud state payload: {e}")))?;
         self.inner
             .restore_cloud_account(data.cash, data.open_position, data.trades);
+        self.inner.restore_hibernation_metadata(
+            data.pending_order,
+            data.subticks_in_bar,
+            data.ticks_processed,
+            data.circuit_breaker_triggered,
+            data.max_drawdown_pct,
+        );
         Ok(self.snapshot_json())
     }
 

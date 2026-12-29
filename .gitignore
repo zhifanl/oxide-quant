@@ -1,5 +1,7 @@
 /target
 /dist
+/cloudflare/oxide_wasm.js
+/cloudflare/oxide_wasm_bg.wasm
 /.cloudflare
 /node_modules
 **/*.rs.bk

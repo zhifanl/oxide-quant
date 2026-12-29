@@ -42,7 +42,10 @@ pub struct LiveBotSnapshot {
     pub current_regime: MarketRegime,
     pub current_regime_label: String,
     pub ticks_processed: u64,
+    pub subticks_in_bar: u32,
+    pub circuit_breaker_triggered: bool,
     pub has_pending_order: bool,
+    pub pending_order: Option<PendingOrder>,
     pub open_position: Option<OpenPosition>,
     pub latest_indicator: Option<IndicatorPoint>,
     pub candles: Vec<Candle>,
@@ -53,7 +56,8 @@ pub struct LiveBotSnapshot {
 }
 
 /// Platform-agnostic stateful Paper-Trading Broker shared identically by
-/// `oxide-server` (Tokio multi-threaded server) and `oxide-wasm` (Browser WebAssembly).
+/// `oxide-server` (Tokio multi-threaded server), Cloudflare SQLite Durable Objects,
+/// and Browser WebAssembly (`oxide-wasm`) with full `NautilusTrader`-style research-to-live parity.
 pub struct PaperBroker {
     pub running: bool,
     pub feed_mode: LiveFeedMode,
@@ -67,6 +71,7 @@ pub struct PaperBroker {
     pub cash: f64,
     pub peak_equity: f64,
     pub max_drawdown_pct: f64,
+    pub circuit_breaker_triggered: bool,
     pub benchmark_base_price: f64,
     pub pending_order: Option<PendingOrder>,
     pub open_position: Option<OpenPosition>,
@@ -77,6 +82,7 @@ pub struct PaperBroker {
     pub logs: VecDeque<BotActivityLog>,
     pub ticks_processed: u64,
     pub subticks_in_bar: u32,
+    pub last_signal_eval_ts: i64,
     pub rng: DeterministicRng,
 }
 
@@ -89,11 +95,16 @@ impl PaperBroker {
         candles: Vec<Candle>,
         strategy_id: StrategyId,
         params: StrategyParameters,
-        risk: ExecutionRiskConfig,
+        mut risk: ExecutionRiskConfig,
         seed: u64,
     ) -> Self {
+        risk.initial_capital = risk.initial_capital.max(100.0);
         let indicators = build_indicators(&candles, &params, &risk);
-        let base_price = candles.last().map(|c| c.close).unwrap_or(100.0);
+        let base_price = candles
+            .last()
+            .map(|c| c.close)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(100.0);
         let now_ts = candles.last().map(|c| c.timestamp).unwrap_or(1_765_000_000);
 
         let mut logs = VecDeque::with_capacity(60);
@@ -126,6 +137,7 @@ impl PaperBroker {
             cash: risk.initial_capital,
             peak_equity: risk.initial_capital,
             max_drawdown_pct: 0.0,
+            circuit_breaker_triggered: false,
             benchmark_base_price: base_price,
             pending_order: None,
             open_position: None,
@@ -136,6 +148,7 @@ impl PaperBroker {
             logs,
             ticks_processed: 0,
             subticks_in_bar: 0,
+            last_signal_eval_ts: now_ts,
             risk,
             rng: DeterministicRng::from_seed(seed),
         }
@@ -145,13 +158,19 @@ impl PaperBroker {
         &mut self,
         cash: f64,
         open_position: Option<OpenPosition>,
-        trades: Vec<TradeRecord>,
+        mut trades: Vec<TradeRecord>,
     ) {
         if cash.is_finite() && cash >= 0.0 {
             self.cash = cash;
         }
         self.open_position = open_position;
+        // Sort chronologically (oldest -> newest) so cloud/SQLite restores are strictly idempotent
+        trades.sort_by(|a, b| a.entry_time.cmp(&b.entry_time).then(a.id.cmp(&b.id)));
+        for (idx, tr) in trades.iter_mut().enumerate() {
+            tr.id = idx + 1;
+        }
         self.trades = trades;
+
         let last_px = self.candles.last().map(|c| c.close).unwrap_or(100.0);
         let pos_val = self
             .open_position
@@ -168,6 +187,33 @@ impl PaperBroker {
         );
     }
 
+    pub fn restore_hibernation_metadata(
+        &mut self,
+        pending_order: Option<PendingOrder>,
+        subticks_in_bar: Option<u32>,
+        ticks_processed: Option<u64>,
+        circuit_breaker_triggered: Option<bool>,
+        max_drawdown_pct: Option<f64>,
+    ) {
+        if pending_order.is_some() {
+            self.pending_order = pending_order;
+        }
+        if let Some(sub) = subticks_in_bar {
+            self.subticks_in_bar = sub.min(2);
+        }
+        if let Some(tp) = ticks_processed {
+            self.ticks_processed = tp;
+        }
+        if let Some(cb) = circuit_breaker_triggered {
+            self.circuit_breaker_triggered = cb;
+        }
+        if let Some(dd) = max_drawdown_pct.filter(|d| d.is_finite() && *d >= 0.0) {
+            if dd > self.max_drawdown_pct {
+                self.max_drawdown_pct = dd;
+            }
+        }
+    }
+
     pub fn reload_market(
         &mut self,
         symbol: String,
@@ -175,6 +221,7 @@ impl PaperBroker {
         data_source: String,
         candles: Vec<Candle>,
     ) {
+        self.risk.initial_capital = self.risk.initial_capital.max(100.0);
         self.symbol = symbol;
         self.timeframe = timeframe;
         self.data_source = data_source;
@@ -183,7 +230,13 @@ impl PaperBroker {
         self.cash = self.risk.initial_capital;
         self.peak_equity = self.risk.initial_capital;
         self.max_drawdown_pct = 0.0;
-        self.benchmark_base_price = self.candles.last().map(|c| c.close).unwrap_or(1.0);
+        self.circuit_breaker_triggered = false;
+        self.benchmark_base_price = self
+            .candles
+            .last()
+            .map(|c| c.close)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(1.0);
         self.pending_order = None;
         self.open_position = None;
         self.trades.clear();
@@ -195,6 +248,7 @@ impl PaperBroker {
             .last()
             .map(|c| c.timestamp)
             .unwrap_or(1_765_000_000);
+        self.last_signal_eval_ts = now_ts;
         self.equity_curve = vec![EquityPoint {
             timestamp: now_ts,
             equity: self.risk.initial_capital,
@@ -232,34 +286,112 @@ impl PaperBroker {
         }
     }
 
+    fn causal_reference_volume(&self, upto_idx: usize) -> f64 {
+        let start = upto_idx.saturating_sub(20);
+        let slice = &self.candles[start..=upto_idx.min(self.candles.len().saturating_sub(1))];
+        let positive: Vec<f64> = slice
+            .iter()
+            .map(|c| c.volume)
+            .filter(|v| v.is_finite() && *v > 2_500.0)
+            .collect();
+        if !positive.is_empty() {
+            positive.iter().sum::<f64>() / positive.len() as f64
+        } else {
+            self.candles
+                .get(upto_idx)
+                .map(|c| c.volume.max(10_000.0))
+                .unwrap_or(10_000.0)
+        }
+    }
+
+    fn evaluate_completed_bar_signal(&mut self, eval_idx: usize) {
+        if self.circuit_breaker_triggered || eval_idx >= self.candles.len() {
+            return;
+        }
+        let bar_ts = self.candles[eval_idx].timestamp;
+        if bar_ts <= self.last_signal_eval_ts {
+            return;
+        }
+        self.last_signal_eval_ts = bar_ts;
+
+        let signal = evaluate_signal(
+            self.strategy_id,
+            eval_idx,
+            &self.candles,
+            &self.indicators,
+            &self.params,
+            &self.risk,
+            self.open_position.as_ref(),
+        );
+
+        match signal {
+            SignalAction::ExitLong { reason } => {
+                if self.open_position.is_some() {
+                    self.push_log("info", format!("Signal queued for T+1 Open EXIT: {reason}"));
+                    self.pending_order = Some(PendingOrder::ExitLong {
+                        signal_time: bar_ts,
+                        reason,
+                    });
+                }
+            }
+            SignalAction::EnterLong {
+                reason,
+                confidence,
+                stop_atr_multiplier,
+                target_atr_multiplier,
+                trailing_stop,
+            } => {
+                if self.open_position.is_none() {
+                    if let Some(atr) = self.indicators[eval_idx].atr {
+                        self.push_log("info", format!("Signal queued for T+1 Open BUY: {reason}"));
+                        self.pending_order = Some(PendingOrder::EnterLong {
+                            signal_time: bar_ts,
+                            signal_atr: atr,
+                            reason,
+                            confidence,
+                            stop_atr_multiplier,
+                            target_atr_multiplier,
+                            trailing_stop,
+                        });
+                    }
+                }
+            }
+            SignalAction::Hold => {}
+        }
+    }
+
     pub fn step_simulated(&mut self, force_new_bar: bool) {
         let Some(curr_last) = self.candles.last().copied() else {
             return;
         };
         let tf_secs = timeframe_to_seconds(&self.timeframe);
-        let is_new_bar = if force_new_bar {
+        let (is_new_bar, is_bar_closing_subtick) = if force_new_bar {
             self.subticks_in_bar = 0;
-            true
+            (true, false)
         } else {
             self.subticks_in_bar += 1;
             if self.subticks_in_bar >= 3 {
                 self.subticks_in_bar = 0;
-                true
+                (true, false)
             } else {
-                false
+                (false, self.subticks_in_bar == 2)
             }
         };
         let next_c = step_rehearsal_tick(&mut self.rng, &curr_last, is_new_bar, tf_secs);
-        self.process_incoming_candle(next_c, is_new_bar);
+        self.process_incoming_candle(next_c, is_new_bar, is_bar_closing_subtick);
     }
 
     pub fn ingest_live_spot_tick(&mut self, price: f64, now_unix_secs: i64) {
+        if !price.is_finite() || price <= 0.0 {
+            return;
+        }
         let Some(last) = self.candles.last().copied() else {
             return;
         };
-        let tf_secs = timeframe_to_seconds(&self.timeframe);
+        let tf_secs = timeframe_to_seconds(&self.timeframe).max(60);
         let bucket = (now_unix_secs / tf_secs) * tf_secs;
         let is_new = bucket > last.timestamp;
+        let adv = self.causal_reference_volume(self.candles.len().saturating_sub(1));
         let next_c = if is_new {
             self.subticks_in_bar = 0;
             Candle {
@@ -268,25 +400,36 @@ impl PaperBroker {
                 high: last.close.max(price),
                 low: last.close.min(price),
                 close: price,
-                volume: 1_200.0,
+                volume: (adv * 0.25).max(1_200.0),
             }
         } else {
-            self.subticks_in_bar += 1;
+            self.subticks_in_bar = (self.subticks_in_bar + 1).min(2);
             Candle {
                 timestamp: last.timestamp,
                 open: last.open,
                 high: last.high.max(price),
                 low: last.low.min(price),
                 close: price,
-                volume: last.volume + 350.0,
+                volume: last.volume + (adv * 0.05).max(350.0),
             }
         };
         self.data_source = "Live Exchange Real-Time Quote Feed".to_string();
-        self.process_incoming_candle(next_c, is_new);
+        self.process_incoming_candle(next_c, is_new, false);
     }
 
-    pub fn process_incoming_candle(&mut self, updated_candle: Candle, is_new_bar: bool) {
+    pub fn process_incoming_candle(
+        &mut self,
+        updated_candle: Candle,
+        is_new_bar: bool,
+        is_bar_closing_subtick: bool,
+    ) {
         if is_new_bar {
+            // Before opening bar `T+1`, finalize bar `T`'s closing signal if it has not yet been evaluated
+            let prev_last_idx = self.candles.len().saturating_sub(1);
+            if self.pending_order.is_none() && !self.candles.is_empty() {
+                self.evaluate_completed_bar_signal(prev_last_idx);
+            }
+
             self.candles.push(updated_candle);
             if self.candles.len() > 280 {
                 self.candles.remove(0);
@@ -304,7 +447,20 @@ impl PaperBroker {
         let idx = self.candles.len().saturating_sub(1);
         let candle = self.candles[idx];
         let ind = self.indicators[idx].clone();
+        let prev_atr = if idx > 0 {
+            self.indicators[idx - 1].atr
+        } else {
+            ind.atr
+        };
+        let ref_volume = self.causal_reference_volume(idx.saturating_sub(1));
         let fee_rate = (self.risk.commission_bps / 10_000.0).max(0.0);
+        let bars_per_year = infer_bars_per_year(&self.symbol, &self.candles);
+
+        // Uninvested cash sweep at risk-free rate on each new bar (parity with backtest.rs)
+        if is_new_bar && self.cash > 0.0 && self.risk.risk_free_rate_pct > 0.0 {
+            let cash_sweep_rate = (self.risk.risk_free_rate_pct / 100.0) / bars_per_year.max(252.0);
+            self.cash *= 1.0 + cash_sweep_rate;
+        }
 
         // 1. Execute queued pending order on new bar open (T+1 Open parity with backtester!)
         if is_new_bar {
@@ -315,8 +471,8 @@ impl PaperBroker {
                             let impact_bps = estimate_execution_friction_bps(
                                 pos.quantity,
                                 candle.open,
-                                candle.volume,
-                                ind.atr,
+                                ref_volume,
+                                prev_atr,
                                 &self.risk,
                             );
                             let fill =
@@ -341,8 +497,7 @@ impl PaperBroker {
                         target_atr_multiplier,
                         trailing_stop,
                     } => {
-                        if self.open_position.is_none() {
-                            let bars_per_year = infer_bars_per_year(&self.symbol, &self.candles);
+                        if self.open_position.is_none() && !self.circuit_breaker_triggered {
                             let (est_qty, _) = calculate_position_size_for_mode(
                                 self.cash,
                                 candle.open,
@@ -355,7 +510,7 @@ impl PaperBroker {
                             let impact_bps = estimate_execution_friction_bps(
                                 est_qty,
                                 candle.open,
-                                candle.volume,
+                                ref_volume,
                                 Some(signal_atr),
                                 &self.risk,
                             );
@@ -410,33 +565,47 @@ impl PaperBroker {
             }
         }
 
-        // 2. Check intrabar protective stops & targets
+        // 2. Check intrabar protective stops & targets (gap-open above TP first, then pessimistic stop-before-target)
         if let Some(mut pos) = self.open_position.take() {
             let impact_bps = estimate_execution_friction_bps(
                 pos.quantity,
                 candle.close,
-                candle.volume,
-                ind.atr,
+                ref_volume,
+                prev_atr,
                 &self.risk,
             );
             let slip_frac = (impact_bps / 10_000.0).clamp(0.0, 0.05);
+            let spread_frac = (self.risk.spread_bps / 10_000.0).max(0.0);
             let mut closed: Option<(f64, f64, String)> = None;
 
-            if candle.low <= pos.stop_loss {
-                let raw = pos.stop_loss.min(candle.open);
-                closed = Some((
-                    raw * (1.0 - slip_frac),
-                    impact_bps,
-                    format!("Live ATR stop triggered @ ${:.2}", pos.stop_loss),
-                ));
-            } else if let Some(tp) = pos.take_profit {
-                if candle.high >= tp {
-                    let spread_frac = (self.risk.spread_bps / 10_000.0).max(0.0);
+            if is_new_bar {
+                if let Some(tp) = pos.take_profit {
+                    if candle.open >= tp {
+                        closed = Some((
+                            candle.open * (1.0 - spread_frac),
+                            self.risk.spread_bps,
+                            format!("Gap-open above take-profit target @ ${:.2}", tp),
+                        ));
+                    }
+                }
+            }
+
+            if closed.is_none() {
+                if candle.low <= pos.stop_loss {
+                    let raw = pos.stop_loss.min(candle.open);
                     closed = Some((
-                        tp * (1.0 - spread_frac),
-                        self.risk.spread_bps,
-                        format!("Live take-profit target hit @ ${:.2}", tp),
+                        raw * (1.0 - slip_frac),
+                        impact_bps,
+                        format!("Live ATR stop triggered @ ${:.2}", pos.stop_loss),
                     ));
+                } else if let Some(tp) = pos.take_profit {
+                    if candle.high >= tp {
+                        closed = Some((
+                            tp * (1.0 - spread_frac),
+                            self.risk.spread_bps,
+                            format!("Live take-profit target hit @ ${:.2}", tp),
+                        ));
+                    }
                 }
             }
 
@@ -466,67 +635,22 @@ impl PaperBroker {
             }
         }
 
-        // 3. Evaluate bar-close signal -> Queue pending order for next bar open
-        if (is_new_bar || self.subticks_in_bar >= 2) && self.pending_order.is_none() {
-            let signal = evaluate_signal(
-                self.strategy_id,
-                idx,
-                &self.candles,
-                &self.indicators,
-                &self.params,
-                &self.risk,
-                self.open_position.as_ref(),
-            );
-
-            match signal {
-                SignalAction::ExitLong { reason } => {
-                    if self.open_position.is_some() {
-                        self.push_log("info", format!("Signal queued for T+1 Open EXIT: {reason}"));
-                        self.pending_order = Some(PendingOrder::ExitLong {
-                            signal_time: candle.timestamp,
-                            reason,
-                        });
-                    }
-                }
-                SignalAction::EnterLong {
-                    reason,
-                    confidence,
-                    stop_atr_multiplier,
-                    target_atr_multiplier,
-                    trailing_stop,
-                } => {
-                    if self.open_position.is_none() {
-                        if let Some(atr) = ind.atr {
-                            self.push_log(
-                                "info",
-                                format!("Signal queued for T+1 Open BUY: {reason}"),
-                            );
-                            self.pending_order = Some(PendingOrder::EnterLong {
-                                signal_time: candle.timestamp,
-                                signal_atr: atr,
-                                reason,
-                                confidence,
-                                stop_atr_multiplier,
-                                target_atr_multiplier,
-                                trailing_stop,
-                            });
-                        }
-                    }
-                }
-                SignalAction::Hold => {}
-            }
+        // 3. Evaluate bar-close signal strictly on closing subtick (or on next bar boundary above)
+        if is_bar_closing_subtick && self.pending_order.is_none() {
+            self.evaluate_completed_bar_signal(idx);
         }
 
-        let pos_val = self
+        // 4. Mark-to-market valuation & Max-Drawdown Circuit Breaker (parity with backtest.rs)
+        let mut pos_val = self
             .open_position
             .as_ref()
             .map(|p| p.quantity * candle.close)
             .unwrap_or(0.0);
-        let equity = self.cash + pos_val;
+        let mut equity = self.cash + pos_val;
         if equity > self.peak_equity {
             self.peak_equity = equity;
         }
-        let dd = if self.peak_equity > 0.0 {
+        let mut dd = if self.peak_equity > 0.0 {
             ((self.peak_equity - equity) / self.peak_equity) * 100.0
         } else {
             0.0
@@ -534,6 +658,52 @@ impl PaperBroker {
         if dd > self.max_drawdown_pct {
             self.max_drawdown_pct = dd;
         }
+
+        let kill_switch_dd = self.risk.max_drawdown_circuit_breaker_pct.clamp(5.0, 95.0);
+        if dd >= kill_switch_dd && !self.circuit_breaker_triggered {
+            self.circuit_breaker_triggered = true;
+            self.pending_order = None;
+            if let Some(pos) = self.open_position.take() {
+                let impact_bps = estimate_execution_friction_bps(
+                    pos.quantity,
+                    candle.close,
+                    ref_volume,
+                    ind.atr,
+                    &self.risk,
+                );
+                let fill_exit = candle.close * (1.0 - (impact_bps / 10_000.0).clamp(0.0, 0.05));
+                self.execute_close(
+                    pos,
+                    candle.timestamp,
+                    idx,
+                    fill_exit,
+                    fee_rate,
+                    impact_bps,
+                    format!(
+                        "Max-drawdown circuit breaker tripped ({:.1}% >= {:.1}%)",
+                        dd, kill_switch_dd
+                    ),
+                );
+                pos_val = 0.0;
+                equity = self.cash;
+                dd = if self.peak_equity > 0.0 {
+                    ((self.peak_equity - equity) / self.peak_equity) * 100.0
+                } else {
+                    0.0
+                };
+                if dd > self.max_drawdown_pct {
+                    self.max_drawdown_pct = dd;
+                }
+            }
+            self.push_log(
+                "sell_loss",
+                format!(
+                    "CIRCUIT BREAKER HALT: Max drawdown {:.2}% breached {:.1}% guardrail",
+                    dd, kill_switch_dd
+                ),
+            );
+        }
+
         let bench =
             self.risk.initial_capital * (candle.close / self.benchmark_base_price.max(1e-9));
 
@@ -700,7 +870,10 @@ impl PaperBroker {
             current_regime: regime,
             current_regime_label: regime.label().to_string(),
             ticks_processed: self.ticks_processed,
+            subticks_in_bar: self.subticks_in_bar,
+            circuit_breaker_triggered: self.circuit_breaker_triggered,
             has_pending_order: self.pending_order.is_some(),
+            pending_order: self.pending_order.clone(),
             open_position: self.open_position.clone(),
             latest_indicator: latest_ind,
             candles: self.candles[tail_start..].to_vec(),

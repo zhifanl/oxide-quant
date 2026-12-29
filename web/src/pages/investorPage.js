@@ -44,8 +44,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               <span class="dossier-chg" id="inv-day-chg">—</span>
               <div class="dossier-perf-pills">
                 <span class="perf-chip">20D <strong id="inv-ret-20d">—</strong></span>
-                <span class="perf-chip">60D <strong id="inv-ret-60d">—</strong></span>
+                <span class="perf-chip">60D <strong id="inv-ret-20d-60d" hidden></strong><strong id="inv-ret-60d">—</strong></span>
                 <span class="perf-chip">1Y <strong id="inv-ret-1y">—</strong></span>
+                <span class="perf-chip" title="Rescaled-Range Fractal Hurst Exponent (H) &amp; Kaufman Efficiency Ratio (ER)">Fractal <strong class="mono-val" id="inv-fractal-chip">H — · ER —</strong></span>
               </div>
             </div>
             <div class="range-52w-box">
@@ -324,6 +325,11 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     setPerf("inv-ret-20d", d.return_20d_pct);
     setPerf("inv-ret-60d", d.return_60d_pct);
     setPerf("inv-ret-1y", d.return_1y_pct);
+    if ($("inv-fractal-chip")) {
+      const hVal = (d.hurst_exponent ?? 0.5).toFixed(2);
+      const erVal = (d.efficiency_ratio ?? 0.35).toFixed(2);
+      $("inv-fractal-chip").textContent = `H ${hVal} · ER ${erVal}`;
+    }
 
     $("inv-52w-low").textContent = fmtPrice(d.low_52w);
     $("inv-52w-high").textContent = fmtPrice(d.high_52w);
@@ -407,7 +413,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     $("inv-adv-metrics-row").innerHTML = `
       <div class="kpi-card"><div class="kpi-label">Regime Classification</div><div class="kpi-value" style="font-size:15px">${escapeHtml(d.regime_label)}</div><div class="kpi-sub">Point-in-time structural state</div></div>
       <div class="kpi-card"><div class="kpi-label">Wilder RSI (14)</div><div class="kpi-value" style="font-size:15px">${d.rsi_14.toFixed(1)}</div><div class="kpi-sub">${d.rsi_14 >= 70 ? "Overbought momentum" : d.rsi_14 <= 34 ? "Oversold setup" : "Balanced momentum"}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Fractal Hurst &amp; OU Half-Life</div><div class="kpi-value" style="font-size:15px">H ${(d.hurst_exponent ?? 0.5).toFixed(2)} · ${(d.half_life_bars ?? 40).toFixed(0)}B</div><div class="kpi-sub">${(d.hurst_exponent ?? 0.5) >= 0.54 ? "Persistent fractal trend" : (d.hurst_exponent ?? 0.5) <= 0.46 ? "Anti-persistent reversion" : "Memoryless walk"}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Fractal Hurst, Kaufman ER &amp; OU</div><div class="kpi-value" style="font-size:15px">H ${(d.hurst_exponent ?? 0.5).toFixed(2)} · ER ${(d.efficiency_ratio ?? 0.35).toFixed(2)} · ${(d.half_life_bars ?? 40).toFixed(0)}B</div><div class="kpi-sub">${(d.hurst_exponent ?? 0.5) >= 0.54 ? "Persistent fractal trend" : (d.hurst_exponent ?? 0.5) <= 0.46 ? "Anti-persistent reversion" : "Balanced efficiency walk"}</div></div>
       <div class="kpi-card"><div class="kpi-label">Annualized Volatility</div><div class="kpi-value" style="font-size:15px">${d.annualized_volatility_pct.toFixed(1)}%</div><div class="kpi-sub">30-session realized sigma</div></div>
       <div class="kpi-card"><div class="kpi-label">Price / Sales (TTM / Fwd)</div><div class="kpi-value" style="font-size:15px">${f.price_to_sales != null ? `${f.price_to_sales.toFixed(2)}x` : "—"} / ${f.forward_price_to_sales != null ? `${f.forward_price_to_sales.toFixed(2)}x` : "—"}</div><div class="kpi-sub">Revenue TTM: ${escapeHtml(f.revenue_ttm || "—")}</div></div>
       <div class="kpi-card"><div class="kpi-label">EPS (Trailing / Forward)</div><div class="kpi-value" style="font-size:15px">${f.trailing_eps != null ? `$${f.trailing_eps.toFixed(2)}` : "—"} &rarr; ${f.forward_eps != null ? `$${f.forward_eps.toFixed(2)}` : "—"}</div><div class="kpi-sub">Consensus earnings trajectory</div></div>

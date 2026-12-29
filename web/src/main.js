@@ -71,8 +71,10 @@ async function bootstrapApp() {
 
   if (state.runtimeMode === "server") {
     await pollServerBrokerStatus();
-    if (state.isCloudflareEdge && state.edgeCapabilities?.websocket_streaming) {
-      connectBrokerWebSocket();
+    if (state.edgeCapabilities?.websocket_streaming) {
+      if (state.activeRoute === "broker" || state.liveSnapshot?.running) {
+        connectBrokerWebSocket();
+      }
     } else {
       state.serverPollTimer = setInterval(pollServerBrokerStatus, 1400);
     }

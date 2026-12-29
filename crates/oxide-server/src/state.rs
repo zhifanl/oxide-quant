@@ -74,14 +74,25 @@ impl TtlJsonCache {
 
     pub async fn put(&self, key: String, payload: serde_json::Value, ttl: Duration) {
         let mut guard = self.entries.write().await;
-        if guard.len() > 512 {
-            let now = Instant::now();
+        let now = Instant::now();
+        if guard.len() >= 512 {
             guard.retain(|_, v| v.expires_at > now);
+            while guard.len() >= 512 {
+                if let Some(oldest_key) = guard
+                    .iter()
+                    .min_by_key(|(_, v)| v.expires_at)
+                    .map(|(k, _)| k.clone())
+                {
+                    guard.remove(&oldest_key);
+                } else {
+                    break;
+                }
+            }
         }
         guard.insert(
             key,
             CachedEntry {
-                expires_at: Instant::now() + ttl,
+                expires_at: now + ttl,
                 payload,
             },
         );
@@ -232,6 +243,22 @@ impl DeskRegistry {
         });
 
         let mut guard = self.desks.write().await;
+        if !guard.contains_key(&desk_id) && guard.len() >= 64 {
+            // Evict an idle (non-running, 0-websocket) desk before inserting a new one
+            let evict_candidate = guard
+                .keys()
+                .find(|k| {
+                    *k != "default"
+                        && guard
+                            .get(*k)
+                            .map(|h| h.ws_clients.load(Ordering::Relaxed) == 0)
+                            .unwrap_or(false)
+                })
+                .cloned();
+            if let Some(victim) = evict_candidate {
+                guard.remove(&victim);
+            }
+        }
         guard
             .entry(desk_id)
             .or_insert_with(|| Arc::clone(&handle))
@@ -247,60 +274,68 @@ impl DeskRegistry {
                     reg.desks.read().await.values().cloned().collect();
 
                 for desk in handles {
-                    let (running, feed_mode, speed, symbol) = {
-                        let guard = desk.broker.read().await;
-                        (
-                            guard.running,
-                            guard.feed_mode,
-                            guard.speed_multiplier.clamp(1, 20),
-                            guard.symbol.clone(),
-                        )
-                    };
-                    if !running {
-                        continue;
-                    }
-
-                    let has_ws = desk.ws_clients.load(Ordering::Relaxed) > 0;
-                    let auto_ms = desk.autonomous_interval_ms.load(Ordering::Relaxed);
-                    let target_delay_ms = match feed_mode {
-                        LiveFeedMode::SimulatedTicks if has_ws => (2400 / speed as u64).max(350),
-                        LiveFeedMode::LiveExchangeQuote if has_ws => auto_ms.min(5_000),
-                        _ => auto_ms,
-                    };
-
-                    let elapsed = desk.last_step_instant.read().await.elapsed();
-                    if elapsed < Duration::from_millis(target_delay_ms) {
-                        continue;
-                    }
-
-                    *desk.last_step_instant.write().await = Instant::now();
-
-                    match feed_mode {
-                        LiveFeedMode::SimulatedTicks => {
-                            let mut guard = desk.broker.write().await;
-                            if guard.running {
-                                guard.step_simulated(false);
-                            }
+                    let client = reg.client.clone();
+                    tokio::spawn(async move {
+                        let (running, feed_mode, speed, symbol) = {
+                            let guard = desk.broker.read().await;
+                            (
+                                guard.running,
+                                guard.feed_mode,
+                                guard.speed_multiplier.clamp(1, 20),
+                                guard.symbol.clone(),
+                            )
+                        };
+                        if !running {
+                            return;
                         }
-                        LiveFeedMode::LiveExchangeQuote => {
-                            let spot = fetch_live_spot_price(&reg.client, &symbol).await;
-                            let mut guard = desk.broker.write().await;
-                            if guard.running {
-                                match spot {
-                                    Ok(price) if price > 0.0 => {
-                                        guard.ingest_live_spot_tick(price, Utc::now().timestamp());
-                                    }
-                                    _ => {
-                                        guard.step_simulated(false);
+
+                        let has_ws = desk.ws_clients.load(Ordering::Relaxed) > 0;
+                        let auto_ms = desk.autonomous_interval_ms.load(Ordering::Relaxed);
+                        let target_delay_ms = match feed_mode {
+                            LiveFeedMode::SimulatedTicks if has_ws => {
+                                (2400 / speed as u64).max(350)
+                            }
+                            LiveFeedMode::LiveExchangeQuote if has_ws => auto_ms.min(5_000),
+                            _ => auto_ms,
+                        };
+
+                        let elapsed = desk.last_step_instant.read().await.elapsed();
+                        if elapsed < Duration::from_millis(target_delay_ms) {
+                            return;
+                        }
+
+                        *desk.last_step_instant.write().await = Instant::now();
+
+                        match feed_mode {
+                            LiveFeedMode::SimulatedTicks => {
+                                let mut guard = desk.broker.write().await;
+                                if guard.running {
+                                    guard.step_simulated(false);
+                                }
+                            }
+                            LiveFeedMode::LiveExchangeQuote => {
+                                let spot = fetch_live_spot_price(&client, &symbol).await;
+                                let mut guard = desk.broker.write().await;
+                                if guard.running {
+                                    match spot {
+                                        Ok(price) if price > 0.0 => {
+                                            guard.ingest_live_spot_tick(
+                                                price,
+                                                Utc::now().timestamp(),
+                                            );
+                                        }
+                                        _ => {
+                                            guard.step_simulated(false);
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    desk.autonomous_alarms_fired.fetch_add(1, Ordering::Relaxed);
-                    *desk.last_alarm_at.write().await = Some(Utc::now().to_rfc3339());
-                    desk.broadcast_current().await;
+                        desk.autonomous_alarms_fired.fetch_add(1, Ordering::Relaxed);
+                        *desk.last_alarm_at.write().await = Some(Utc::now().to_rfc3339());
+                        desk.broadcast_current().await;
+                    });
                 }
             }
         });

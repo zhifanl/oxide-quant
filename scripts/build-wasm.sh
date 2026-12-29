@@ -57,4 +57,7 @@ wasm-bindgen \
   --out-dir dist/pkg \
   target/wasm32-unknown-unknown/release/oxide_wasm.wasm
 
+# Mirror generated WASM artifacts alongside cloudflare/wasmEngine.mjs so `npx cf build` / `npx cf dev` resolves `./oxide_wasm*`
+cp dist/pkg/oxide_wasm.js dist/pkg/oxide_wasm_bg.wasm cloudflare/
+
 echo "Built OxideQuant WebAssembly static bundle into ./dist"

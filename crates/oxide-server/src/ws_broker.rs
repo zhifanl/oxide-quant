@@ -198,16 +198,40 @@ pub async fn api_live_ws(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let desk_id = extract_desk_id(&query, &headers, None);
-    ws.on_upgrade(move |socket| handle_desk_socket(socket, state, desk_id))
+    ws.max_message_size(64 * 1024)
+        .max_frame_size(64 * 1024)
+        .on_upgrade(move |socket| handle_desk_socket(socket, state, desk_id))
+}
+
+struct WsConnectionGuard {
+    desk: Arc<DeskHandle>,
+    state: AppState,
+}
+
+impl WsConnectionGuard {
+    fn new(desk: Arc<DeskHandle>, state: AppState) -> Self {
+        desk.ws_clients.fetch_add(1, Ordering::Relaxed);
+        state
+            .telemetry
+            .active_websockets
+            .fetch_add(1, Ordering::Relaxed);
+        Self { desk, state }
+    }
+}
+
+impl Drop for WsConnectionGuard {
+    fn drop(&mut self) {
+        self.desk.ws_clients.fetch_sub(1, Ordering::Relaxed);
+        self.state
+            .telemetry
+            .active_websockets
+            .fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 async fn handle_desk_socket(mut socket: WebSocket, state: AppState, desk_id: String) {
     let desk = state.desks.get_or_create(Some(&desk_id)).await;
-    desk.ws_clients.fetch_add(1, Ordering::Relaxed);
-    state
-        .telemetry
-        .active_websockets
-        .fetch_add(1, Ordering::Relaxed);
+    let _ws_guard = WsConnectionGuard::new(Arc::clone(&desk), state.clone());
 
     let mut rx = desk.tx.subscribe();
 
@@ -263,10 +287,4 @@ async fn handle_desk_socket(mut socket: WebSocket, state: AppState, desk_id: Str
             }
         }
     }
-
-    desk.ws_clients.fetch_sub(1, Ordering::Relaxed);
-    state
-        .telemetry
-        .active_websockets
-        .fetch_sub(1, Ordering::Relaxed);
 }

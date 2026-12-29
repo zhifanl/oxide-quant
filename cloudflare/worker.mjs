@@ -23,7 +23,7 @@ const SECURITY_HEADERS = {
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: https:",
     "frame-src https://challenges.cloudflare.com",
-    "connect-src 'self' wss: https://ocelzaeagahhwmreothi.supabase.co wss://ocelzaeagahhwmreothi.supabase.co https://challenges.cloudflare.com https://quote.cnbc.com https://ts-api.cnbc.com https://symlookup.cnbc.com https://api.queryly.com https://api.rss2json.com https://data-api.binance.vision https://api.exchange.coinbase.com",
+    "connect-src 'self' ws: wss: https://ocelzaeagahhwmreothi.supabase.co wss://ocelzaeagahhwmreothi.supabase.co https://challenges.cloudflare.com https://quote.cnbc.com https://ts-api.cnbc.com https://symlookup.cnbc.com https://api.queryly.com https://api.rss2json.com https://data-api.binance.vision https://api.exchange.coinbase.com https://api.coinbase.com https://api.twelvedata.com",
     "object-src 'none'",
     "base-uri 'self'",
     "frame-ancestors 'none'",
@@ -192,18 +192,19 @@ export default {
     try {
       // 1. Edge Health & Capabilities Discovery
       if (path === "/api/health" && request.method === "GET") {
+        const tsEnabled = Boolean(env.TURNSTILE_SECRET && env.TURNSTILE_SITEKEY);
         return jsonResponse(
           {
             status: "ok",
             engine: "cloudflare-edge-rust-wasm",
             version: "4.4.0",
             edge_colo: colo,
-            turnstile_sitekey: env.TURNSTILE_SITEKEY || null,
+            turnstile_sitekey: tsEnabled ? env.TURNSTILE_SITEKEY : null,
             capabilities: {
               durable_object_sqlite_24_7: Boolean(env.BROKER_DO),
               websocket_streaming: Boolean(env.BROKER_DO),
               kv_13f_cache: Boolean(env.OXIDE_INTEL_KV),
-              turnstile_siteverify: Boolean(env.TURNSTILE_SECRET && env.TURNSTILE_SITEKEY),
+              turnstile_siteverify: tsEnabled,
               sec_13f_categories: 10,
               market_sectors: 12,
               quant_strategies: 8,
@@ -244,8 +245,7 @@ export default {
       if (path === "/api/turnstile/verify" && request.method === "POST") {
         const payload = await request.json().catch(() => ({}));
         const token = payload["cf-turnstile-response"] || payload.token || "";
-        const expectedAction = String(payload.action || "auth_submit").slice(0, 32);
-        const verdict = await verifyTurnstileCanonical(request, env, token, expectedAction);
+        const verdict = await verifyTurnstileCanonical(request, env, token, "auth_submit");
         if (!verdict.ok) {
           return jsonResponse(
             {
@@ -335,12 +335,12 @@ export default {
             ? Promise.resolve({
                 symbol,
                 source: req.custom_source || "Imported OHLCV CSV",
-                candles: req.custom_candles,
+                candles: req.custom_candles.slice(-2500),
               })
-            : loadEdgeMarketCandles(wasm, symbol, "1d", limit, 0),
-          fetchEdgeFundamentals(symbol),
+            : loadEdgeMarketCandles(wasm, symbol, "1d", limit, 0, ctx, req.twelve_data_key),
+          fetchEdgeFundamentals(symbol, ctx),
         ]);
-        const news = await fetchEdgeNews(symbol, fundamentals?.name || "");
+        const news = await fetchEdgeNews(symbol, fundamentals?.name || "", ctx);
         const dossier = JSON.parse(
           wasm.wasm_build_investor_dossier_json(
             JSON.stringify({
@@ -366,9 +366,9 @@ export default {
               symbol,
               timeframe: tf,
               source: req.custom_source || "Imported OHLCV CSV",
-              candles: req.custom_candles,
+              candles: req.custom_candles.slice(-2500),
             }
-          : await loadEdgeMarketCandles(wasm, symbol, tf, limit, req.seed || 0);
+          : await loadEdgeMarketCandles(wasm, symbol, tf, limit, req.seed || 0, ctx, req.twelve_data_key);
 
         const res = JSON.parse(
           wasm.wasm_run_backtest_json(
@@ -397,9 +397,9 @@ export default {
               symbol,
               timeframe: tf,
               source: req.custom_source || "Imported OHLCV CSV",
-              candles: req.custom_candles,
+              candles: req.custom_candles.slice(-2500),
             }
-          : await loadEdgeMarketCandles(wasm, symbol, tf, limit, req.seed || 0);
+          : await loadEdgeMarketCandles(wasm, symbol, tf, limit, req.seed || 0, ctx, req.twelve_data_key);
 
         const cmp = JSON.parse(
           wasm.wasm_compare_strategies_json(
@@ -423,8 +423,8 @@ export default {
         const limit = Math.max(80, Math.min(1000, Number(req.limit) || 400));
         const candles =
           Array.isArray(req.custom_candles) && req.custom_candles.length >= 50
-            ? req.custom_candles
-            : (await loadEdgeMarketCandles(wasm, symbol, tf, limit, 0)).candles;
+            ? req.custom_candles.slice(-2500)
+            : (await loadEdgeMarketCandles(wasm, symbol, tf, limit, 0, ctx, req.twelve_data_key)).candles;
 
         const report = JSON.parse(
           wasm.wasm_optimize_strategy_json(
@@ -452,7 +452,7 @@ export default {
             : Array.from(map.keys()).slice(0, 36);
 
         const datasets = await Promise.all(
-          syms.map((s) => loadEdgeMarketCandles(wasm, s, "1d", 160, 0))
+          syms.map((s) => loadEdgeMarketCandles(wasm, s, "1d", 160, 0, ctx, req.twelve_data_key))
         );
         const assets = datasets.map((ds) => {
           const meta = inferMeta(ds.symbol, map);
@@ -498,7 +498,7 @@ export default {
         const { map } = await getLiveUniverseMap(env, ctx);
         const limit = Math.max(120, Math.min(750, Number(req.limit) || 400));
         const datasets = await Promise.all(
-          uniqueSyms.map((s) => loadEdgeMarketCandles(wasm, s, "1d", limit, 0))
+          uniqueSyms.map((s) => loadEdgeMarketCandles(wasm, s, "1d", limit, 0, ctx, req.twelve_data_key))
         );
 
         const report = JSON.parse(
@@ -557,17 +557,22 @@ export default {
     ctx.waitUntil(
       (async () => {
         try {
-          await fetchCachedIntel(env, null, "universe", new URLSearchParams());
+          await fetchCachedIntel(env, ctx, "universe", new URLSearchParams());
         } catch (_) {}
 
         if (!env.OXIDE_INTEL_KV || !env.BROKER_DO) return;
         try {
-          const desks = (await env.OXIDE_INTEL_KV.get("active_desks:v1", "json")) || [];
-          if (!Array.isArray(desks) || desks.length === 0) return;
+          const listed = await env.OXIDE_INTEL_KV.list({ prefix: "active_desk:v2:", limit: 50 });
+          const deskKeys = listed?.keys || [];
+          if (deskKeys.length === 0) return;
           await Promise.all(
-            desks.slice(0, 50).map(async (deskId) => {
-              const stub = env.BROKER_DO.getByName(sanitizeDeskId(deskId));
-              await stub.ensureHeartbeat(deskId);
+            deskKeys.map(async (k) => {
+              const deskId = sanitizeDeskId(k.name.slice("active_desk:v2:".length));
+              const stub = env.BROKER_DO.getByName(deskId);
+              const res = await stub.ensureHeartbeat(deskId);
+              if (!res?.running) {
+                await env.OXIDE_INTEL_KV.delete(k.name);
+              }
             })
           );
         } catch (err) {

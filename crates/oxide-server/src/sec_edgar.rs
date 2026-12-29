@@ -233,8 +233,8 @@ fn normalize_company_name(raw: &str) -> String {
 }
 
 fn extract_xml_tag(block: &str, tag: &str) -> String {
-    let lower = block.to_lowercase();
-    let t_low = tag.to_lowercase();
+    let lower = block.to_ascii_lowercase();
+    let t_low = tag.to_ascii_lowercase();
     let open_pat_plain = format!("<{t_low}");
     let open_pat_ns = format!(":{t_low}");
 
@@ -274,7 +274,7 @@ fn parse_13f_xml_positions(xml: &str) -> (Vec<Parsed13fPosition>, usize, usize) 
     let mut agg: HashMap<String, Parsed13fPosition> = HashMap::new();
     let mut call_count = 0_usize;
     let mut put_count = 0_usize;
-    let lower = xml.to_lowercase();
+    let lower = xml.to_ascii_lowercase();
     let mut cursor = 0_usize;
 
     while let Some(rel_open) = lower[cursor..].find("infotable") {
@@ -376,7 +376,7 @@ async fn fetch_accession_13f_xml(
 
     let xml_url =
         format!("https://www.sec.gov/Archives/edgar/data/{numeric_cik}/{acc_no_dash}/{xml_name}");
-    let xml_resp = client
+    let mut xml_resp = client
         .get(&xml_url)
         .header("User-Agent", SEC_USER_AGENT)
         .timeout(Duration::from_secs(12))
@@ -386,7 +386,17 @@ async fn fetch_accession_13f_xml(
     if !xml_resp.status().is_success() {
         return Err(format!("SEC XML HTTP {}", xml_resp.status()));
     }
-    xml_resp.text().await.map_err(|e| e.to_string())
+    const MAX_XML_BYTES: usize = 12 * 1024 * 1024;
+    let mut buf = Vec::with_capacity(256 * 1024);
+    while let Some(chunk) = xml_resp.chunk().await.map_err(|e| e.to_string())? {
+        if buf.len() + chunk.len() > MAX_XML_BYTES {
+            let take = MAX_XML_BYTES.saturating_sub(buf.len());
+            buf.extend_from_slice(&chunk[..take]);
+            break;
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 async fn discover_institutions_native(
@@ -864,6 +874,122 @@ async fn fetch_institution_13f_native(
         }));
     }
 
+    // Enrich top tradeable 13F holdings with live CNBC quotes & compute empirical factor fingerprint
+    let tradeable_syms: Vec<String> = holdings
+        .iter()
+        .filter_map(|h| h["symbol"].as_str())
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 6
+                && s.chars()
+                    .all(|c| c.is_ascii_uppercase() || c == '.' || c == '-')
+        })
+        .map(|s| s.replace('-', "."))
+        .collect();
+
+    let mut quote_map: HashMap<String, serde_json::Value> = HashMap::new();
+    for chunk in tradeable_syms.chunks(20) {
+        let joined = chunk.join("%7C");
+        let q_url = format!(
+            "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols={joined}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json"
+        );
+        if let Ok(r) = client
+            .get(&q_url)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+        {
+            if let Ok(j) = r.json::<serde_json::Value>().await {
+                if let Some(arr) = j["FormattedQuoteResult"]["FormattedQuote"].as_array() {
+                    for q in arr {
+                        if let Some(sym) = q["symbol"].as_str() {
+                            quote_map.insert(sym.trim().to_uppercase(), q.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let parse_q_num = |v: &serde_json::Value| -> Option<f64> {
+        match v {
+            serde_json::Value::Number(n) => n.as_f64().filter(|x| x.is_finite()),
+            serde_json::Value::String(s) => s
+                .trim()
+                .trim_end_matches('%')
+                .replace(',', "")
+                .parse::<f64>()
+                .ok()
+                .filter(|x| x.is_finite()),
+            _ => None,
+        }
+    };
+
+    let mut w_roe_sum = 0.0_f64;
+    let mut roe_acc = 0.0_f64;
+    let mut w_fpe_sum = 0.0_f64;
+    let mut fpe_acc = 0.0_f64;
+    let mut gm_acc = 0.0_f64;
+    let mut nm_acc = 0.0_f64;
+    let mut beta_acc = 0.0_f64;
+    let mut beta_w_sum = 0.0_f64;
+
+    for h in &mut holdings {
+        let sym = h["symbol"].as_str().unwrap_or("").replace('-', ".");
+        let w = h["weight_pct"].as_f64().unwrap_or(0.0).max(0.01);
+        if let Some(q) = quote_map.get(&sym) {
+            let last_px = parse_q_num(&q["last"]);
+            let chg_pct = parse_q_num(&q["change_pct"]);
+            let fpe = parse_q_num(&q["fpe"]).or_else(|| parse_q_num(&q["pe"]));
+            let roe = parse_q_num(&q["ROETTM"]);
+            let gm = parse_q_num(&q["GROSMGNTTM"]);
+            let nm = parse_q_num(&q["NETPROFTTM"]);
+            let beta = parse_q_num(&q["beta"]);
+            let div_y = parse_q_num(&q["dividendyield"]);
+
+            if let Some(r_val) = roe {
+                roe_acc += r_val * w;
+                w_roe_sum += w;
+            }
+            if let Some(p_val) = fpe.filter(|&p| p > 0.0 && p < 150.0) {
+                fpe_acc += p_val * w;
+                w_fpe_sum += w;
+            }
+            if let Some(g_val) = gm {
+                gm_acc += g_val * w;
+            }
+            if let Some(n_val) = nm {
+                nm_acc += n_val * w;
+            }
+            if let Some(b_val) = beta {
+                beta_acc += b_val * w;
+                beta_w_sum += w;
+            }
+
+            if let Some(obj) = h.as_object_mut() {
+                if let Some(q_name) = q["name"].as_str().filter(|s| !s.trim().is_empty()) {
+                    obj.insert("name".to_string(), serde_json::json!(q_name.trim()));
+                }
+                obj.insert("live_price".to_string(), serde_json::json!(last_px));
+                obj.insert("day_change_pct".to_string(), serde_json::json!(chg_pct));
+                obj.insert("forward_pe".to_string(), serde_json::json!(fpe));
+                obj.insert("roe_pct".to_string(), serde_json::json!(roe));
+                obj.insert("gross_margin_pct".to_string(), serde_json::json!(gm));
+                obj.insert("net_margin_pct".to_string(), serde_json::json!(nm));
+                obj.insert("dividend_yield_pct".to_string(), serde_json::json!(div_y));
+                obj.insert("beta".to_string(), serde_json::json!(beta));
+            }
+        }
+    }
+
+    let empirical_profile = serde_json::json!({
+        "weighted_roe_pct": if w_roe_sum > 0.0 { Some(((roe_acc / w_roe_sum) * 10.0).round() / 10.0) } else { None },
+        "weighted_forward_pe": if w_fpe_sum > 0.0 { Some(((fpe_acc / w_fpe_sum) * 10.0).round() / 10.0) } else { None },
+        "weighted_gross_margin_pct": if w_roe_sum > 0.0 { Some(((gm_acc / w_roe_sum) * 10.0).round() / 10.0) } else { None },
+        "weighted_net_margin_pct": if w_roe_sum > 0.0 { Some(((nm_acc / w_roe_sum) * 10.0).round() / 10.0) } else { None },
+        "weighted_beta": if beta_w_sum > 0.0 { Some(((beta_acc / beta_w_sum) * 100.0).round() / 100.0) } else { None },
+    });
+
     let acc_no_dash = accession.replace('-', "");
     let sec_filing_url = format!(
         "https://www.sec.gov/Archives/edgar/data/{numeric_cik}/{acc_no_dash}/{accession}-index.htm"
@@ -892,7 +1018,7 @@ async fn fetch_institution_13f_native(
             "top5_weight_pct": (top5_weight_pct * 10.0).round() / 10.0,
             "top10_weight_pct": (top10_weight_pct * 10.0).round() / 10.0,
         },
-        "empirical_factor_profile": {},
+        "empirical_factor_profile": empirical_profile,
         "holdings": holdings,
     }))
 }
