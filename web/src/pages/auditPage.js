@@ -33,7 +33,7 @@ export function createPageController() {
             <div>
               <div class="route-breadcrumb">PURE QUANT LAB / ENGINE AUDIT</div>
               <h2>Automated Quantitative Engine Invariant Audit</h2>
-              <p>Executes 8 mathematical, accounting, and market-microstructure invariants directly inside the active Rust engine to verify institutional backtesting integrity.</p>
+              <p>Executes 12 mathematical, fractal time-series, risk-coherence, accounting, and market-microstructure invariants directly inside the active Rust engine to verify institutional backtesting integrity.</p>
             </div>
             <button type="button" class="btn-primary" id="btn-rerun-audit">
               <svg class="icon-15"><use href="#ic-shield"></use></svg>

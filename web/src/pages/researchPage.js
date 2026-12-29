@@ -35,8 +35,8 @@ export function createPageController({ navigateTo }) {
         <div class="section-hero">
           <div>
             <div class="route-breadcrumb">PURE QUANT LAB / WALK-FORWARD &amp; ALPHA</div>
-            <h2>Walk-Forward Optimizer, Friction Attribution &amp; 5-Strategy Matrix</h2>
-            <p>Benchmark all five signal models head-to-head on <strong id="research-active-sym">${escapeHtml(
+            <h2>Walk-Forward Optimizer, Friction Attribution &amp; 8-Strategy Matrix</h2>
+            <p>Benchmark all eight causal signal models head-to-head on <strong id="research-active-sym">${escapeHtml(
               state.symbol || "—"
             )}</strong>, optimize a <strong>54-combination hyperparameter grid strictly on 70% In-Sample bars</strong>, inspect <strong>Gross-to-Net execution friction drag</strong>, and verify unseen <strong>30% Out-of-Sample generalization</strong>.</p>
           </div>
@@ -47,7 +47,7 @@ export function createPageController({ navigateTo }) {
             </button>
             <button type="button" class="btn-primary" id="btn-refresh-arena">
               <svg class="icon-15"><use href="#ic-refresh"></use></svg>
-              <span>Run 5-Model Matrix</span>
+              <span>Run 8-Model Matrix</span>
             </button>
           </div>
         </div>
@@ -55,7 +55,7 @@ export function createPageController({ navigateTo }) {
         <div class="surface-card">
           <div class="card-header">
             <div>
-              <h2 class="card-title" id="arena-chart-title">Comparative 5-Strategy Equity Curves</h2>
+              <h2 class="card-title" id="arena-chart-title">Comparative 8-Strategy Equity Curves</h2>
               <div class="legend-strip" id="arena-legend"></div>
             </div>
           </div>
@@ -77,6 +77,7 @@ export function createPageController({ navigateTo }) {
                   <th class="num-col">Net Return</th>
                   <th class="num-col">Alpha</th>
                   <th class="num-col">Sharpe</th>
+                  <th class="num-col">Omega</th>
                   <th class="num-col">DSR %</th>
                   <th class="num-col">OOS Sharpe</th>
                   <th class="num-col">Max DD</th>
@@ -124,9 +125,11 @@ export function createPageController({ navigateTo }) {
             </div>
             <div class="chart-toolbar">
               <div class="seg-control compact" id="opt-objective-group">
-                <button type="button" class="seg-item ${state.optimizerObjective === "sharpe_ratio" ? "active" : ""}" data-obj="sharpe_ratio">Max Sharpe</button>
-                <button type="button" class="seg-item ${state.optimizerObjective === "calmar_ratio" ? "active" : ""}" data-obj="calmar_ratio">Max Calmar</button>
-                <button type="button" class="seg-item ${state.optimizerObjective === "sortino_ratio" ? "active" : ""}" data-obj="sortino_ratio">Max Sortino</button>
+                <button type="button" class="seg-item ${state.optimizerObjective === "sharpe_ratio" ? "active" : ""}" data-obj="sharpe_ratio">Sharpe</button>
+                <button type="button" class="seg-item ${state.optimizerObjective === "sortino_ratio" ? "active" : ""}" data-obj="sortino_ratio">Sortino</button>
+                <button type="button" class="seg-item ${state.optimizerObjective === "calmar_ratio" ? "active" : ""}" data-obj="calmar_ratio">Calmar</button>
+                <button type="button" class="seg-item ${state.optimizerObjective === "omega_ratio" ? "active" : ""}" data-obj="omega_ratio">Omega</button>
+                <button type="button" class="seg-item ${state.optimizerObjective === "deflated_sharpe" ? "active" : ""}" data-obj="deflated_sharpe">DSR</button>
               </div>
               <button type="button" class="btn-primary compact" id="btn-run-optimizer">
                 <svg class="icon-14"><use href="#ic-sliders"></use></svg>
@@ -202,7 +205,7 @@ export function createPageController({ navigateTo }) {
   function renderArena(cmp) {
     if (!cmp || !arenaChart || !$("arena-tbody")) return;
     const LWC = getLwc();
-    $("arena-chart-title").textContent = `5-Strategy Equity Matrix — ${cmp.symbol} (${cmp.instrument_name})`;
+    $("arena-chart-title").textContent = `8-Strategy Equity Matrix — ${cmp.symbol} (${cmp.instrument_name})`;
     for (const s of arenaSeriesList) arenaChart.removeSeries(s);
     arenaSeriesList = [];
 
@@ -240,6 +243,7 @@ export function createPageController({ navigateTo }) {
         <td class="num-col ${cls}" style="font-weight:600">${fmtPct(m.total_return_pct)}</td>
         <td class="num-col">${fmtPct(m.alpha_pct)}</td>
         <td class="num-col" style="font-weight:600">${m.sharpe_ratio.toFixed(2)}</td>
+        <td class="num-col">${(m.omega_ratio ?? 1.0).toFixed(2)}x</td>
         <td class="num-col">${m.deflated_sharpe_pct.toFixed(0)}%</td>
         <td class="num-col">${e.oos_sharpe.toFixed(2)}</td>
         <td class="num-col negative">-${Math.abs(m.max_drawdown_pct).toFixed(2)}%</td>

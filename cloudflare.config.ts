@@ -6,7 +6,7 @@ export default defineConfig(({ isPreview }) => ({
   worker: {
     name: "oxide-quant",
     entrypoint,
-    compatibilityDate: "2026-12-28",
+    compatibilityDate: "2026-12-29",
     compatibilityFlags: ["nodejs_compat"],
     assets: {
       notFoundHandling: "single-page-application",

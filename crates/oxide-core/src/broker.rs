@@ -1,4 +1,6 @@
-use crate::backtest::{calculate_volatility_adjusted_size, estimate_execution_friction_bps};
+use crate::backtest::{
+    calculate_position_size_for_mode, estimate_execution_friction_bps, infer_bars_per_year,
+};
 use crate::indicators::build_indicators;
 use crate::prng::DeterministicRng;
 use crate::strategies::evaluate_signal;
@@ -340,11 +342,14 @@ impl PaperBroker {
                         trailing_stop,
                     } => {
                         if self.open_position.is_none() {
-                            let (est_qty, _) = calculate_volatility_adjusted_size(
+                            let bars_per_year = infer_bars_per_year(&self.symbol, &self.candles);
+                            let (est_qty, _) = calculate_position_size_for_mode(
                                 self.cash,
                                 candle.open,
                                 signal_atr,
                                 stop_atr_multiplier,
+                                bars_per_year,
+                                &self.trades,
                                 &self.risk,
                             );
                             let impact_bps = estimate_execution_friction_bps(
@@ -356,11 +361,13 @@ impl PaperBroker {
                             );
                             let fill =
                                 candle.open * (1.0 + (impact_bps / 10_000.0).clamp(0.0, 0.05));
-                            let (qty, stop_loss) = calculate_volatility_adjusted_size(
+                            let (qty, stop_loss) = calculate_position_size_for_mode(
                                 self.cash,
                                 fill,
                                 signal_atr,
                                 stop_atr_multiplier,
+                                bars_per_year,
+                                &self.trades,
                                 &self.risk,
                             );
                             let notional = qty * fill;

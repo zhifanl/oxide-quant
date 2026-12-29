@@ -270,6 +270,8 @@ async fn fetch_cnbc_adjusted_equity_candles(
     let (interval, lookback_days) = match timeframe {
         "15m" => ("15M", 35_i64),
         "1h" => ("60M", 130_i64),
+        "4h" => ("60M", 360_i64),
+        "1w" => ("1W", ((limit as i64) * 8).max(1825)),
         _ => ("1D", ((limit as i64) * 370 / 240).max(540)),
     };
     let start = (now - Duration::days(lookback_days)).format("%Y%m%d000000");
@@ -349,6 +351,7 @@ async fn fetch_binance_vision_candles(
         "15m" => "15m",
         "1h" => "1h",
         "4h" | "6h" => "4h",
+        "1w" => "1w",
         _ => "1d",
     };
     let url = format!(

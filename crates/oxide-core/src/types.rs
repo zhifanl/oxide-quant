@@ -15,6 +15,7 @@ pub struct Candle {
 #[serde(rename_all = "snake_case")]
 pub enum AssetSector {
     PassiveEtf,
+    FixedIncomeCommodity,
     MutualFund,
     InformationTechnology,
     TechnologySemis,
@@ -23,6 +24,7 @@ pub enum AssetSector {
     Financials,
     IndustrialsEnergy,
     CommunicationUtilities,
+    RealEstateMaterials,
     CryptoSpot,
     StressScenario,
     #[serde(alias = "equities", other)]
@@ -32,15 +34,17 @@ pub enum AssetSector {
 impl AssetSector {
     pub fn label(&self) -> &'static str {
         match self {
-            AssetSector::PassiveEtf => "Passive & Sector ETFs",
-            AssetSector::MutualFund => "Mutual Funds",
+            AssetSector::PassiveEtf => "Broad & Thematic ETFs",
+            AssetSector::FixedIncomeCommodity => "Fixed Income, Treasury & Commodity ETFs",
+            AssetSector::MutualFund => "Open-End Mutual Funds",
             AssetSector::InformationTechnology => "Software & IT Services",
-            AssetSector::TechnologySemis => "Hardware & Semiconductors",
-            AssetSector::Healthcare => "Healthcare & Biopharma",
-            AssetSector::Consumer => "Consumer & Retail",
-            AssetSector::Financials => "Financials & Capital Markets",
-            AssetSector::IndustrialsEnergy => "Industrials, Defense & Energy",
+            AssetSector::TechnologySemis => "Semiconductors & AI Hardware",
+            AssetSector::Healthcare => "Healthcare, Biotech & MedTech",
+            AssetSector::Consumer => "Consumer Discretionary & Staples",
+            AssetSector::Financials => "Financials, Banks & Capital Markets",
+            AssetSector::IndustrialsEnergy => "Industrials, Aerospace & Energy",
             AssetSector::CommunicationUtilities => "Media, Telecom & Utilities",
+            AssetSector::RealEstateMaterials => "Real Estate (REITs) & Materials",
             AssetSector::CryptoSpot => "Digital Assets (24/7)",
             AssetSector::StressScenario => "Controlled Stress Lab",
             AssetSector::ListedEquity => "Listed Equities",
@@ -99,6 +103,9 @@ pub enum StrategyId {
     BbRsiReversion,
     DonchianTurtle,
     MacdSqueeze,
+    KamaAdaptive,
+    VwapInstitutional,
+    HurstMomentum,
 }
 
 impl StrategyId {
@@ -109,6 +116,9 @@ impl StrategyId {
             StrategyId::BbRsiReversion,
             StrategyId::DonchianTurtle,
             StrategyId::MacdSqueeze,
+            StrategyId::KamaAdaptive,
+            StrategyId::VwapInstitutional,
+            StrategyId::HurstMomentum,
         ]
     }
 
@@ -119,6 +129,9 @@ impl StrategyId {
             StrategyId::BbRsiReversion => "Bollinger + RSI Reversion",
             StrategyId::DonchianTurtle => "Donchian ATR Breakout",
             StrategyId::MacdSqueeze => "MACD Volatility Squeeze",
+            StrategyId::KamaAdaptive => "Kaufman Adaptive (KAMA) Trend",
+            StrategyId::VwapInstitutional => "Rolling VWAP Institutional Reclaim",
+            StrategyId::HurstMomentum => "Fractal Hurst & OU Regime Filter",
         }
     }
 }
@@ -191,6 +204,7 @@ pub enum PositionSizingMode {
     AtrRiskParity,
     VolatilityTarget,
     HalfKelly,
+    CvarTailParity,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -289,6 +303,16 @@ pub struct IndicatorPoint {
     pub atr: Option<f64>,
     pub adx: Option<f64>,
     pub z_score: Option<f64>,
+    #[serde(default)]
+    pub kama: Option<f64>,
+    #[serde(default)]
+    pub efficiency_ratio: Option<f64>,
+    #[serde(default)]
+    pub rolling_vwap: Option<f64>,
+    #[serde(default)]
+    pub hurst_exponent: Option<f64>,
+    #[serde(default)]
+    pub ou_half_life: Option<f64>,
     pub regime: MarketRegime,
 }
 
@@ -353,7 +377,8 @@ pub struct MonthlyReturnRow {
     pub ytd_pct: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PerformanceMetrics {
     pub total_return_pct: f64,
     pub benchmark_return_pct: f64,
@@ -367,6 +392,12 @@ pub struct PerformanceMetrics {
     pub deflated_sharpe_pct: f64,
     pub sortino_ratio: f64,
     pub calmar_ratio: f64,
+    pub omega_ratio: f64,
+    pub martin_ratio: f64,
+    pub tail_ratio: f64,
+    pub hurst_exponent: f64,
+    pub half_life_bars: f64,
+    pub kelly_fraction_pct: f64,
     pub max_drawdown_pct: f64,
     pub max_drawdown_duration_bars: usize,
     pub ulcer_index: f64,

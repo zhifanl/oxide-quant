@@ -1,5 +1,5 @@
 use crate::catalog::infer_sector_for_symbol;
-use crate::indicators::build_indicators;
+use crate::indicators::{build_indicators, estimate_hurst_exponent, estimate_ou_half_life};
 use crate::types::{AssetSector, Candle, ExecutionRiskConfig, MarketRegime, StrategyParameters};
 use serde::{Deserialize, Serialize};
 
@@ -117,6 +117,10 @@ pub struct InvestorDossierReport {
     pub annualized_volatility_pct: f64,
     pub rsi_14: f64,
     pub adx_14: f64,
+    #[serde(default)]
+    pub hurst_exponent: f64,
+    #[serde(default)]
+    pub half_life_bars: f64,
     pub regime_label: String,
     pub high_52w: f64,
     pub low_52w: f64,
@@ -309,6 +313,9 @@ pub fn build_investor_dossier_with_source(
     let z_score = last_ind.and_then(|i| i.z_score).unwrap_or(0.0);
     let is_squeeze = last_ind.map(|i| i.is_squeeze).unwrap_or(false);
     let regime = last_ind.map(|i| i.regime).unwrap_or(MarketRegime::Ranging);
+    let closes_vec: Vec<f64> = candles.iter().map(|c| c.close).collect();
+    let hurst_val = estimate_hurst_exponent(&closes_vec);
+    let half_life_val = estimate_ou_half_life(&closes_vec);
 
     let sma_50_series: Vec<(i64, f64)> = indicators
         .iter()
@@ -555,6 +562,8 @@ pub fn build_investor_dossier_with_source(
         rsi,
         adx,
         z_score,
+        hurst_val,
+        half_life_val,
         is_squeeze,
         return_20d_pct,
         return_60d_pct,
@@ -584,6 +593,8 @@ pub fn build_investor_dossier_with_source(
         annualized_volatility_pct: round2(ann_vol),
         rsi_14: round2(rsi),
         adx_14: round2(adx),
+        hurst_exponent: round2(hurst_val),
+        half_life_bars: round2(half_life_val),
         regime_label: regime.label().to_string(),
         high_52w: round2(high_52w),
         low_52w: round2(low_52w),
@@ -670,6 +681,35 @@ pub fn evaluate_portfolio_disciplines(
         .clamp(20.0, 98.0),
     );
 
+    let deep_value_align = round2(
+        (54.0 + cashflow_ratio * 22.0 - (crypto_count as f64 * 10.0)
+            + if portfolio_vol_pct <= 24.0 { 8.0 } else { -4.0 }
+            + sharpe_bonus * 0.4)
+            .clamp(24.0, 96.0),
+    );
+    let dividend_yield_align = round2(
+        (50.0
+            + cashflow_ratio * 20.0
+            + fund_ratio * 14.0
+            + if portfolio_vol_pct <= 20.0 {
+                10.0
+            } else {
+                -3.0
+            })
+        .clamp(22.0, 96.0),
+    );
+    let contrarian_align = round2(
+        (54.0 + (diversification_benefit_pct * 0.55).clamp(0.0, 18.0) + sharpe_bonus * 0.55)
+            .clamp(28.0, 95.0),
+    );
+    let all_weather_align = round2(
+        (48.0
+            + if count >= 4 { 14.0 } else { 3.0 }
+            + (diversification_benefit_pct * 0.70).clamp(0.0, 24.0)
+            + sharpe_bonus * 0.5)
+            .clamp(25.0, 98.0),
+    );
+
     vec![
         PortfolioDisciplineVerdict {
             id: "quality_moat".to_string(),
@@ -685,14 +725,14 @@ pub fn evaluate_portfolio_disciplines(
             ),
         },
         PortfolioDisciplineVerdict {
-            id: "macro_trend_acceleration".to_string(),
-            title: "Macro Trend & Earnings Acceleration".to_string(),
-            category: "Directional Sharpe & Concentrated Leadership".to_string(),
-            alignment_score: macro_momentum,
-            verdict: discipline_verdict(macro_momentum),
+            id: "deep_value_margin".to_string(),
+            title: "Deep Value & Intrinsic Margin of Safety".to_string(),
+            category: "Earnings Yield, Multiple Compression & Downside Floor".to_string(),
+            alignment_score: deep_value_align,
+            verdict: discipline_verdict(deep_value_align),
             feedback: format!(
-                "Realized portfolio Sharpe of {:.2} across {} active sleeves.",
-                portfolio_sharpe, count
+                "Assesses intrinsic cash-flow coverage and drawdown protection across {} sleeves.",
+                count
             ),
         },
         PortfolioDisciplineVerdict {
@@ -707,30 +747,68 @@ pub fn evaluate_portfolio_disciplines(
             ),
         },
         PortfolioDisciplineVerdict {
+            id: "macro_trend_acceleration".to_string(),
+            title: "Macro Trend & Asymmetric Leadership".to_string(),
+            category: "Directional Sharpe & Concentrated Leadership".to_string(),
+            alignment_score: macro_momentum,
+            verdict: discipline_verdict(macro_momentum),
+            feedback: format!(
+                "Realized portfolio Sharpe of {:.2} across {} active sleeves.",
+                portfolio_sharpe, count
+            ),
+        },
+        PortfolioDisciplineVerdict {
             id: "roc_inflection".to_string(),
             title: "Rate-of-Change Momentum Inflection".to_string(),
-            category: "Positive 20D/60D Velocity & Turnaround Asymmetry".to_string(),
+            category: "Positive 20D/60D Velocity & Squeeze Asymmetry".to_string(),
             alignment_score: roc_inflection,
             verdict: discipline_verdict(roc_inflection),
             feedback: "Rewards sleeves exhibiting positive short-to-medium-term momentum inflection.".to_string(),
         },
         PortfolioDisciplineVerdict {
             id: "scalable_compounder".to_string(),
-            title: "Operating-Margin Compounding".to_string(),
+            title: "Secular Operating-Margin Compounding".to_string(),
             category: "Gross Margin Scale & Forward EPS Expansion".to_string(),
             alignment_score: margin_compounder,
             verdict: discipline_verdict(margin_compounder),
             feedback: "Measures durable risk-adjusted compounding efficiency across aligned sessions.".to_string(),
         },
         PortfolioDisciplineVerdict {
+            id: "dividend_fcf_yield".to_string(),
+            title: "Shareholder Yield & Income Compounding".to_string(),
+            category: "Cash Distribution Yield & Low-Beta Stability".to_string(),
+            alignment_score: dividend_yield_align,
+            verdict: discipline_verdict(dividend_yield_align),
+            feedback: "Scores cash distribution durability and defensive beta characteristics.".to_string(),
+        },
+        PortfolioDisciplineVerdict {
             id: "low_vol_diversification".to_string(),
-            title: "Correlation & Volatility Diversification".to_string(),
+            title: "Minimum-Variance & Defensive Ballast".to_string(),
             category: "Cross-Asset Covariance Reduction".to_string(),
             alignment_score: core_diversification,
             verdict: discipline_verdict(core_diversification),
             feedback: format!(
                 "Cross-asset correlation structure reduces standalone volatility by -{:.1}%.",
                 diversification_benefit_pct
+            ),
+        },
+        PortfolioDisciplineVerdict {
+            id: "contrarian_reversion".to_string(),
+            title: "Statistical Mean-Reversion & OU Turnaround".to_string(),
+            category: "Negative Z-Score Dislocations & Rebalancing Harvest".to_string(),
+            alignment_score: contrarian_align,
+            verdict: discipline_verdict(contrarian_align),
+            feedback: "Captures rebalancing alpha across imperfectly correlated mean-reverting sleeves.".to_string(),
+        },
+        PortfolioDisciplineVerdict {
+            id: "risk_parity_all_weather".to_string(),
+            title: "All-Weather Risk-Parity Resilience".to_string(),
+            category: "Multi-Regime Tail-Risk CVaR & Inflation Balance".to_string(),
+            alignment_score: all_weather_align,
+            verdict: discipline_verdict(all_weather_align),
+            feedback: format!(
+                "Balances {} orthogonal exposures with -{:.1}% correlation volatility reduction.",
+                count, diversification_benefit_pct
             ),
         },
     ]
@@ -872,6 +950,8 @@ fn evaluate_factor_disciplines(
     rsi: f64,
     adx: f64,
     z_score: f64,
+    hurst_val: f64,
+    half_life_val: f64,
     is_squeeze: bool,
     ret_20d: f64,
     ret_60d: f64,
@@ -1092,11 +1172,123 @@ fn evaluate_factor_disciplines(
     ];
     let index_score = score_checks(&index_checks);
 
+    let earnings_yield = if fpe > 0.5 { 100.0 / fpe } else { 0.0 };
+    let ps_val = fund
+        .forward_price_to_sales
+        .or(fund.price_to_sales)
+        .unwrap_or(3.2);
+    let deep_val_checks = vec![
+        RubricCriterionCheck {
+            label: "Attractive Forward Earnings Yield (>= 5.0% / P/E <= 20x)".to_string(),
+            passed: !is_crypto && (fpe <= 20.0 || is_fund),
+            detail: format!("Fwd P/E {:.1}x ({:.1}% E/P)", fpe, earnings_yield),
+        },
+        RubricCriterionCheck {
+            label: "Disciplined Revenue Multiple (Price/Sales <= 4.5x)".to_string(),
+            passed: !is_crypto && (ps_val <= 4.5 || is_fund),
+            detail: format!("P/S {:.2}x", ps_val),
+        },
+        RubricCriterionCheck {
+            label: "Prudent Leverage Floor (Debt/Equity <= 75%)".to_string(),
+            passed: !is_crypto && debt_eq <= 75.0,
+            detail: format!("Debt/Eq {:.1}%", debt_eq),
+        },
+        RubricCriterionCheck {
+            label: "Positive Operating Cash Profitability (Net Margin > 6%)".to_string(),
+            passed: !is_crypto && (net_m > 6.0 || is_fund),
+            detail: format!("Net Margin {:.1}%", net_m),
+        },
+    ];
+    let deep_val_score = score_checks(&deep_val_checks);
+
+    let div_checks = vec![
+        RubricCriterionCheck {
+            label: "Meaningful Cash Dividend / Distribution Yield (>= 1.50%)".to_string(),
+            passed: div_y >= 1.50,
+            detail: format!("Yield {:.2}%", div_y),
+        },
+        RubricCriterionCheck {
+            label: "Payout Backed by Durable Net Margin (>= 10% or Fund)".to_string(),
+            passed: !is_crypto && (net_m >= 10.0 || is_fund),
+            detail: if is_fund {
+                "Diversified income basket".to_string()
+            } else {
+                format!("Net Margin {:.1}%", net_m)
+            },
+        },
+        RubricCriterionCheck {
+            label: "Low Market Beta Sensitivity (Beta <= 1.10)".to_string(),
+            passed: beta_val <= 1.10,
+            detail: format!("Beta {:.2}", beta_val),
+        },
+        RubricCriterionCheck {
+            label: "Moderate Realized Volatility (< 25%)".to_string(),
+            passed: ann_vol < 25.0,
+            detail: format!("Ann. Vol {:.1}%", ann_vol),
+        },
+    ];
+    let div_score = score_checks(&div_checks);
+
+    let contrarian_checks = vec![
+        RubricCriterionCheck {
+            label: "Discounted From 52W High (>= 8% Pullback) or Negative Z-Score".to_string(),
+            passed: drawdown_52w >= 8.0 || z_score <= -0.8,
+            detail: format!("-{:.1}% off 52W High · Z {:+.2}SD", drawdown_52w, z_score),
+        },
+        RubricCriterionCheck {
+            label: "Mean-Reverting or Coiling Structure (Hurst <= 0.53 or OU <= 45B)".to_string(),
+            passed: hurst_val <= 0.53 || half_life_val <= 45.0,
+            detail: format!(
+                "Hurst {:.2} · OU Half-Life {:.1}B",
+                hurst_val, half_life_val
+            ),
+        },
+        RubricCriterionCheck {
+            label: "Unstretched Wilder RSI (<= 52)".to_string(),
+            passed: rsi <= 52.0,
+            detail: format!("RSI {:.1}", rsi),
+        },
+        RubricCriterionCheck {
+            label: "Underlying Solvency Intact (ROE >= 10% or Fund/Major Spot)".to_string(),
+            passed: roe >= 10.0 || is_fund || is_crypto,
+            detail: if is_crypto {
+                "Liquid spot pair".to_string()
+            } else {
+                format!("ROE {:.1}%", roe)
+            },
+        },
+    ];
+    let contrarian_score = score_checks(&contrarian_checks);
+
+    let all_weather_checks = vec![
+        RubricCriterionCheck {
+            label: "Controlled Multi-Regime Volatility (< 28%)".to_string(),
+            passed: ann_vol < 28.0,
+            detail: format!("Ann. Vol {:.1}%", ann_vol),
+        },
+        RubricCriterionCheck {
+            label: "Primary Macro Trend Intact or Tight Consolidation".to_string(),
+            passed: last_price >= sma_macro * 0.96 || is_squeeze,
+            detail: format!("Price ${:.2} vs Macro ${:.2}", last_price, sma_macro),
+        },
+        RubricCriterionCheck {
+            label: "Balanced Beta / Tail Profile (Beta in [0.35, 1.25])".to_string(),
+            passed: (0.35..=1.25).contains(&beta_val),
+            detail: format!("Beta {:.2}", beta_val),
+        },
+        RubricCriterionCheck {
+            label: "Positive Carry or Constructive Catalyst Flow".to_string(),
+            passed: div_y >= 0.8 || avg_news_score >= 0.0,
+            detail: format!("Yield {:.2}% · News {:+.2}", div_y, avg_news_score),
+        },
+    ];
+    let all_weather_score = score_checks(&all_weather_checks);
+
     vec![
         FactorDisciplineEvaluation {
             id: "quality_moat".to_string(),
-            title: "Quality Moat & Margin of Safety".to_string(),
-            category: "Intrinsic Value & ROE Discipline".to_string(),
+            title: "Quality Compounder & Moat".to_string(),
+            category: "Intrinsic ROE & Margin Durability".to_string(),
             methodology: "Requires high return on equity, durable net margins, conservative debt, and reasonable forward earnings multiples.".to_string(),
             conviction_score: moat_score,
             verdict: discipline_verdict(moat_score),
@@ -1107,17 +1299,17 @@ fn evaluate_factor_disciplines(
             checks: moat_checks,
         },
         FactorDisciplineEvaluation {
-            id: "macro_trend_acceleration".to_string(),
-            title: "Macro Trend & Earnings Inflection".to_string(),
-            category: "Momentum & Forward Growth Leadership".to_string(),
-            methodology: "Aligns 12-month forward earnings acceleration with primary 50D/120D price trend leadership and tight drawdown control.".to_string(),
-            conviction_score: trend_score,
-            verdict: discipline_verdict(trend_score),
+            id: "deep_value_margin".to_string(),
+            title: "Deep Value & Margin of Safety".to_string(),
+            category: "Earnings Yield & Multiple Discipline".to_string(),
+            methodology: "Demands elevated forward earnings yield (>= 5%), restrained revenue multiples, low leverage, and positive net profitability.".to_string(),
+            conviction_score: deep_val_score,
+            verdict: discipline_verdict(deep_val_score),
             commentary: format!(
-                "Scores {sym} on {:+.1}% forward earnings trajectory and price structure relative to its ${:.2} macro trend.",
-                eg, sma_macro
+                "Measures {sym}'s {:.1}% implied forward earnings yield ({:.1}x P/E) and {:.2}x sales multiple.",
+                earnings_yield, fpe, ps_val
             ),
-            checks: trend_checks,
+            checks: deep_val_checks,
         },
         FactorDisciplineEvaluation {
             id: "garp_valuation".to_string(),
@@ -1133,10 +1325,23 @@ fn evaluate_factor_disciplines(
             checks: garp_checks,
         },
         FactorDisciplineEvaluation {
+            id: "macro_trend_acceleration".to_string(),
+            title: "Global Macro & Trend Leadership".to_string(),
+            category: "Fractal Persistence & Growth Acceleration".to_string(),
+            methodology: "Aligns 12-month forward earnings acceleration with primary 50D/120D price trend leadership, Hurst persistence, and tight drawdown control.".to_string(),
+            conviction_score: trend_score,
+            verdict: discipline_verdict(trend_score),
+            commentary: format!(
+                "Scores {sym} on {:+.1}% forward trajectory, Hurst H={:.2}, and price relative to its ${:.2} macro trend.",
+                eg, hurst_val, sma_macro
+            ),
+            checks: trend_checks,
+        },
+        FactorDisciplineEvaluation {
             id: "roc_inflection".to_string(),
-            title: "Rate-of-Change Inflection".to_string(),
-            category: "Velocity Acceleration & Turnaround".to_string(),
-            methodology: "Detects secular innovators with accelerating momentum and oversold cyclicals inflecting higher while filtering out stagnant value traps.".to_string(),
+            title: "Rate-of-Change & Squeeze Inflection".to_string(),
+            category: "Velocity Acceleration & Breakout".to_string(),
+            methodology: "Detects secular innovators with accelerating momentum and volatility squeezes inflecting higher while filtering out stagnant value traps.".to_string(),
             conviction_score: roc_score,
             verdict: discipline_verdict(roc_score),
             commentary: format!(
@@ -1147,7 +1352,7 @@ fn evaluate_factor_disciplines(
         },
         FactorDisciplineEvaluation {
             id: "scalable_compounder".to_string(),
-            title: "Scalable Margin Compounding".to_string(),
+            title: "Secular Operating-Margin Scale".to_string(),
             category: "Gross Margin & EPS Expansion".to_string(),
             methodology: "Focuses on high-gross-margin businesses whose forward P/E compresses below trailing P/E via multi-quarter earnings growth.".to_string(),
             conviction_score: comp_score,
@@ -1159,9 +1364,22 @@ fn evaluate_factor_disciplines(
             checks: comp_checks,
         },
         FactorDisciplineEvaluation {
+            id: "dividend_fcf_yield".to_string(),
+            title: "Shareholder Yield & Income".to_string(),
+            category: "Cash Distribution & Low-Beta Compounding".to_string(),
+            methodology: "Selects securities delivering durable cash dividend or fund distributions backed by healthy profit margins and low market beta.".to_string(),
+            conviction_score: div_score,
+            verdict: discipline_verdict(div_score),
+            commentary: format!(
+                "Evaluates {sym}'s {:.2}% cash distribution yield against beta {:.2} and {:.1}% volatility.",
+                div_y, beta_val, ann_vol
+            ),
+            checks: div_checks,
+        },
+        FactorDisciplineEvaluation {
             id: "low_vol_diversification".to_string(),
-            title: "Core Index & Low-Volatility Ballast".to_string(),
-            category: "Passive Diversification & Yield".to_string(),
+            title: "Minimum-Variance & Core Ballast".to_string(),
+            category: "Defensive Volatility & Index Anchor".to_string(),
             methodology: "Prioritizes broad multi-holding index diversification, low realized volatility, and steady cash yield.".to_string(),
             conviction_score: index_score,
             verdict: discipline_verdict(index_score),
@@ -1169,11 +1387,37 @@ fn evaluate_factor_disciplines(
                 format!("{sym} qualifies as a diversified multi-holding core allocation vehicle.")
             } else {
                 format!(
-                    "{sym} ({:.1}% annualized vol) is evaluated as a single-issuer satellite sleeve rather than a broad index core.",
+                    "{sym} ({:.1}% annualized vol) is evaluated as a single-issuer sleeve on defensive variance criteria.",
                     ann_vol
                 )
             },
             checks: index_checks,
+        },
+        FactorDisciplineEvaluation {
+            id: "contrarian_reversion".to_string(),
+            title: "Statistical Mean-Reversion & OU".to_string(),
+            category: "Oversold Z-Score & Half-Life Snapback".to_string(),
+            methodology: "Identifies fundamentally solvent securities trading at negative Z-score dislocations with anti-persistent Hurst / short Ornstein-Uhlenbeck half-life.".to_string(),
+            conviction_score: contrarian_score,
+            verdict: discipline_verdict(contrarian_score),
+            commentary: format!(
+                "Inspects {sym} for oversold asymmetry (Z {:+.2}SD, RSI {:.1}, OU Half-Life {:.1} bars).",
+                z_score, rsi, half_life_val
+            ),
+            checks: contrarian_checks,
+        },
+        FactorDisciplineEvaluation {
+            id: "risk_parity_all_weather".to_string(),
+            title: "All-Weather Regime Resilience".to_string(),
+            category: "Balanced Carry, Macro Trend & Tail Control".to_string(),
+            methodology: "Balances controlled volatility, constructive macro structure, moderate beta, and positive yield or catalyst carry across economic regimes.".to_string(),
+            conviction_score: all_weather_score,
+            verdict: discipline_verdict(all_weather_score),
+            commentary: format!(
+                "Scores {sym}'s cross-regime resilience ({:.1}% vol, Beta {:.2}, Macro ${:.2}).",
+                ann_vol, beta_val, sma_macro
+            ),
+            checks: all_weather_checks,
         },
     ]
 }
@@ -1372,7 +1616,7 @@ mod tests {
 
         let dossier = build_investor_dossier("TEST_ASSET", &candles, &fund, &news);
         assert_eq!(dossier.factor_grades.len(), 5);
-        assert_eq!(dossier.factor_disciplines.len(), 6);
+        assert_eq!(dossier.factor_disciplines.len(), 10);
         assert!(dossier.implied_eps_growth_pct.unwrap_or(0.0) > 30.0);
         assert!(dossier.peg_ratio.unwrap_or(99.0) < 0.6);
     }

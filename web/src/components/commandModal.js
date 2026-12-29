@@ -78,8 +78,36 @@ export function renderCommandResults() {
   const baseFiltered = Array.from(poolMap.values()).filter((inst) => {
     if (univ === "WATCHLIST" && !state.watchlist.includes(inst.symbol)) return false;
     if (univ === "ETF" && inst.sector !== "passive_etf") return false;
+    if (univ === "BOND_CMD" && inst.sector !== "fixed_income_commodity") return false;
     if (univ === "MF" && inst.sector !== "mutual_fund") return false;
-    if (univ === "EQUITIES" && inst.sector !== "listed_equity") return false;
+    if (
+      univ === "TECH_SEMI" &&
+      inst.sector !== "information_technology" &&
+      inst.sector !== "technology_semis"
+    ) {
+      return false;
+    }
+    if (univ === "HEALTH_FIN" && inst.sector !== "healthcare" && inst.sector !== "financials") {
+      return false;
+    }
+    if (
+      univ === "CYCLICAL_REAL" &&
+      inst.sector !== "consumer" &&
+      inst.sector !== "industrials_energy" &&
+      inst.sector !== "communication_utilities" &&
+      inst.sector !== "real_estate_materials"
+    ) {
+      return false;
+    }
+    if (
+      univ === "EQUITIES" &&
+      (inst.sector === "passive_etf" ||
+        inst.sector === "fixed_income_commodity" ||
+        inst.sector === "mutual_fund" ||
+        inst.sector === "crypto_spot")
+    ) {
+      return false;
+    }
     if (univ === "Crypto Spot" && inst.sector !== "crypto_spot") return false;
 
     if (q) {

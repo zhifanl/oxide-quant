@@ -1,0 +1,173 @@
+use axum::{
+    extract::Path,
+    http::{header, StatusCode},
+    response::{Html, IntoResponse, Response},
+};
+
+const INDEX_HTML_EMBED: &str = include_str!("../../../web/index.html");
+const STYLES_CSS_EMBED: &str = include_str!("../../../web/styles.css");
+const LWC_JS_EMBED: &str =
+    include_str!("../../../web/vendor/lightweight-charts.standalone.production.js");
+const SUPABASE_JS_EMBED: &str = include_str!("../../../web/vendor/supabase.min.js");
+const MANIFEST_JSON_EMBED: &str = include_str!("../../../web/site.webmanifest");
+const FAVICON_PNG_EMBED: &[u8] = include_bytes!("../../../web/favicon.png");
+const APPLE_ICON_PNG_EMBED: &[u8] = include_bytes!("../../../web/apple-touch-icon.png");
+const LOGO_64_PNG_EMBED: &[u8] = include_bytes!("../../../web/assets/logo-64.png");
+const LOGO_128_PNG_EMBED: &[u8] = include_bytes!("../../../web/assets/logo-128.png");
+const LOGO_512_PNG_EMBED: &[u8] = include_bytes!("../../../web/assets/logo-512.png");
+
+pub async fn serve_index() -> Html<String> {
+    let raw = tokio::fs::read_to_string("web/index.html")
+        .await
+        .unwrap_or_else(|_| INDEX_HTML_EMBED.to_string());
+    let html = if raw.contains("<base ") {
+        raw
+    } else {
+        raw.replacen("<head>", "<head>\n  <base href=\"/\" />", 1)
+    };
+    Html(html)
+}
+
+pub async fn serve_css() -> Response {
+    let css = tokio::fs::read_to_string("web/styles.css")
+        .await
+        .unwrap_or_else(|_| STYLES_CSS_EMBED.to_string());
+    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], css).into_response()
+}
+
+fn embedded_src_module(rel: &str) -> Option<&'static str> {
+    match rel {
+        "main.js" => Some(include_str!("../../../web/src/main.js")),
+        "router.js" => Some(include_str!("../../../web/src/router.js")),
+        "store.js" => Some(include_str!("../../../web/src/store.js")),
+        "utils/format.js" => Some(include_str!("../../../web/src/utils/format.js")),
+        "services/liveIntel.js" => Some(include_str!("../../../web/src/services/liveIntel.js")),
+        "services/engine.js" => Some(include_str!("../../../web/src/services/engine.js")),
+        "services/cloudSync.js" => Some(include_str!("../../../web/src/services/cloudSync.js")),
+        "charts/theme.js" => Some(include_str!("../../../web/src/charts/theme.js")),
+        "charts/gestures.js" => Some(include_str!("../../../web/src/charts/gestures.js")),
+        "charts/canvases.js" => Some(include_str!("../../../web/src/charts/canvases.js")),
+        "charts/terminalCharts.js" => {
+            Some(include_str!("../../../web/src/charts/terminalCharts.js"))
+        }
+        "components/shell.js" => Some(include_str!("../../../web/src/components/shell.js")),
+        "components/commandModal.js" => {
+            Some(include_str!("../../../web/src/components/commandModal.js"))
+        }
+        "components/parameterRail.js" => {
+            Some(include_str!("../../../web/src/components/parameterRail.js"))
+        }
+        "pages/investorPage.js" => Some(include_str!("../../../web/src/pages/investorPage.js")),
+        "pages/institutionsPage.js" => {
+            Some(include_str!("../../../web/src/pages/institutionsPage.js"))
+        }
+        "pages/ideasPage.js" => Some(include_str!("../../../web/src/pages/ideasPage.js")),
+        "pages/screenerPage.js" => Some(include_str!("../../../web/src/pages/screenerPage.js")),
+        "pages/portfolioPage.js" => Some(include_str!("../../../web/src/pages/portfolioPage.js")),
+        "pages/terminalPage.js" => Some(include_str!("../../../web/src/pages/terminalPage.js")),
+        "pages/researchPage.js" => Some(include_str!("../../../web/src/pages/researchPage.js")),
+        "pages/brokerPage.js" => Some(include_str!("../../../web/src/pages/brokerPage.js")),
+        "pages/workspacePage.js" => Some(include_str!("../../../web/src/pages/workspacePage.js")),
+        "pages/auditPage.js" => Some(include_str!("../../../web/src/pages/auditPage.js")),
+        "pages/authPage.js" => Some(include_str!("../../../web/src/pages/authPage.js")),
+        _ => None,
+    }
+}
+
+pub async fn serve_src_module(Path(path): Path<String>) -> Response {
+    let clean = path.trim_start_matches('/');
+    if clean.is_empty() || clean.contains("..") || !clean.ends_with(".js") {
+        return (StatusCode::NOT_FOUND, "Module not found").into_response();
+    }
+    let disk_path = format!("web/src/{clean}");
+    if let Ok(js) = tokio::fs::read_to_string(&disk_path).await {
+        return (
+            [(
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            )],
+            js,
+        )
+            .into_response();
+    }
+    if let Some(embedded) = embedded_src_module(clean) {
+        return (
+            [(
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            )],
+            embedded,
+        )
+            .into_response();
+    }
+    (StatusCode::NOT_FOUND, "Module not found").into_response()
+}
+
+pub async fn serve_lwc_js() -> Response {
+    let js = tokio::fs::read_to_string("web/vendor/lightweight-charts.standalone.production.js")
+        .await
+        .unwrap_or_else(|_| LWC_JS_EMBED.to_string());
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        js,
+    )
+        .into_response()
+}
+
+pub async fn serve_supabase_js() -> Response {
+    let js = tokio::fs::read_to_string("web/vendor/supabase.min.js")
+        .await
+        .unwrap_or_else(|_| SUPABASE_JS_EMBED.to_string());
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        js,
+    )
+        .into_response()
+}
+
+pub async fn serve_manifest_json() -> Response {
+    let json = tokio::fs::read_to_string("web/site.webmanifest")
+        .await
+        .unwrap_or_else(|_| MANIFEST_JSON_EMBED.to_string());
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/manifest+json; charset=utf-8",
+        )],
+        json,
+    )
+        .into_response()
+}
+
+async fn serve_png_asset(disk_path: &str, embedded: &'static [u8]) -> Response {
+    let bytes = tokio::fs::read(disk_path)
+        .await
+        .unwrap_or_else(|_| embedded.to_vec());
+    ([(header::CONTENT_TYPE, "image/png")], bytes).into_response()
+}
+
+pub async fn serve_favicon_png() -> Response {
+    serve_png_asset("web/favicon.png", FAVICON_PNG_EMBED).await
+}
+
+pub async fn serve_apple_icon_png() -> Response {
+    serve_png_asset("web/apple-touch-icon.png", APPLE_ICON_PNG_EMBED).await
+}
+
+pub async fn serve_logo_64_png() -> Response {
+    serve_png_asset("web/assets/logo-64.png", LOGO_64_PNG_EMBED).await
+}
+
+pub async fn serve_logo_128_png() -> Response {
+    serve_png_asset("web/assets/logo-128.png", LOGO_128_PNG_EMBED).await
+}
+
+pub async fn serve_logo_512_png() -> Response {
+    serve_png_asset("web/assets/logo-512.png", LOGO_512_PNG_EMBED).await
+}

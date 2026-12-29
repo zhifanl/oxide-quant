@@ -182,8 +182,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         <div class="surface-card">
           <div class="card-header">
             <div>
-              <h2 class="card-title">Quantitative Factor Disciplines on <span id="inv-guru-sym">—</span></h2>
-              <span class="card-subtitle">Evaluated across 6 pure mathematical factor frameworks (Quality Moat, Macro Acceleration, GARP, ROC Inflection, Margin Compounding &amp; Diversification)</span>
+              <h2 class="card-title">10 Quantitative Factor Disciplines on <span id="inv-guru-sym">—</span></h2>
+              <span class="card-subtitle">Evaluated across 10 pure mathematical factor frameworks (Quality Moat, Deep Value, GARP, Macro Trend, ROC Inflection, Margin Scale, Dividend Yield, Min-Variance, OU Mean-Reversion &amp; All-Weather)</span>
             </div>
             <a href="/institutions" class="btn-tonal compact" data-route="institutions">Open Live SEC 13F &amp; Factor Hub</a>
           </div>
@@ -407,7 +407,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     $("inv-adv-metrics-row").innerHTML = `
       <div class="kpi-card"><div class="kpi-label">Regime Classification</div><div class="kpi-value" style="font-size:15px">${escapeHtml(d.regime_label)}</div><div class="kpi-sub">Point-in-time structural state</div></div>
       <div class="kpi-card"><div class="kpi-label">Wilder RSI (14)</div><div class="kpi-value" style="font-size:15px">${d.rsi_14.toFixed(1)}</div><div class="kpi-sub">${d.rsi_14 >= 70 ? "Overbought momentum" : d.rsi_14 <= 34 ? "Oversold setup" : "Balanced momentum"}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Trend Strength (ADX)</div><div class="kpi-value" style="font-size:15px">${d.adx_14.toFixed(1)}</div><div class="kpi-sub">${d.adx_14 >= 23 ? "Confirmed directional trend" : "Range / consolidation"}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Fractal Hurst &amp; OU Half-Life</div><div class="kpi-value" style="font-size:15px">H ${(d.hurst_exponent ?? 0.5).toFixed(2)} · ${(d.half_life_bars ?? 40).toFixed(0)}B</div><div class="kpi-sub">${(d.hurst_exponent ?? 0.5) >= 0.54 ? "Persistent fractal trend" : (d.hurst_exponent ?? 0.5) <= 0.46 ? "Anti-persistent reversion" : "Memoryless walk"}</div></div>
       <div class="kpi-card"><div class="kpi-label">Annualized Volatility</div><div class="kpi-value" style="font-size:15px">${d.annualized_volatility_pct.toFixed(1)}%</div><div class="kpi-sub">30-session realized sigma</div></div>
       <div class="kpi-card"><div class="kpi-label">Price / Sales (TTM / Fwd)</div><div class="kpi-value" style="font-size:15px">${f.price_to_sales != null ? `${f.price_to_sales.toFixed(2)}x` : "—"} / ${f.forward_price_to_sales != null ? `${f.forward_price_to_sales.toFixed(2)}x` : "—"}</div><div class="kpi-sub">Revenue TTM: ${escapeHtml(f.revenue_ttm || "—")}</div></div>
       <div class="kpi-card"><div class="kpi-label">EPS (Trailing / Forward)</div><div class="kpi-value" style="font-size:15px">${f.trailing_eps != null ? `$${f.trailing_eps.toFixed(2)}` : "—"} &rarr; ${f.forward_eps != null ? `$${f.forward_eps.toFixed(2)}` : "—"}</div><div class="kpi-sub">Consensus earnings trajectory</div></div>

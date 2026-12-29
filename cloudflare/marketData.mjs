@@ -1,3 +1,10 @@
+import {
+  buildBroadEdgeUniverse,
+  discoverEdge13fInstitutions,
+  fetchEdgeInstitution13F,
+  searchEdgeLiveSymbols,
+} from "./secEdgar.mjs";
+
 const UPSTREAM_LIVE_INTEL_URL =
   "https://ocelzaeagahhwmreothi.supabase.co/functions/v1/live-intel";
 
@@ -61,26 +68,30 @@ export function dedupSortCandles(arr) {
 export async function fetchCachedIntel(env, ctx, action, searchParams) {
   const q = (searchParams.get("q") || "").trim();
   const cik = (searchParams.get("cik") || "").trim();
+  const category = (searchParams.get("category") || "all_recent").trim();
+  const page = Math.max(0, Math.min(20, Number(searchParams.get("page")) || 0));
+  const days = Math.max(30, Math.min(1825, Number(searchParams.get("days")) || 365));
+  const limit = Math.max(10, Math.min(40, Number(searchParams.get("limit")) || 25));
 
-  let kvKey = `intel:${action}`;
+  let kvKey = `intel:v2:${action}`;
   let kvTtl = 600;
   let edgeMaxAge = 300;
 
   if (action === "institution_13f") {
     const cleanCik = cik.replace(/\D/g, "").padStart(10, "0");
-    kvKey = `13f:v1:${cleanCik}`;
-    kvTtl = 86400; // 24h in Workers KV for quarterly SEC Form 13F-HR XML tables
+    kvKey = `13f:v2:${cleanCik}:${limit}`;
+    kvTtl = 86400; // 24h in Workers KV for quarterly SEC Form 13F-HR XML tables + QoQ diff
     edgeMaxAge = 3600;
   } else if (action === "discover_institutions") {
-    kvKey = `13f_disc:v1:${q.toLowerCase() || "recent"}`;
+    kvKey = `13f_disc:v2:${category.toLowerCase()}:${q.toLowerCase() || "recent"}:p${page}:d${days}`;
     kvTtl = 1800;
     edgeMaxAge = 600;
   } else if (action === "universe") {
-    kvKey = "universe:v1";
+    kvKey = "universe:v2";
     kvTtl = 900;
     edgeMaxAge = 300;
   } else if (action === "search") {
-    kvKey = `sym_search:v1:${q.toLowerCase()}`;
+    kvKey = `sym_search:v2:${q.toLowerCase()}`;
     kvTtl = 600;
     edgeMaxAge = 300;
   }
@@ -114,18 +125,42 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
     } catch (_) {}
   }
 
-  const upstreamUrl = new URL(UPSTREAM_LIVE_INTEL_URL);
-  upstreamUrl.searchParams.set("action", action);
-  if (q) upstreamUrl.searchParams.set("q", q);
-  if (cik) upstreamUrl.searchParams.set("cik", cik);
+  let data = null;
+  let status = 200;
 
-  const resp = await fetch(upstreamUrl.toString(), {
-    headers: { Accept: "application/json" },
-    signal: AbortSignal.timeout(18_000),
-  });
-  const data = await resp.json();
+  try {
+    if (action === "discover_institutions") {
+      data = await discoverEdge13fInstitutions(env, searchParams);
+    } else if (action === "institution_13f") {
+      data = await fetchEdgeInstitution13F(env, cik, limit);
+    } else if (action === "search") {
+      data = await searchEdgeLiveSymbols(env, q);
+    } else {
+      data = await buildBroadEdgeUniverse(env);
+    }
+  } catch (edgeErr) {
+    try {
+      const upstreamUrl = new URL(UPSTREAM_LIVE_INTEL_URL);
+      upstreamUrl.searchParams.set("action", action);
+      if (q) upstreamUrl.searchParams.set("q", q);
+      if (cik) upstreamUrl.searchParams.set("cik", cik);
+      if (category) upstreamUrl.searchParams.set("category", category);
+      if (page) upstreamUrl.searchParams.set("page", String(page));
+      if (days) upstreamUrl.searchParams.set("days", String(days));
+      if (limit) upstreamUrl.searchParams.set("limit", String(limit));
+      const resp = await fetch(upstreamUrl.toString(), {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(15_000),
+      });
+      status = resp.status;
+      data = await resp.json();
+    } catch (_) {
+      status = 502;
+      data = { error: edgeErr instanceof Error ? edgeErr.message : String(edgeErr) };
+    }
+  }
 
-  if (resp.ok && data && !data.error) {
+  if (status === 200 && data && !data.error) {
     const toCache = new Response(JSON.stringify(data), {
       headers: {
         "Content-Type": "application/json",
@@ -144,7 +179,7 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
     }
   }
 
-  return { data, status: resp.status, cacheStatus: "MISS", kvKey };
+  return { data, status, cacheStatus: "MISS", kvKey };
 }
 
 export async function loadEdgeMarketCandles(wasm, symbol, timeframe = "1d", limit = 400, seed = 0) {
@@ -175,7 +210,16 @@ export async function loadEdgeMarketCandles(wasm, symbol, timeframe = "1d", limi
 
   if (isCryptoSymbol(upper)) {
     const pair = upper.endsWith("-USD") ? `${upper.slice(0, -4)}USDT` : upper.replace("-", "");
-    const interval = timeframe === "15m" ? "15m" : timeframe === "1h" ? "1h" : "1d";
+    const interval =
+      timeframe === "15m"
+        ? "15m"
+        : timeframe === "1h"
+        ? "1h"
+        : timeframe === "4h"
+        ? "4h"
+        : timeframe === "1w"
+        ? "1w"
+        : "1d";
     try {
       const resp = await fetch(
         `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=${interval}&limit=${Math.min(
@@ -246,13 +290,24 @@ export async function loadEdgeMarketCandles(wasm, symbol, timeframe = "1d", limi
     try {
       const cnbcSym = normalizeCnbcEquitySymbol(upper);
       const isMutualFund = upper.length === 5 && upper.endsWith("X");
-      const effectiveTf = isMutualFund ? "1d" : timeframe;
-      const iv = effectiveTf === "15m" ? "15M" : effectiveTf === "1h" ? "60M" : "1D";
+      const effectiveTf = isMutualFund && timeframe !== "1w" ? "1d" : timeframe;
+      const iv =
+        effectiveTf === "15m"
+          ? "15M"
+          : effectiveTf === "1h" || effectiveTf === "4h"
+          ? "60M"
+          : effectiveTf === "1w"
+          ? "1W"
+          : "1D";
       const lookbackDays =
         effectiveTf === "15m"
           ? 35
           : effectiveTf === "1h"
           ? 130
+          : effectiveTf === "4h"
+          ? 360
+          : effectiveTf === "1w"
+          ? Math.max(1825, limit * 8)
           : Math.max(540, Math.ceil((limit * 370) / 240));
       const fmtStamp = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
       const startStr = `${fmtStamp(new Date(Date.now() - lookbackDays * 86400_000))}000000`;

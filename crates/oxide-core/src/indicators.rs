@@ -45,6 +45,218 @@ pub fn compute_ema(values: &[f64], period: usize) -> Vec<Option<f64>> {
     out
 }
 
+/// Compute Perry Kaufman's Adaptive Moving Average (`KAMA`) and Efficiency Ratio (`ER`):
+/// `ER_t = |Close_t - Close_{t-n}| / sum_{k=1..n} |Close_{t-k+1} - Close_{t-k}|`
+/// `SC_t = (ER_t * (fast_sc - slow_sc) + slow_sc)^2`
+/// Strictly point-in-time (`0..=t`).
+pub fn compute_kama(
+    closes: &[f64],
+    er_period: usize,
+    fast_period: usize,
+    slow_period: usize,
+) -> (Vec<Option<f64>>, Vec<Option<f64>>) {
+    let n = closes.len();
+    let mut kama = vec![None; n];
+    let mut er_out = vec![None; n];
+    let er_p = er_period.max(2);
+    if n <= er_p {
+        return (kama, er_out);
+    }
+
+    let fast_sc = 2.0 / (fast_period.max(2) as f64 + 1.0);
+    let slow_sc = 2.0 / (slow_period.max(fast_period + 4) as f64 + 1.0);
+
+    let mut prev_kama = closes[er_p];
+    kama[er_p] = Some(prev_kama);
+
+    for i in er_p..n {
+        let direction = (closes[i] - closes[i - er_p]).abs();
+        let mut volatility = 0.0;
+        for k in (i + 1 - er_p)..=i {
+            volatility += (closes[k] - closes[k - 1]).abs();
+        }
+        let er = if volatility > 1e-12 {
+            (direction / volatility).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        er_out[i] = Some(er);
+        if i > er_p {
+            let sc = (er * (fast_sc - slow_sc) + slow_sc).powi(2);
+            prev_kama += sc * (closes[i] - prev_kama);
+            kama[i] = Some(prev_kama);
+        }
+    }
+
+    (kama, er_out)
+}
+
+/// Compute causal rolling Volume-Weighted Average Price (`VWAP`) over `period` bars.
+/// Falls back cleanly to equal-weighted typical price when volume is zero (e.g., open-end mutual fund NAVs).
+pub fn compute_rolling_vwap(candles: &[Candle], period: usize) -> Vec<Option<f64>> {
+    let n = candles.len();
+    let mut out = vec![None; n];
+    if period == 0 || n < period {
+        return out;
+    }
+
+    for i in (period - 1)..n {
+        let slice = &candles[(i + 1 - period)..=i];
+        let mut tp_vol_sum = 0.0;
+        let mut vol_sum = 0.0;
+        let mut tp_plain_sum = 0.0;
+        for c in slice {
+            let tp = (c.high + c.low + c.close) / 3.0;
+            let v = c.volume.max(0.0);
+            tp_vol_sum += tp * v;
+            vol_sum += v;
+            tp_plain_sum += tp;
+        }
+        out[i] = if vol_sum > 1e-6 {
+            Some(tp_vol_sum / vol_sum)
+        } else {
+            Some(tp_plain_sum / period as f64)
+        };
+    }
+
+    out
+}
+
+/// Multi-scale Rescaled-Range (`R/S`) Hurst Exponent estimator (`H` in `[0.08, 0.92]`).
+/// - `H > 0.55`: persistent fractal trend (positive long-memory autocorrelation)
+/// - `H ~ 0.50`: geometric Brownian motion / memoryless random walk
+/// - `H < 0.45`: anti-persistent / mean-reverting process
+pub fn estimate_hurst_exponent(closes: &[f64]) -> f64 {
+    if closes.len() < 24 {
+        return 0.50;
+    }
+    let mut log_rets = Vec::with_capacity(closes.len() - 1);
+    for w in closes.windows(2) {
+        let p0 = w[0].max(1e-9);
+        let p1 = w[1].max(1e-9);
+        log_rets.push((p1 / p0).ln());
+    }
+
+    let scales = [8_usize, 16, 32, 64];
+    let mut xs = Vec::with_capacity(4);
+    let mut ys = Vec::with_capacity(4);
+
+    for &k in &scales {
+        if log_rets.len() < k {
+            continue;
+        }
+        let chunks = log_rets.len() / k;
+        if chunks == 0 {
+            continue;
+        }
+        let mut rs_sum = 0.0;
+        let mut valid_chunks = 0_usize;
+        for c_idx in 0..chunks {
+            let sub = &log_rets[(c_idx * k)..((c_idx + 1) * k)];
+            let mean = sub.iter().sum::<f64>() / k as f64;
+            let var = sub.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / k as f64;
+            let std = var.sqrt();
+            if std <= 1e-12 {
+                continue;
+            }
+            let mut cum = 0.0;
+            let mut min_cum = 0.0_f64;
+            let mut max_cum = 0.0_f64;
+            for &r in sub {
+                cum += r - mean;
+                if cum < min_cum {
+                    min_cum = cum;
+                }
+                if cum > max_cum {
+                    max_cum = cum;
+                }
+            }
+            let range = max_cum - min_cum;
+            if range > 1e-12 {
+                rs_sum += range / std;
+                valid_chunks += 1;
+            }
+        }
+        if valid_chunks > 0 {
+            let avg_rs = rs_sum / valid_chunks as f64;
+            if avg_rs > 0.0 {
+                xs.push((k as f64).ln());
+                ys.push(avg_rs.ln());
+            }
+        }
+    }
+
+    if xs.len() < 2 {
+        return 0.50;
+    }
+
+    let m = xs.len() as f64;
+    let mx = xs.iter().sum::<f64>() / m;
+    let my = ys.iter().sum::<f64>() / m;
+    let mut num = 0.0;
+    let mut den = 0.0;
+    for (&x, &y) in xs.iter().zip(ys.iter()) {
+        num += (x - mx) * (y - my);
+        den += (x - mx) * (x - mx);
+    }
+    if den <= 1e-12 {
+        0.50
+    } else {
+        (num / den).clamp(0.08, 0.92)
+    }
+}
+
+/// Ornstein-Uhlenbeck AR(1) mean-reversion half-life estimator in bars:
+/// Regresses `Delta(log P_t) = alpha + beta * log P_{t-1}`; `half_life = -ln(2) / beta` when `beta < 0`.
+pub fn estimate_ou_half_life(closes: &[f64]) -> f64 {
+    if closes.len() < 20 {
+        return 60.0;
+    }
+    let logs: Vec<f64> = closes.iter().map(|&p| p.max(1e-9).ln()).collect();
+    let n = logs.len() - 1;
+    let x = &logs[..n];
+    let dy: Vec<f64> = (0..n).map(|i| logs[i + 1] - logs[i]).collect();
+
+    let mx = x.iter().sum::<f64>() / n as f64;
+    let my = dy.iter().sum::<f64>() / n as f64;
+    let mut num = 0.0;
+    let mut den = 0.0;
+    for i in 0..n {
+        let dx = x[i] - mx;
+        num += dx * (dy[i] - my);
+        den += dx * dx;
+    }
+    if den <= 1e-12 {
+        return 60.0;
+    }
+    let beta = num / den;
+    if beta >= -1e-5 {
+        120.0
+    } else {
+        (-std::f64::consts::LN_2 / beta).clamp(1.5, 120.0)
+    }
+}
+
+/// Causal rolling Hurst Exponent and Ornstein-Uhlenbeck Half-Life series (`0..=i`).
+pub fn compute_rolling_fractal_metrics(
+    closes: &[f64],
+    window: usize,
+) -> (Vec<Option<f64>>, Vec<Option<f64>>) {
+    let n = closes.len();
+    let w = window.max(32);
+    let mut hurst = vec![None; n];
+    let mut halflife = vec![None; n];
+    if n < w {
+        return (hurst, halflife);
+    }
+    for i in (w - 1)..n {
+        let slice = &closes[(i + 1 - w)..=i];
+        hurst[i] = Some(estimate_hurst_exponent(slice));
+        halflife[i] = Some(estimate_ou_half_life(slice));
+    }
+    (hurst, halflife)
+}
+
 /// Compute MACD (12, 26, 9): `(macd_line, signal_line, histogram)`.
 pub fn compute_macd(values: &[f64], fast_p: usize, slow_p: usize, sig_p: usize) -> MacdOutput {
     let n = values.len();
@@ -336,6 +548,10 @@ pub fn build_indicators(
     let rsi = compute_rsi(&closes, params.rsi_period);
     let atr = compute_atr(candles, risk.atr_period);
     let adx = compute_adx(candles, params.adx_period);
+    let (kama, efficiency_ratio) =
+        compute_kama(&closes, params.fast_ema_period.clamp(8, 25), 2, 30);
+    let rolling_vwap = compute_rolling_vwap(candles, params.bollinger_period.max(14));
+    let (hurst_exponent, ou_half_life) = compute_rolling_fractal_metrics(&closes, 64);
 
     candles
         .iter()
@@ -345,7 +561,8 @@ pub fn build_indicators(
             let is_high_vol = atr_pct > 0.045;
             let is_trending = adx[i]
                 .map(|v| v >= params.adx_trend_threshold)
-                .unwrap_or(false);
+                .unwrap_or(false)
+                || hurst_exponent[i].map(|h| h >= 0.58).unwrap_or(false);
             let above_macro = sma_regime[i]
                 .map(|m| c.close >= m)
                 .or_else(|| ema_slow[i].map(|s| c.close >= s))
@@ -382,6 +599,11 @@ pub fn build_indicators(
                 atr: atr[i],
                 adx: adx[i],
                 z_score: z_score[i],
+                kama: kama[i],
+                efficiency_ratio: efficiency_ratio[i],
+                rolling_vwap: rolling_vwap[i],
+                hurst_exponent: hurst_exponent[i],
+                ou_half_life: ou_half_life[i],
                 regime,
             }
         })

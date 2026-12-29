@@ -49,6 +49,7 @@ mkdir -p dist/pkg
 cp web/index.html web/404.html web/_headers web/styles.css web/favicon.png web/apple-touch-icon.png web/site.webmanifest dist/
 cp -r web/src web/vendor web/assets dist/
 touch dist/.nojekyll
+printf ".nojekyll\n" > dist/.assetsignore
 
 wasm-bindgen \
   --target web \

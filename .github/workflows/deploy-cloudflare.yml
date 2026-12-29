@@ -7,14 +7,21 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: "cloudflare-${{ github.ref }}"
   cancel-in-progress: true
 
 jobs:
   deploy-cloudflare:
-    name: Build Rust-WASM & Deploy to Cloudflare Workers
+    name: Build Rust-WASM, Verify Modules & Deploy to Cloudflare Edge
     runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: "b5f013e6fb597dfcb5d3c62cddde0073"
+      TURNSTILE_SITEKEY: ${{ vars.TURNSTILE_SITEKEY }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,20 +39,14 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Build Rust-WASM static bundle & Verify Worker ES modules
+      - name: Build Rust-WASM static bundle & check all ES modules
         run: |
           bash ./scripts/build-wasm.sh
-          node --check ./cloudflare/worker.mjs
-          node --check ./cloudflare/brokerDO.mjs
-          node --check ./cloudflare/marketData.mjs
-          node --check ./cloudflare/wasmEngine.mjs
+          npm run check:syntax
 
       - name: Deploy Production Worker or PR Preview to Cloudflare
         if: ${{ env.CLOUDFLARE_API_TOKEN != '' }}
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: "b5f013e6fb597dfcb5d3c62cddde0073"
-          TURNSTILE_SITEKEY: ${{ vars.TURNSTILE_SITEKEY }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_HEAD_REF: ${{ github.head_ref }}
           GITHUB_SHA: ${{ github.sha }}
@@ -55,3 +56,13 @@ jobs:
           else
             node ./scripts/deploy-cloudflare.mjs
           fi
+
+      - name: Report Cloudflare Git Integration Note (when token secret is unset)
+        if: ${{ env.CLOUDFLARE_API_TOKEN == '' }}
+        run: |
+          {
+            echo "### Cloudflare Edge Build & Syntax Verification Passed"
+            echo "WASM bundle (\`./dist\`) and all Worker/Frontend ES modules verified cleanly."
+            echo ""
+            echo "To enable automatic Cloudflare Edge pushes from GitHub Actions, add \`CLOUDFLARE_API_TOKEN\` under **Repository Settings -> Secrets and variables -> Actions**, or connect \`zhifanl/oxide-quant\` directly in **Cloudflare Dashboard -> Workers & Pages -> oxide-quant -> Settings -> Build** using the pre-provisioned \`OxideQuant Workers Builds CI\` build token."
+          } >> "$GITHUB_STEP_SUMMARY"

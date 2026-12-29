@@ -2,7 +2,7 @@ import { ASSET_PREFIX, LIVE_INTEL_URL, notifyStore, state } from "../store.js";
 import { isCryptoSymbol, normalizeCnbcEquitySymbol } from "../utils/format.js";
 
 function buildIntelUrl(queryString) {
-  if (state.isCloudflareEdge) {
+  if (state.runtimeMode === "server" || state.isCloudflareEdge) {
     return `${ASSET_PREFIX}api/intel?${queryString}`;
   }
   return `${LIVE_INTEL_URL}?${queryString}`;
@@ -162,20 +162,36 @@ export async function searchLiveSymbols(query) {
   return results;
 }
 
-export async function fetchDiscoveredInstitutions(query = "") {
-  const resp = await fetch(
-    buildIntelUrl(`action=discover_institutions&q=${encodeURIComponent(query)}`)
-  );
+export async function fetchDiscoveredInstitutions(query = "", opts = {}) {
+  const category = opts.category || state.inst13fCategory || "all_recent";
+  const page = Number(opts.page ?? state.inst13fPage ?? 0) || 0;
+  const days = Number(opts.days ?? state.inst13fDays ?? 365) || 365;
+  const qs = `action=discover_institutions&q=${encodeURIComponent(
+    query
+  )}&category=${encodeURIComponent(category)}&page=${page}&days=${days}`;
+  let resp = await fetch(buildIntelUrl(qs));
+  if (!resp.ok && state.runtimeMode === "server" && !state.isCloudflareEdge) {
+    resp = await fetch(`${LIVE_INTEL_URL}?${qs}`);
+  }
   if (!resp.ok) throw new Error(`SEC EDGAR discovery HTTP ${resp.status}`);
   recordEdgeCacheHeader(resp);
   const json = await resp.json();
+  state.inst13fMeta = {
+    category: json.category || category,
+    category_label: json.category_label || "All Live SEC 13F Filers",
+    page: Number(json.page ?? page),
+    total_estimate: Number(json.total_estimate ?? (json.institutions?.length || 0)),
+    has_more: Boolean(json.has_more),
+  };
   return Array.isArray(json.institutions) ? json.institutions : [];
 }
 
-export async function fetchInstitution13FReport(cik) {
-  const resp = await fetch(
-    buildIntelUrl(`action=institution_13f&cik=${encodeURIComponent(cik)}`)
-  );
+export async function fetchInstitution13FReport(cik, limit = state.inst13fLimit || 25) {
+  const qs = `action=institution_13f&cik=${encodeURIComponent(cik)}&limit=${Number(limit) || 25}`;
+  let resp = await fetch(buildIntelUrl(qs));
+  if (!resp.ok && state.runtimeMode === "server" && !state.isCloudflareEdge) {
+    resp = await fetch(`${LIVE_INTEL_URL}?${qs}`);
+  }
   recordEdgeCacheHeader(resp);
   const data = await resp.json();
   if (!resp.ok || data.error) {
@@ -339,7 +355,16 @@ export async function loadWasmMarketDataset(symbol, timeframe, limit) {
   if (isCryptoSymbol(upper)) {
     try {
       const pair = upper.endsWith("-USD") ? `${upper.slice(0, -4)}USDT` : upper.replace("-", "");
-      const interval = timeframe === "15m" ? "15m" : timeframe === "1h" ? "1h" : "1d";
+      const interval =
+        timeframe === "15m"
+          ? "15m"
+          : timeframe === "1h"
+          ? "1h"
+          : timeframe === "4h"
+          ? "4h"
+          : timeframe === "1w"
+          ? "1w"
+          : "1d";
       const resp = await fetch(
         `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=${interval}&limit=${Math.min(
           1000,
@@ -376,13 +401,24 @@ export async function loadWasmMarketDataset(symbol, timeframe, limit) {
       const isMutualFund =
         (upper.length === 5 && upper.endsWith("X")) ||
         getInstrumentMeta(upper).sector === "mutual_fund";
-      const effectiveTf = isMutualFund ? "1d" : timeframe;
-      const iv = effectiveTf === "15m" ? "15M" : effectiveTf === "1h" ? "60M" : "1D";
+      const effectiveTf = isMutualFund && timeframe !== "1w" ? "1d" : timeframe;
+      const iv =
+        effectiveTf === "15m"
+          ? "15M"
+          : effectiveTf === "1h" || effectiveTf === "4h"
+          ? "60M"
+          : effectiveTf === "1w"
+          ? "1W"
+          : "1D";
       const lookbackDays =
         effectiveTf === "15m"
           ? 35
           : effectiveTf === "1h"
           ? 130
+          : effectiveTf === "4h"
+          ? 360
+          : effectiveTf === "1w"
+          ? Math.max(1825, limit * 8)
           : Math.max(540, Math.ceil((limit * 370) / 240));
       const fmtStamp = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
       const startStr = `${fmtStamp(new Date(Date.now() - lookbackDays * 86400_000))}000000`;

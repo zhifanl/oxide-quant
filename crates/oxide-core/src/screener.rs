@@ -22,6 +22,10 @@ pub struct ScreenerRow {
     pub adx_14: f64,
     pub z_score_20: f64,
     pub bb_bandwidth_pct: f64,
+    #[serde(default)]
+    pub hurst_exponent: f64,
+    #[serde(default)]
+    pub efficiency_ratio: f64,
     pub is_squeeze: bool,
     pub regime: MarketRegime,
     pub regime_label: String,
@@ -112,6 +116,8 @@ pub fn run_multi_factor_screener(
         let adx = last_ind.adx.unwrap_or(18.0);
         let z_score = last_ind.z_score.unwrap_or(0.0);
         let bb_bw = last_ind.bb_bandwidth_pct.unwrap_or(4.0);
+        let hurst = last_ind.hurst_exponent.unwrap_or(0.50);
+        let eff_ratio = last_ind.efficiency_ratio.unwrap_or(0.30);
         let is_squeeze = last_ind.is_squeeze;
 
         if last_ind.regime == MarketRegime::TrendingBull {
@@ -175,6 +181,8 @@ pub fn run_multi_factor_screener(
             adx_14: round2(adx),
             z_score_20: round2(z_score),
             bb_bandwidth_pct: round2(bb_bw),
+            hurst_exponent: round2(hurst),
+            efficiency_ratio: round2(eff_ratio),
             is_squeeze,
             regime: last_ind.regime,
             regime_label: last_ind.regime.label().to_string(),

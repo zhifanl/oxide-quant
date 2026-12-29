@@ -6,16 +6,28 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: "rust-ci-${{ github.ref }}"
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   quality-and-tests:
-    name: Format, Clippy, Unit Tests & WASM Parity
+    name: Format, Clippy, 12-Point Invariant Tests & WASM Parity
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -26,17 +38,20 @@ jobs:
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Check formatting (rustfmt)
+      - name: Check Rust formatting (rustfmt)
         run: cargo fmt --all -- --check
 
       - name: Lint workspace (clippy -D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run unit & quantitative invariant tests
+      - name: Run unit & 12-point quantitative invariant tests
         run: cargo test --workspace
 
-      - name: Run headless CLI quantitative benchmark & 8-point audit on real SPY data
-        run: cargo run -p oxide-server -- --cli --symbol SPY --timeframe 1d --limit 400
+      - name: Verify all Frontend & Cloudflare Worker ES modules
+        run: npm run check:syntax
+
+      - name: Run headless CLI 8-strategy benchmark & 12-point audit on live market data
+        run: cargo run -p oxide-server -- --cli --timeframe 1d --limit 400
 
       - name: Verify WebAssembly bundle build
         run: bash ./scripts/build-wasm.sh

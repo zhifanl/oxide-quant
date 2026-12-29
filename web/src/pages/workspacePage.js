@@ -91,6 +91,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                     <option value="atr_risk_parity" ${state.risk.position_sizing_mode === "atr_risk_parity" ? "selected" : ""}>ATR Stop Risk Parity</option>
                     <option value="volatility_target" ${state.risk.position_sizing_mode === "volatility_target" ? "selected" : ""}>Annualized Volatility Target</option>
                     <option value="half_kelly" ${state.risk.position_sizing_mode === "half_kelly" ? "selected" : ""}>Empirical Half-Kelly</option>
+                    <option value="cvar_tail_parity" ${state.risk.position_sizing_mode === "cvar_tail_parity" ? "selected" : ""}>Tail-Risk 95% CVaR Parity</option>
                   </select>
                 </div>
               </div>

@@ -23,7 +23,7 @@ export function getActiveBrokerDeskId() {
 }
 
 export function connectBrokerWebSocket() {
-  if (!state.isCloudflareEdge || !state.edgeCapabilities?.websocket_streaming) return;
+  if (state.runtimeMode !== "server" || !state.edgeCapabilities?.websocket_streaming) return;
   if (
     state.brokerWs &&
     (state.brokerWs.readyState === WebSocket.OPEN ||
@@ -125,7 +125,7 @@ export async function initRuntimeEngine() {
     }
   } catch (_) {}
 
-  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=4.3.0", import.meta.url).href;
+  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=4.4.0", import.meta.url).href;
   const [wasmMod, liveUni] = await Promise.all([
     import(wasmEntryUrl),
     fetchLiveMarketUniverse(),
@@ -392,8 +392,8 @@ export async function executeScreener() {
   } else {
     const syms =
       state.liveUniverse?.screener_symbols?.length > 0
-        ? state.liveUniverse.screener_symbols.slice(0, 32)
-        : (state.catalog?.instruments || []).slice(0, 28).map((i) => i.symbol);
+        ? state.liveUniverse.screener_symbols.slice(0, 40)
+        : (state.catalog?.instruments || []).slice(0, 36).map((i) => i.symbol);
     const datasets = await Promise.all(syms.map((sym) => loadWasmMarketDataset(sym, "1d", 160)));
     const assets = datasets.map((ds) => {
       const meta = getInstrumentMeta(ds.symbol);

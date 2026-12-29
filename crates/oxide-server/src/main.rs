@@ -1,20 +1,30 @@
+mod assets;
 mod market_provider;
+mod middleware;
+mod sec_edgar;
+mod state;
+mod ws_broker;
 
+use assets::{
+    serve_apple_icon_png, serve_css, serve_favicon_png, serve_index, serve_logo_128_png,
+    serve_logo_512_png, serve_logo_64_png, serve_lwc_js, serve_manifest_json, serve_src_module,
+    serve_supabase_js,
+};
 use axum::{
-    extract::{Path, State},
-    http::{header, StatusCode},
-    response::{Html, IntoResponse, Response},
+    extract::State,
+    http::StatusCode,
+    middleware as axum_mw,
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
 use market_provider::{
-    fetch_fundamental_snapshot, fetch_live_spot_price, fetch_live_universe, fetch_ticker_news,
-    load_market_candles,
+    fetch_fundamental_snapshot, fetch_live_universe, fetch_ticker_news, load_market_candles,
 };
+use middleware::security_and_telemetry_middleware;
 use oxide_core::{
     backtest::{compare_all_strategies, run_backtest},
-    broker::{LiveBotSnapshot, PaperBroker},
-    catalog::default_catalog,
+    catalog::{default_catalog, infer_sector_for_symbol},
     investor_hub::{
         build_investor_dossier_with_source, evaluate_portfolio_disciplines, InvestorDossierReport,
         PortfolioDisciplineVerdict,
@@ -27,39 +37,30 @@ use oxide_core::{
         PortfolioBacktestReport, RebalanceCadence,
     },
     screener::{run_multi_factor_screener, ScreenerReport},
-    stress_scenarios::default_seed_for,
     types::{
         BacktestResult, Candle, CatalogResponse, EngineValidationReport, ExecutionRiskConfig,
-        LiveFeedMode, OpenPosition, StrategyComparisonResult, StrategyId, StrategyParameters,
-        TradeRecord,
+        MarketInstrument, StrategyComparisonResult, StrategyId, StrategyParameters,
     },
     validation::run_engine_validation_suite,
 };
+use sec_edgar::api_intel;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use state::{AppState, DeskRegistry, ServerTelemetry, TtlJsonCache};
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use std::time::Duration;
 use tokio::task::JoinSet;
-use tokio::time::{sleep, Duration};
-use tower_http::cors::CorsLayer;
+use tower_http::{compression::CompressionLayer, cors::CorsLayer};
+use ws_broker::{api_live_control, api_live_status, api_live_ws};
 
-const INDEX_HTML_EMBED: &str = include_str!("../../../web/index.html");
-const STYLES_CSS_EMBED: &str = include_str!("../../../web/styles.css");
-const LWC_JS_EMBED: &str =
-    include_str!("../../../web/vendor/lightweight-charts.standalone.production.js");
-const SUPABASE_JS_EMBED: &str = include_str!("../../../web/vendor/supabase.min.js");
-const MANIFEST_JSON_EMBED: &str = include_str!("../../../web/site.webmanifest");
-const FAVICON_PNG_EMBED: &[u8] = include_bytes!("../../../web/favicon.png");
-const APPLE_ICON_PNG_EMBED: &[u8] = include_bytes!("../../../web/apple-touch-icon.png");
-const LOGO_64_PNG_EMBED: &[u8] = include_bytes!("../../../web/assets/logo-64.png");
-const LOGO_128_PNG_EMBED: &[u8] = include_bytes!("../../../web/assets/logo-128.png");
-const LOGO_512_PNG_EMBED: &[u8] = include_bytes!("../../../web/assets/logo-512.png");
-
-#[derive(Clone)]
-struct AppState {
-    http_client: reqwest::Client,
-    live_bot: Arc<RwLock<PaperBroker>>,
+#[derive(Serialize)]
+struct HealthCapabilities {
+    durable_object_sqlite_24_7: bool,
+    websocket_streaming: bool,
+    kv_13f_cache: bool,
+    turnstile_siteverify: bool,
 }
 
 #[derive(Serialize)]
@@ -67,6 +68,25 @@ struct HealthResponse {
     status: &'static str,
     engine: &'static str,
     version: &'static str,
+    turnstile_sitekey: Option<String>,
+    capabilities: HealthCapabilities,
+}
+
+#[derive(Serialize)]
+struct MetricsResponse {
+    status: &'static str,
+    engine: &'static str,
+    version: &'static str,
+    started_at: String,
+    uptime_seconds: u64,
+    total_requests: u64,
+    api_requests: u64,
+    api_errors: u64,
+    intel_cache_entries: usize,
+    intel_cache_hits: u64,
+    intel_cache_misses: u64,
+    active_desks: usize,
+    active_websockets: usize,
 }
 
 #[derive(Deserialize)]
@@ -181,19 +201,13 @@ struct PortfolioDisciplinesRequest {
 }
 
 #[derive(Deserialize)]
-struct LiveControlRequest {
+struct TurnstileVerifyRequest {
+    #[serde(rename = "cf-turnstile-response", default)]
+    cf_turnstile_response: String,
+    #[serde(default)]
+    token: String,
+    #[serde(default = "default_turnstile_action")]
     action: String,
-    symbol: Option<String>,
-    timeframe: Option<String>,
-    strategy_id: Option<StrategyId>,
-    feed_mode: Option<LiveFeedMode>,
-    speed_multiplier: Option<u32>,
-    twelve_data_key: Option<String>,
-    params: Option<StrategyParameters>,
-    risk: Option<ExecutionRiskConfig>,
-    cloud_cash: Option<f64>,
-    cloud_open_position: Option<OpenPosition>,
-    cloud_trades: Option<Vec<TradeRecord>>,
 }
 
 fn default_timeframe() -> String {
@@ -210,6 +224,9 @@ fn default_objective() -> OptimizationObjective {
 }
 fn default_alloc_mode() -> PortfolioAllocationMode {
     PortfolioAllocationMode::InverseVolatility
+}
+fn default_turnstile_action() -> String {
+    "auth_submit".to_string()
 }
 
 async fn resolve_symbol_or_live_default(client: &reqwest::Client, requested: &str) -> String {
@@ -230,7 +247,9 @@ async fn resolve_symbol_or_live_default(client: &reqwest::Client, requested: &st
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
     let http_client = reqwest::Client::builder()
-        .user_agent("OxideQuant-Rust-Engine/4.1")
+        .user_agent("OxideQuant-Rust-Engine/4.4")
+        .pool_max_idle_per_host(12)
+        .timeout(Duration::from_secs(15))
         .build()
         .expect("Failed to build HTTP client");
 
@@ -246,44 +265,28 @@ async fn main() {
         )
         .init();
 
-    tracing::info!("Running 8-point quantitative engine validation audit...");
+    tracing::info!("Running 12-point quantitative engine validation audit...");
     let audit = run_engine_validation_suite();
     tracing::info!(
-        "Engine audit passed: {}/{} industry-standard checks",
+        "Engine audit passed: {}/{} mathematical & execution checks",
         audit.passed_count,
         audit.total_checks
     );
-
-    let live_universe = fetch_live_universe(&http_client).await;
-    let init_symbol = live_universe
-        .instruments
-        .iter()
-        .find(|i| i.symbol.ends_with("-USD"))
-        .or_else(|| live_universe.instruments.first())
-        .map(|i| i.symbol.clone())
-        .unwrap_or_else(|| "STRESS-REGIME".to_string());
-
-    let init_ds = load_market_candles(&http_client, &init_symbol, "1h", 200, None, None).await;
-    let broker = PaperBroker::new(
-        init_ds.symbol,
-        init_ds.timeframe,
-        init_ds.source,
-        init_ds.candles,
-        StrategyId::RegimeEnsemble,
-        StrategyParameters::default(),
-        ExecutionRiskConfig::default(),
-        default_seed_for(&init_symbol, "1h"),
+    assert!(
+        audit.all_passed,
+        "Startup validation invariant failure: refusing to start server"
     );
-    let live_bot = Arc::new(RwLock::new(broker));
-    spawn_live_worker(Arc::clone(&live_bot), http_client.clone());
 
+    let desks = DeskRegistry::new(http_client.clone()).await;
     let app_state = AppState {
         http_client,
-        live_bot,
+        desks,
+        intel_cache: Arc::new(TtlJsonCache::new()),
+        telemetry: Arc::new(ServerTelemetry::new()),
     };
 
     let app = Router::new()
-        // Multi-Page SPA Routes (Investor Hub, Live Institutional 13F Hub, Advanced Mode & Pure Quant Lab)
+        // Multi-Page SPA Routes
         .route("/", get(serve_index))
         .route("/investor", get(serve_index))
         .route("/investor/:symbol", get(serve_index))
@@ -314,8 +317,11 @@ async fn main() {
             get(serve_lwc_js),
         )
         .route("/vendor/supabase.min.js", get(serve_supabase_js))
-        // Live Quantitative & Dossier JSON APIs (Zero Hardcoded Securities or Institutions)
+        // Quantitative, SEC EDGAR 13F, Observability & Multi-Desk WebSocket APIs
         .route("/api/health", get(api_health))
+        .route("/api/metrics", get(api_metrics))
+        .route("/api/intel", get(api_intel))
+        .route("/api/turnstile/verify", post(api_turnstile_verify))
         .route("/api/catalog", get(api_catalog))
         .route(
             "/api/disciplines/portfolio",
@@ -329,9 +335,15 @@ async fn main() {
         .route("/api/optimize", post(api_optimize))
         .route("/api/portfolio", post(api_portfolio))
         .route("/api/screener", post(api_screener))
+        .route("/api/live/ws", get(api_live_ws))
         .route("/api/live/status", get(api_live_status))
         .route("/api/live/control", post(api_live_control))
         .fallback(get(serve_index))
+        .layer(axum_mw::from_fn_with_state(
+            app_state.clone(),
+            security_and_telemetry_middleware,
+        ))
+        .layer(CompressionLayer::new())
         .layer(CorsLayer::permissive())
         .with_state(app_state);
 
@@ -346,11 +358,22 @@ async fn main() {
     };
     let addr = SocketAddr::from((bind_ip, port));
 
-    tracing::info!("OxideQuant Live Terminal running at http://{}", addr);
+    tracing::info!(
+        "OxideQuant v4.4 Modular Rust Server listening on http://{}",
+        addr
+    );
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("Failed to bind TCP listener");
-    axum::serve(listener, app).await.expect("Server error");
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .expect("Server error");
+}
+
+async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+    tracing::info!("Received shutdown signal — draining active connections gracefully.");
 }
 
 async fn run_headless_cli(client: &reqwest::Client, args: &[String]) {
@@ -374,13 +397,13 @@ async fn run_headless_cli(client: &reqwest::Client, args: &[String]) {
         &risk,
     );
 
-    println!("==================================================================================================");
+    println!("==============================================================================================================");
     println!(
-        " OXIDEQUANT v{} — LIVE QUANTITATIVE RESEARCH REPORT",
+        " OXIDEQUANT v{} — 8-MODEL LIVE QUANTITATIVE RESEARCH REPORT",
         env!("CARGO_PKG_VERSION")
     );
     println!(
-        " Validation Suite: {}/{} PASSED | Execution: T+1 Next-Bar Open + Spread & Sqrt Volume Impact",
+        " Validation Suite: {}/{} PASSED | Execution: Strict T+1 Open + Spread & Almgren-Chriss Sqrt Volume Impact",
         audit.passed_count, audit.total_checks
     );
     println!(
@@ -398,27 +421,37 @@ async fn run_headless_cli(client: &reqwest::Client, args: &[String]) {
         risk.commission_bps,
         risk.spread_bps
     );
-    println!("==================================================================================================");
+    println!("==============================================================================================================");
     println!(
-        "{:<4} {:<27} {:>9} {:>8} {:>8} {:>8} {:>8} {:>8} {:>7}",
-        "Rank", "Strategy", "Net Ret", "Sharpe", "DSR%", "Max DD", "WinRate", "OOS Shp", "Trades"
+        "{:<4} {:<33} {:>9} {:>7} {:>7} {:>7} {:>8} {:>7} {:>7} {:>6}",
+        "Rank",
+        "Strategy",
+        "Net Ret",
+        "Sharpe",
+        "Omega",
+        "DSR%",
+        "Max DD",
+        "Hurst",
+        "OOS Shp",
+        "Trades"
     );
-    println!("--------------------------------------------------------------------------------------------------");
+    println!("--------------------------------------------------------------------------------------------------------------");
     for (idx, e) in cmp.entries.iter().enumerate() {
         println!(
-            "#{:<3} {:<27} {:>+8.2}% {:>8.2} {:>7.1}% {:>7.2}% {:>7.1}% {:>8.2} {:>7}",
+            "#{:<3} {:<33} {:>+8.2}% {:>7.2} {:>6.2}x {:>6.1}% {:>7.2}% {:>7.2} {:>7.2} {:>6}",
             idx + 1,
             e.strategy_name,
             e.metrics.total_return_pct,
             e.metrics.sharpe_ratio,
+            e.metrics.omega_ratio,
             e.metrics.deflated_sharpe_pct,
             e.metrics.max_drawdown_pct,
-            e.metrics.win_rate_pct,
+            e.metrics.hurst_exponent,
             e.oos_sharpe,
             e.metrics.total_trades
         );
     }
-    println!("==================================================================================================");
+    println!("==============================================================================================================");
 
     if !audit.all_passed {
         std::process::exit(1);
@@ -429,216 +462,135 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
 }
 
-fn spawn_live_worker(state: Arc<RwLock<PaperBroker>>, client: reqwest::Client) {
-    tokio::spawn(async move {
-        loop {
-            let (running, feed_mode, speed, symbol) = {
-                let guard = state.read().await;
-                (
-                    guard.running,
-                    guard.feed_mode,
-                    guard.speed_multiplier.clamp(1, 20),
-                    guard.symbol.clone(),
-                )
-            };
-
-            if !running {
-                sleep(Duration::from_millis(250)).await;
-                continue;
-            }
-
-            match feed_mode {
-                LiveFeedMode::SimulatedTicks => {
-                    let delay_ms = (1200 / speed as u64).max(80);
-                    sleep(Duration::from_millis(delay_ms)).await;
-                    let mut guard = state.write().await;
-                    if guard.running {
-                        guard.step_simulated(false);
-                    }
-                }
-                LiveFeedMode::LiveExchangeQuote => {
-                    sleep(Duration::from_millis(2500)).await;
-                    let spot = fetch_live_spot_price(&client, &symbol).await;
-                    let mut guard = state.write().await;
-                    if !guard.running {
-                        continue;
-                    }
-                    match spot {
-                        Ok(price) => {
-                            guard.ingest_live_spot_tick(price, chrono::Utc::now().timestamp());
-                        }
-                        Err(_) => {
-                            guard.step_simulated(false);
-                        }
-                    }
-                }
-            }
-        }
-    });
-}
-
-async fn serve_index() -> Html<String> {
-    let raw = tokio::fs::read_to_string("web/index.html")
-        .await
-        .unwrap_or_else(|_| INDEX_HTML_EMBED.to_string());
-    let html = if raw.contains("<base ") {
-        raw
-    } else {
-        raw.replacen("<head>", "<head>\n  <base href=\"/\" />", 1)
-    };
-    Html(html)
-}
-
-async fn serve_css() -> Response {
-    let css = tokio::fs::read_to_string("web/styles.css")
-        .await
-        .unwrap_or_else(|_| STYLES_CSS_EMBED.to_string());
-    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], css).into_response()
-}
-
-fn embedded_src_module(rel: &str) -> Option<&'static str> {
-    match rel {
-        "main.js" => Some(include_str!("../../../web/src/main.js")),
-        "router.js" => Some(include_str!("../../../web/src/router.js")),
-        "store.js" => Some(include_str!("../../../web/src/store.js")),
-        "utils/format.js" => Some(include_str!("../../../web/src/utils/format.js")),
-        "services/liveIntel.js" => Some(include_str!("../../../web/src/services/liveIntel.js")),
-        "services/engine.js" => Some(include_str!("../../../web/src/services/engine.js")),
-        "services/cloudSync.js" => Some(include_str!("../../../web/src/services/cloudSync.js")),
-        "charts/theme.js" => Some(include_str!("../../../web/src/charts/theme.js")),
-        "charts/gestures.js" => Some(include_str!("../../../web/src/charts/gestures.js")),
-        "charts/canvases.js" => Some(include_str!("../../../web/src/charts/canvases.js")),
-        "charts/terminalCharts.js" => {
-            Some(include_str!("../../../web/src/charts/terminalCharts.js"))
-        }
-        "components/shell.js" => Some(include_str!("../../../web/src/components/shell.js")),
-        "components/commandModal.js" => {
-            Some(include_str!("../../../web/src/components/commandModal.js"))
-        }
-        "components/parameterRail.js" => {
-            Some(include_str!("../../../web/src/components/parameterRail.js"))
-        }
-        "pages/investorPage.js" => Some(include_str!("../../../web/src/pages/investorPage.js")),
-        "pages/institutionsPage.js" => {
-            Some(include_str!("../../../web/src/pages/institutionsPage.js"))
-        }
-        "pages/ideasPage.js" => Some(include_str!("../../../web/src/pages/ideasPage.js")),
-        "pages/screenerPage.js" => Some(include_str!("../../../web/src/pages/screenerPage.js")),
-        "pages/portfolioPage.js" => Some(include_str!("../../../web/src/pages/portfolioPage.js")),
-        "pages/terminalPage.js" => Some(include_str!("../../../web/src/pages/terminalPage.js")),
-        "pages/researchPage.js" => Some(include_str!("../../../web/src/pages/researchPage.js")),
-        "pages/brokerPage.js" => Some(include_str!("../../../web/src/pages/brokerPage.js")),
-        "pages/workspacePage.js" => Some(include_str!("../../../web/src/pages/workspacePage.js")),
-        "pages/auditPage.js" => Some(include_str!("../../../web/src/pages/auditPage.js")),
-        "pages/authPage.js" => Some(include_str!("../../../web/src/pages/authPage.js")),
-        _ => None,
-    }
-}
-
-async fn serve_src_module(Path(path): Path<String>) -> Response {
-    let clean = path.trim_start_matches('/');
-    if clean.is_empty() || clean.contains("..") || !clean.ends_with(".js") {
-        return (StatusCode::NOT_FOUND, "Module not found").into_response();
-    }
-    let disk_path = format!("web/src/{clean}");
-    if let Ok(js) = tokio::fs::read_to_string(&disk_path).await {
-        return (
-            [(
-                header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            )],
-            js,
-        )
-            .into_response();
-    }
-    if let Some(embedded) = embedded_src_module(clean) {
-        return (
-            [(
-                header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            )],
-            embedded,
-        )
-            .into_response();
-    }
-    (StatusCode::NOT_FOUND, "Module not found").into_response()
-}
-
-async fn serve_lwc_js() -> Response {
-    let js = tokio::fs::read_to_string("web/vendor/lightweight-charts.standalone.production.js")
-        .await
-        .unwrap_or_else(|_| LWC_JS_EMBED.to_string());
-    (
-        [(
-            header::CONTENT_TYPE,
-            "application/javascript; charset=utf-8",
-        )],
-        js,
-    )
-        .into_response()
-}
-
-async fn serve_supabase_js() -> Response {
-    let js = tokio::fs::read_to_string("web/vendor/supabase.min.js")
-        .await
-        .unwrap_or_else(|_| SUPABASE_JS_EMBED.to_string());
-    (
-        [(
-            header::CONTENT_TYPE,
-            "application/javascript; charset=utf-8",
-        )],
-        js,
-    )
-        .into_response()
-}
-
-async fn serve_manifest_json() -> Response {
-    let json = tokio::fs::read_to_string("web/site.webmanifest")
-        .await
-        .unwrap_or_else(|_| MANIFEST_JSON_EMBED.to_string());
-    (
-        [(
-            header::CONTENT_TYPE,
-            "application/manifest+json; charset=utf-8",
-        )],
-        json,
-    )
-        .into_response()
-}
-
-async fn serve_png_asset(disk_path: &str, embedded: &'static [u8]) -> Response {
-    let bytes = tokio::fs::read(disk_path)
-        .await
-        .unwrap_or_else(|_| embedded.to_vec());
-    ([(header::CONTENT_TYPE, "image/png")], bytes).into_response()
-}
-
-async fn serve_favicon_png() -> Response {
-    serve_png_asset("web/favicon.png", FAVICON_PNG_EMBED).await
-}
-
-async fn serve_apple_icon_png() -> Response {
-    serve_png_asset("web/apple-touch-icon.png", APPLE_ICON_PNG_EMBED).await
-}
-
-async fn serve_logo_64_png() -> Response {
-    serve_png_asset("web/assets/logo-64.png", LOGO_64_PNG_EMBED).await
-}
-
-async fn serve_logo_128_png() -> Response {
-    serve_png_asset("web/assets/logo-128.png", LOGO_128_PNG_EMBED).await
-}
-
-async fn serve_logo_512_png() -> Response {
-    serve_png_asset("web/assets/logo-512.png", LOGO_512_PNG_EMBED).await
-}
-
 async fn api_health() -> Json<HealthResponse> {
+    let sitekey = std::env::var("TURNSTILE_SITEKEY")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let has_secret = std::env::var("TURNSTILE_SECRET")
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
     Json(HealthResponse {
         status: "ok",
         engine: "oxide-server-native",
         version: env!("CARGO_PKG_VERSION"),
+        turnstile_sitekey: sitekey.clone(),
+        capabilities: HealthCapabilities {
+            durable_object_sqlite_24_7: true,
+            websocket_streaming: true,
+            kv_13f_cache: true,
+            turnstile_siteverify: sitekey.is_some() && has_secret,
+        },
     })
+}
+
+async fn api_metrics(State(state): State<AppState>) -> Json<MetricsResponse> {
+    Json(MetricsResponse {
+        status: "ok",
+        engine: "oxide-server-native",
+        version: env!("CARGO_PKG_VERSION"),
+        started_at: state.telemetry.started_iso.clone(),
+        uptime_seconds: state.telemetry.started_at.elapsed().as_secs(),
+        total_requests: state.telemetry.total_requests.load(Ordering::Relaxed),
+        api_requests: state.telemetry.api_requests.load(Ordering::Relaxed),
+        api_errors: state.telemetry.api_errors.load(Ordering::Relaxed),
+        intel_cache_entries: state.intel_cache.len().await,
+        intel_cache_hits: state.telemetry.cache_hits.load(Ordering::Relaxed),
+        intel_cache_misses: state.telemetry.cache_misses.load(Ordering::Relaxed),
+        active_desks: state.desks.active_desk_count().await,
+        active_websockets: state.telemetry.active_websockets.load(Ordering::Relaxed),
+    })
+}
+
+async fn api_turnstile_verify(
+    State(state): State<AppState>,
+    Json(req): Json<TurnstileVerifyRequest>,
+) -> Response {
+    let secret = std::env::var("TURNSTILE_SECRET").unwrap_or_default();
+    let hostnames_raw = std::env::var("TURNSTILE_HOSTNAMES").unwrap_or_default();
+    let allowed_hosts: HashSet<&str> = hostnames_raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let token = if !req.cf_turnstile_response.is_empty() {
+        req.cf_turnstile_response.trim()
+    } else {
+        req.token.trim()
+    };
+
+    if secret.is_empty() || token.is_empty() || token.len() > 2048 || allowed_hosts.is_empty() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "verified": false,
+                "reason": "missing_or_invalid_turnstile_input",
+                "error_codes": [],
+            })),
+        )
+            .into_response();
+    }
+
+    let resp = state
+        .http_client
+        .post("https://challenges.cloudflare.com/turnstile/v0/siteverify")
+        .form(&[("secret", secret.as_str()), ("response", token)])
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await;
+
+    let Ok(r) = resp else {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "verified": false,
+                "reason": "siteverify_upstream_error",
+                "error_codes": [],
+            })),
+        )
+            .into_response();
+    };
+
+    let Ok(body) = r.json::<serde_json::Value>().await else {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "verified": false,
+                "reason": "siteverify_invalid_json",
+                "error_codes": [],
+            })),
+        )
+            .into_response();
+    };
+
+    let success = body["success"].as_bool().unwrap_or(false);
+    let action = body["action"].as_str().unwrap_or("");
+    let hostname = body["hostname"].as_str().unwrap_or("");
+    let error_codes = body
+        .get("error-codes")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!([]));
+
+    if !success || action != req.action || !allowed_hosts.contains(hostname) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "verified": false,
+                "reason": "turnstile_verification_failed",
+                "error_codes": error_codes,
+            })),
+        )
+            .into_response();
+    }
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "verified": true,
+            "action": action,
+            "hostname": hostname,
+        })),
+    )
+        .into_response()
 }
 
 async fn api_catalog(State(state): State<AppState>) -> Json<CatalogResponse> {
@@ -664,7 +616,7 @@ async fn api_investor_dossier(
     Json(req): Json<InvestorDossierRequest>,
 ) -> Json<InvestorDossierReport> {
     let sym = resolve_symbol_or_live_default(&state.http_client, &req.symbol).await;
-    let lim = req.limit.clamp(160, 650);
+    let lim = req.limit.clamp(160, 750);
 
     if let Some(candles) = req.custom_candles.filter(|c| c.len() >= 30) {
         let fund = fetch_fundamental_snapshot(&state.http_client, &sym).await;
@@ -798,7 +750,7 @@ async fn api_optimize(
             &state.http_client,
             &sym,
             &req.timeframe,
-            req.limit,
+            req.limit.max(250),
             None,
             req.twelve_data_key.as_deref(),
         )
@@ -820,67 +772,60 @@ async fn api_optimize(
 async fn api_portfolio(
     State(state): State<AppState>,
     Json(req): Json<PortfolioRequest>,
-) -> Result<Json<PortfolioBacktestReport>, (StatusCode, String)> {
-    let mut unique_syms: Vec<String> = Vec::new();
-    for s in &req.symbols {
-        let u = s.trim().to_uppercase();
-        if !u.is_empty() && !unique_syms.contains(&u) {
-            unique_syms.push(u);
-        }
-    }
-    unique_syms.truncate(8);
+) -> Result<Json<PortfolioBacktestReport>, (StatusCode, Json<serde_json::Value>)> {
+    let mut seen = HashSet::new();
+    let unique_syms: Vec<String> = req
+        .symbols
+        .into_iter()
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+        .take(10)
+        .collect();
 
     if unique_syms.len() < 2 {
         return Err((
             StatusCode::BAD_REQUEST,
-            "Select at least 2 distinct symbols for a multi-asset portfolio.".to_string(),
+            Json(serde_json::json!({ "error": "Select at least 2 distinct securities." })),
         ));
     }
 
-    let live_universe = fetch_live_universe(&state.http_client).await;
-    let meta_map: HashMap<String, (String, String, String)> = live_universe
+    let universe = fetch_live_universe(&state.http_client).await;
+    let meta_map: HashMap<String, MarketInstrument> = universe
         .instruments
         .into_iter()
-        .map(|i| (i.symbol, (i.name, i.universe, i.issuer_or_industry)))
+        .map(|i| (i.symbol.to_uppercase(), i))
         .collect();
 
+    let limit = req.limit.clamp(120, 750);
     let mut set = JoinSet::new();
-    for sym in unique_syms {
+    for sym in unique_syms.clone() {
         let client = state.http_client.clone();
         let td_key = req.twelve_data_key.clone();
-        let lim = req.limit.clamp(120, 750);
-        let meta = meta_map.get(&sym).cloned();
         set.spawn(async move {
-            let ds = load_market_candles(&client, &sym, "1d", lim, None, td_key.as_deref()).await;
-            let (name, universe, issuer_or_industry) = match meta {
-                Some((n, u, iss)) => (Some(n), Some(u), Some(iss)),
-                None => {
-                    let f = fetch_fundamental_snapshot(&client, &sym).await;
-                    (f.name, f.exchange, f.security_subtype)
-                }
-            };
-            AssetSeriesInput {
-                symbol: ds.symbol,
-                name,
-                universe,
-                issuer_or_industry,
-                candles: ds.candles,
-            }
+            load_market_candles(&client, &sym, "1d", limit, None, td_key.as_deref()).await
         });
     }
 
-    let mut assets = Vec::new();
-    while let Some(Ok(item)) = set.join_next().await {
-        assets.push(item);
+    let mut by_sym = HashMap::new();
+    while let Some(Ok(ds)) = set.join_next().await {
+        by_sym.insert(ds.symbol.to_uppercase(), ds);
     }
-    assets.sort_by_key(|a| {
-        req.symbols
-            .iter()
-            .position(|s| s.eq_ignore_ascii_case(&a.symbol))
-            .unwrap_or(999)
-    });
 
-    let report = run_multi_asset_portfolio_with_options(
+    let mut assets = Vec::with_capacity(unique_syms.len());
+    for sym in unique_syms {
+        if let Some(ds) = by_sym.remove(&sym) {
+            let meta = meta_map.get(&sym);
+            assets.push(AssetSeriesInput {
+                symbol: sym.clone(),
+                name: meta.map(|m| m.name.clone()),
+                universe: meta.map(|m| m.universe.clone()),
+                issuer_or_industry: meta.map(|m| m.issuer_or_industry.clone()),
+                candles: ds.candles,
+            });
+        }
+    }
+
+    match run_multi_asset_portfolio_with_options(
         &assets,
         req.allocation_mode,
         req.rebalance_cadence,
@@ -888,62 +833,66 @@ async fn api_portfolio(
         req.strategy_id,
         &req.params,
         &req.risk,
-    )
-    .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-
-    Ok(Json(report))
+    ) {
+        Ok(rep) => Ok(Json(rep)),
+        Err(e) => Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )),
+    }
 }
 
 async fn api_screener(
     State(state): State<AppState>,
     Json(req): Json<ScreenerRequest>,
 ) -> Json<ScreenerReport> {
-    let live_universe = fetch_live_universe(&state.http_client).await;
-    let syms: Vec<String> = match req.symbols {
-        Some(list) if !list.is_empty() => list
-            .into_iter()
-            .map(|s| s.trim().to_uppercase())
-            .filter(|s| !s.is_empty())
-            .take(36)
-            .collect(),
-        _ => live_universe
-            .screener_symbols
-            .iter()
-            .take(32)
-            .cloned()
-            .collect(),
-    };
-
-    let meta_map: HashMap<String, (String, String, String)> = live_universe
+    let universe = fetch_live_universe(&state.http_client).await;
+    let meta_map: HashMap<String, MarketInstrument> = universe
         .instruments
-        .into_iter()
-        .map(|i| (i.symbol, (i.name, i.universe, i.issuer_or_industry)))
+        .iter()
+        .map(|i| (i.symbol.to_uppercase(), i.clone()))
         .collect();
+
+    let syms: Vec<String> = req
+        .symbols
+        .filter(|v| !v.is_empty())
+        .map(|v| v.into_iter().take(48).collect())
+        .unwrap_or_else(|| {
+            if !universe.screener_symbols.is_empty() {
+                universe.screener_symbols.into_iter().take(40).collect()
+            } else {
+                universe
+                    .instruments
+                    .iter()
+                    .take(36)
+                    .map(|i| i.symbol.clone())
+                    .collect()
+            }
+        });
 
     let mut set = JoinSet::new();
     for sym in syms {
         let client = state.http_client.clone();
         let td_key = req.twelve_data_key.clone();
-        let meta = meta_map.get(&sym).cloned();
         set.spawn(async move {
-            let ds = load_market_candles(&client, &sym, "1d", 160, None, td_key.as_deref()).await;
-            let (name, universe, issuer_or_industry) = match meta {
-                Some((n, u, iss)) => (Some(n), Some(u), Some(iss)),
-                None => (None, None, None),
-            };
-            AssetSeriesInput {
-                symbol: ds.symbol,
-                name,
-                universe,
-                issuer_or_industry,
-                candles: ds.candles,
-            }
+            load_market_candles(&client, &sym, "1d", 160, None, td_key.as_deref()).await
         });
     }
 
     let mut assets = Vec::new();
-    while let Some(Ok(item)) = set.join_next().await {
-        assets.push(item);
+    while let Some(Ok(ds)) = set.join_next().await {
+        let sym_up = ds.symbol.to_uppercase();
+        let meta = meta_map.get(&sym_up);
+        let fallback_sector = infer_sector_for_symbol(&sym_up);
+        assets.push(AssetSeriesInput {
+            symbol: sym_up.clone(),
+            name: meta.map(|m| m.name.clone()),
+            universe: meta
+                .map(|m| m.universe.clone())
+                .or_else(|| Some(fallback_sector.label().to_string())),
+            issuer_or_industry: meta.map(|m| m.issuer_or_industry.clone()),
+            candles: ds.candles,
+        });
     }
 
     Json(run_multi_factor_screener(
@@ -952,127 +901,4 @@ async fn api_screener(
         &req.params,
         &req.risk,
     ))
-}
-
-async fn api_live_status(State(state): State<AppState>) -> Json<LiveBotSnapshot> {
-    let guard = state.live_bot.read().await;
-    Json(guard.snapshot())
-}
-
-async fn api_live_control(
-    State(state): State<AppState>,
-    Json(req): Json<LiveControlRequest>,
-) -> Result<Json<LiveBotSnapshot>, (StatusCode, String)> {
-    let needs_reload = match req.action.as_str() {
-        "reset" => true,
-        "configure" => {
-            let guard = state.live_bot.read().await;
-            let sym_changed = req
-                .symbol
-                .as_ref()
-                .map(|s| !s.eq_ignore_ascii_case(&guard.symbol))
-                .unwrap_or(false);
-            let tf_changed = req
-                .timeframe
-                .as_ref()
-                .map(|t| t != &guard.timeframe)
-                .unwrap_or(false);
-            sym_changed || tf_changed
-        }
-        _ => false,
-    };
-
-    let reloaded_ds = if needs_reload {
-        let (target_sym, target_tf) = {
-            let guard = state.live_bot.read().await;
-            (
-                req.symbol
-                    .clone()
-                    .unwrap_or_else(|| guard.symbol.clone())
-                    .to_uppercase(),
-                req.timeframe
-                    .clone()
-                    .unwrap_or_else(|| guard.timeframe.clone()),
-            )
-        };
-        Some(
-            load_market_candles(
-                &state.http_client,
-                &target_sym,
-                &target_tf,
-                200,
-                None,
-                req.twelve_data_key.as_deref(),
-            )
-            .await,
-        )
-    } else {
-        None
-    };
-
-    let mut guard = state.live_bot.write().await;
-
-    if let Some(params) = req.params {
-        guard.params = params;
-    }
-    if let Some(risk) = req.risk {
-        guard.risk = risk;
-    }
-    if let Some(speed) = req.speed_multiplier {
-        guard.speed_multiplier = speed.clamp(1, 20);
-    }
-    if let Some(fm) = req.feed_mode {
-        guard.feed_mode = fm;
-    }
-    if let Some(st) = req.strategy_id {
-        if guard.strategy_id != st {
-            guard.strategy_id = st;
-            guard.push_log(
-                "info",
-                format!("Switched active live strategy to {}", st.display_name()),
-            );
-        }
-    }
-
-    match req.action.as_str() {
-        "start" => {
-            guard.running = true;
-            let msg = format!(
-                "Live execution loop STARTED ({} on {})",
-                guard.strategy_id.display_name(),
-                guard.symbol
-            );
-            guard.push_log("info", msg);
-        }
-        "pause" => {
-            guard.running = false;
-            guard.push_log("info", "Live execution loop PAUSED".to_string());
-        }
-        "step" => {
-            guard.step_simulated(true);
-        }
-        "flatten" => {
-            if !guard.flatten_position() {
-                guard.push_log("info", "Flatten requested — no open position".to_string());
-            }
-        }
-        "restore_cloud" => {
-            let cash = req.cloud_cash.unwrap_or(guard.cash);
-            let trades = req.cloud_trades.unwrap_or_default();
-            guard.restore_cloud_account(cash, req.cloud_open_position, trades);
-        }
-        "reset" | "configure" => {
-            if let Some(ds) = reloaded_ds {
-                guard.reload_market(ds.symbol, ds.timeframe, ds.source, ds.candles);
-            }
-        }
-        other => {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                format!("Unknown control action: {other}"),
-            ));
-        }
-    }
-
-    Ok(Json(guard.snapshot()))
 }

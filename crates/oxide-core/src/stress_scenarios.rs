@@ -8,6 +8,7 @@ pub fn timeframe_to_seconds(timeframe: &str) -> i64 {
         "4h" => 14_400,
         "6h" => 21_600,
         "1d" => 86_400,
+        "1w" => 604_800,
         _ => 86_400,
     }
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Zero-dependency Cloudflare Workers Direct Upload + Static Assets + SQLite Durable Object
- * deployer for GitHub Actions & local CI (`node ./scripts/deploy-cloudflare.mjs [--preview]`).
+ * deployer & post-deploy invariant verifier for Cloudflare Workers Builds & GitHub Actions.
+ * Usage: `node ./scripts/deploy-cloudflare.mjs [--preview]`
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -11,6 +12,7 @@ const ACCOUNT_ID =
   process.env.CLOUDFLARE_ACCOUNT_ID || "b5f013e6fb597dfcb5d3c62cddde0073";
 const API_TOKEN = process.env.CLOUDFLARE_API_TOKEN || "";
 const SCRIPT_NAME = process.env.CLOUDFLARE_WORKER_NAME || "oxide-quant";
+const SUBDOMAIN = process.env.CLOUDFLARE_SUBDOMAIN || "zhifanli2000";
 const KV_NAMESPACE_ID =
   process.env.OXIDE_INTEL_KV_ID || "6f917098cb2a421f89d5d1b22f5d0425";
 const TURNSTILE_SITEKEY =
@@ -45,7 +47,12 @@ function collectAssets(dir, prefix = "") {
   const entries = fs.readdirSync(dir, { withFileTypes: true });
   const files = [];
   for (const e of entries) {
-    if (e.name === ".nojekyll" || e.name === "_headers" || e.name === "_redirects") {
+    if (
+      e.name === ".nojekyll" ||
+      e.name === ".assetsignore" ||
+      e.name === "_headers" ||
+      e.name === "_redirects"
+    ) {
       continue;
     }
     const full = path.join(dir, e.name);
@@ -91,6 +98,34 @@ async function cfFetch(url, options = {}, token = API_TOKEN) {
   return json;
 }
 
+async function verifyLiveDeployment(baseUrl) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const [hResp, vResp] = await Promise.all([
+        fetch(`${baseUrl}/api/health`),
+        fetch(`${baseUrl}/api/validate`),
+      ]);
+      if (hResp.ok && vResp.ok) {
+        const health = await hResp.json();
+        const audit = await vResp.json();
+        if (health.status === "ok" && audit.all_passed) {
+          return { health, audit };
+        }
+      }
+    } catch (_) {}
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  return null;
+}
+
+function appendStepSummary(markdown) {
+  const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+  if (!summaryPath) return;
+  try {
+    fs.appendFileSync(summaryPath, `${markdown}\n`, "utf8");
+  } catch (_) {}
+}
+
 async function main() {
   const distDir = path.resolve("dist");
   const assets = collectAssets(distDir);
@@ -132,9 +167,31 @@ async function main() {
     ? fs.readFileSync(path.join(distDir, "_headers"), "utf8")
     : undefined;
 
+  let scriptExists = false;
+  try {
+    const list = await cfFetch(`${API_BASE}/workers/scripts`);
+    scriptExists = (list.result || []).some((s) => s.id === SCRIPT_NAME);
+  } catch (_) {}
+
+  const rawBranch =
+    process.env.GITHUB_HEAD_REF ||
+    process.env.WORKERS_CI_BRANCH ||
+    "preview";
+  const branchAlias =
+    String(rawBranch)
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 40) || "preview";
+  const commitSha = (
+    process.env.GITHUB_SHA ||
+    process.env.WORKERS_CI_COMMIT_SHA ||
+    "local"
+  ).slice(0, 7);
+
   const metadata = {
     main_module: "worker.mjs",
-    compatibility_date: "2026-12-28",
+    compatibility_date: "2026-12-29",
     compatibility_flags: ["nodejs_compat"],
     assets: {
       jwt: completionJwt,
@@ -155,7 +212,9 @@ async function main() {
       {
         type: "plain_text",
         name: "TURNSTILE_HOSTNAMES",
-        text: "oxide-quant.zhifanli2000.workers.dev,zhifanl.github.io",
+        text: IS_PREVIEW
+          ? `${branchAlias}-${SCRIPT_NAME}.${SUBDOMAIN}.workers.dev,${SCRIPT_NAME}.${SUBDOMAIN}.workers.dev,zhifanl.github.io`
+          : `${SCRIPT_NAME}.${SUBDOMAIN}.workers.dev,zhifanl.github.io`,
       },
       ...(TURNSTILE_SITEKEY
         ? [{ type: "plain_text", name: "TURNSTILE_SITEKEY", text: TURNSTILE_SITEKEY }]
@@ -169,24 +228,19 @@ async function main() {
     },
   };
 
-  const form = new FormData();
   if (IS_PREVIEW) {
-    const branchAlias = String(process.env.GITHUB_HEAD_REF || "preview")
-      .toLowerCase()
-      .replace(/[^a-z0-9-]/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 40);
     metadata.annotations = {
-      "workers/alias": branchAlias || "preview",
-      "workers/message": `PR Preview (${process.env.GITHUB_SHA?.slice(0, 7) || "local"})`,
+      "workers/alias": branchAlias,
+      "workers/message": `Preview (${commitSha})`,
     };
-  } else {
+  } else if (!scriptExists) {
     metadata.migrations = {
       new_tag: "v1",
       new_sqlite_classes: ["AutonomousBrokerDO"],
     };
   }
 
+  const form = new FormData();
   form.append(
     "metadata",
     new Blob([JSON.stringify(metadata)], { type: "application/json" })
@@ -196,6 +250,7 @@ async function main() {
     "worker.mjs",
     "brokerDO.mjs",
     "marketData.mjs",
+    "secEdgar.mjs",
     "wasmEngine.mjs",
   ]) {
     const src = fs.readFileSync(path.resolve("cloudflare", modName), "utf8");
@@ -221,12 +276,14 @@ async function main() {
     "oxide_wasm_bg.wasm"
   );
 
+  let targetUrl = `https://${SCRIPT_NAME}.${SUBDOMAIN}.workers.dev`;
   if (IS_PREVIEW) {
     const ver = await cfFetch(`${API_BASE}/workers/scripts/${SCRIPT_NAME}/versions`, {
       method: "POST",
       body: form,
     });
-    console.log("Uploaded Cloudflare Worker Preview Version:", ver.result?.id);
+    targetUrl = `https://${branchAlias}-${SCRIPT_NAME}.${SUBDOMAIN}.workers.dev`;
+    console.log(`Uploaded Cloudflare Worker Preview (${ver.result?.id}): ${targetUrl}`);
   } else {
     await cfFetch(`${API_BASE}/workers/scripts/${SCRIPT_NAME}`, {
       method: "PUT",
@@ -242,7 +299,25 @@ async function main() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ enabled: true, previews_enabled: true }),
     });
-    console.log("Deployed Production Cloudflare Worker + Assets + SQLite DO + Cron!");
+    console.log(`Deployed Production Cloudflare Worker: ${targetUrl}`);
+  }
+
+  const verified = await verifyLiveDeployment(targetUrl);
+  if (verified) {
+    console.log(
+      `Live Edge Verification Passed: v${verified.health.version} (${verified.health.edge_colo}) — ${verified.audit.passed_count}/${verified.audit.total_checks} invariants green.`
+    );
+    appendStepSummary(
+      `### Cloudflare Edge Deployment Succeeded\n` +
+        `- **Target URL:** [${targetUrl}](${targetUrl})\n` +
+        `- **Runtime:** \`${verified.health.engine}\` v\`${verified.health.version}\` (Colo: \`${verified.health.edge_colo}\`)\n` +
+        `- **Quantitative Invariant Audit:** \`${verified.audit.passed_count}/${verified.audit.total_checks}\` checks passed\n` +
+        `- **Static Assets Registered:** \`${assets.length}\` files`
+    );
+  } else {
+    appendStepSummary(
+      `### Cloudflare Edge Bundle Uploaded\n- **Target URL:** [${targetUrl}](${targetUrl})`
+    );
   }
 }
 

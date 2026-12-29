@@ -8,12 +8,12 @@ pub fn strategy_catalog() -> Vec<StrategyMetadata> {
         StrategyMetadata {
             id: StrategyId::RegimeEnsemble,
             name: "Adaptive Regime Ensemble",
-            category: "Multi-Regime Hybrid",
-            summary: "Routes dynamically between negatively correlated Trend/Breakout and Mean-Reversion sub-models using Wilder's ADX, Bollinger Squeeze, and Macro SMA.",
-            entry_rule: "Trending Bull (ADX >= threshold): Donchian breakout or EMA crossover. Squeeze: MACD expansion. Ranging (ADX < threshold): Bollinger/RSI oversold bounce.",
-            exit_rule: "Queued for T+1 Open on EMA cross / channel exit, or intrabar ratcheting ATR trailing stop (trend) / 20-SMA midline (range).",
-            expected_profile: "Win Rate 50-64% | Smoothest Blended Sharpe Across Sector Regimes",
-            ideal_regime: "All Regimes (Adaptive)",
+            category: "Multi-Regime Fractal Meta-Router",
+            summary: "Routes dynamically between Trend, Breakout, KAMA, VWAP, and Mean-Reversion sub-models using Wilder's ADX, Fractal Hurst Exponent, Bollinger Squeeze, and Macro SMA.",
+            entry_rule: "Trending Bull (ADX >= threshold or Hurst >= 0.56): Donchian/KAMA/EMA trend. Squeeze: MACD expansion. Ranging / Anti-Persistent: Bollinger/RSI or VWAP reversion.",
+            exit_rule: "Queued for T+1 Open on EMA/KAMA cross or channel exit, or intrabar ratcheting ATR trailing stop (trend) / 20-SMA midline (range).",
+            expected_profile: "Win Rate 52-66% | Smoothest Blended Sharpe Across Sector Regimes",
+            ideal_regime: "All Regimes (Adaptive Meta-Model)",
         },
         StrategyMetadata {
             id: StrategyId::EmaRegime,
@@ -55,6 +55,36 @@ pub fn strategy_catalog() -> Vec<StrategyMetadata> {
             expected_profile: "Win Rate 46-58% | High Risk-Reward Post-Consolidation Breakouts",
             ideal_regime: "Earnings / Consolidation -> Trend Expansion",
         },
+        StrategyMetadata {
+            id: StrategyId::KamaAdaptive,
+            name: "Kaufman Adaptive (KAMA) Trend",
+            category: "Signal-to-Noise Efficiency Trend",
+            summary: "Scales smoothing speed quadratically by Perry Kaufman's Efficiency Ratio (ER) so choppy noise stays flat while clean directional moves lock in rapidly.",
+            entry_rule: "Enter at T+1 Open when Close crosses or accelerates above rising KAMA with Efficiency Ratio ER >= 0.34 and supportive macro structure.",
+            exit_rule: "Exit at T+1 Open when Close closes below KAMA with negative KAMA slope, or via ratcheting ATR trailing stop.",
+            expected_profile: "Win Rate 48-60% | Minimal Whipsaw Drag in Noisy Consolidation",
+            ideal_regime: "Noisy Equities, Sector ETFs & Regime Transitions",
+        },
+        StrategyMetadata {
+            id: StrategyId::VwapInstitutional,
+            name: "Rolling VWAP Institutional Reclaim",
+            category: "Volume-Weighted Execution Flow",
+            summary: "Tracks institutional accumulation relative to rolling N-bar Volume-Weighted Average Price (VWAP), buying constructive reclaims of institutional cost basis.",
+            entry_rule: "Enter at T+1 Open when price dips near or below rolling VWAP and reclaims above VWAP on bullish bar structure with RSI in [38, 68].",
+            exit_rule: "Exit at Upper Bollinger Band expansion, extended Z-score (>= +1.85), breakdown below VWAP - 0.9 ATR, or protective ATR stop.",
+            expected_profile: "Win Rate 56-70% | Institutional Cost-Basis Alignment",
+            ideal_regime: "Liquid Large-Cap Equities, Index ETFs & Spot Crypto",
+        },
+        StrategyMetadata {
+            id: StrategyId::HurstMomentum,
+            name: "Fractal Hurst & OU Regime Filter",
+            category: "Quantitative Time-Series Physics",
+            summary: "Estimates the Rescaled-Range Hurst Exponent (H) and Ornstein-Uhlenbeck half-life in real time to switch between fractal trend persistence and OU mean reversion.",
+            entry_rule: "Persistent regime (H >= 0.54): enter trend continuation above Fast EMA. Anti-persistent regime (H <= 0.46): enter oversold Z-score reversion with short OU half-life.",
+            exit_rule: "Adaptive exit calibrated to Ornstein-Uhlenbeck half-life horizon (reversion) or trailing ATR / Hurst decay below 0.48 (trend).",
+            expected_profile: "Win Rate 54-68% | Regime-Pure Mathematical Filtering",
+            ideal_regime: "Cross-Asset Multi-Horizon Portfolios",
+        },
     ]
 }
 
@@ -83,6 +113,15 @@ pub fn evaluate_signal(
             evaluate_donchian_turtle(idx, candles, indicators, risk, open_pos)
         }
         StrategyId::MacdSqueeze => evaluate_macd_squeeze(idx, candles, indicators, risk, open_pos),
+        StrategyId::KamaAdaptive => {
+            evaluate_kama_adaptive(idx, candles, indicators, risk, open_pos)
+        }
+        StrategyId::VwapInstitutional => {
+            evaluate_vwap_institutional(idx, candles, indicators, risk, open_pos)
+        }
+        StrategyId::HurstMomentum => {
+            evaluate_hurst_momentum(idx, candles, indicators, params, risk, open_pos)
+        }
         StrategyId::RegimeEnsemble => {
             evaluate_regime_ensemble(idx, candles, indicators, params, risk, open_pos)
         }
@@ -221,7 +260,7 @@ fn evaluate_bb_rsi_reversion(
     if no_freefall && below_mean && band_pierced && rsi_oversold && bullish_stabilization {
         return SignalAction::EnterLong {
             reason: format!(
-                "Oversold bounce: RSI {:.1}, Z-score {:.2}σ near Lower Bollinger ({:.2})",
+                "Oversold bounce: RSI {:.1}, Z-score {:.2}SD near Lower Bollinger ({:.2})",
                 rsi, z, bb_low
             ),
             confidence: 0.74 + (-z - 1.5).clamp(0.0, 0.21),
@@ -335,6 +374,224 @@ fn evaluate_macd_squeeze(
     SignalAction::Hold
 }
 
+fn evaluate_kama_adaptive(
+    idx: usize,
+    candles: &[Candle],
+    indicators: &[IndicatorPoint],
+    risk: &ExecutionRiskConfig,
+    open_pos: Option<&OpenPosition>,
+) -> SignalAction {
+    let c = &candles[idx];
+    let prev_c = &candles[idx - 1];
+    let ind = &indicators[idx];
+    let prev_ind = &indicators[idx - 1];
+
+    let (Some(kama), Some(prev_kama), Some(er)) = (ind.kama, prev_ind.kama, ind.efficiency_ratio)
+    else {
+        return SignalAction::Hold;
+    };
+
+    if open_pos.is_some() {
+        if c.close < kama * 0.992 && kama < prev_kama {
+            return SignalAction::ExitLong {
+                reason: format!(
+                    "KAMA efficiency trend breakdown: Close {:.2} < declining KAMA {:.2} (ER {:.2})",
+                    c.close, kama, er
+                ),
+            };
+        }
+        return SignalAction::Hold;
+    }
+
+    let macro_ok = ind.sma_regime.map(|m| c.close >= m * 0.975).unwrap_or(true);
+    let rsi = ind.rsi.unwrap_or(55.0);
+    let kama_rising = kama > prev_kama;
+    let fresh_reclaim = c.close > kama && (prev_c.close <= prev_kama || er >= 0.45);
+
+    if macro_ok && kama_rising && fresh_reclaim && er >= 0.34 && (48.0..=76.0).contains(&rsi) {
+        return SignalAction::EnterLong {
+            reason: format!(
+                "Kaufman Adaptive trend lock: Close {:.2} > rising KAMA {:.2} (Efficiency Ratio {:.2})",
+                c.close, kama, er
+            ),
+            confidence: (0.72 + er * 0.22).clamp(0.72, 0.94),
+            stop_atr_multiplier: risk.atr_stop_multiplier,
+            target_atr_multiplier: None,
+            trailing_stop: true,
+        };
+    }
+
+    SignalAction::Hold
+}
+
+fn evaluate_vwap_institutional(
+    idx: usize,
+    candles: &[Candle],
+    indicators: &[IndicatorPoint],
+    risk: &ExecutionRiskConfig,
+    open_pos: Option<&OpenPosition>,
+) -> SignalAction {
+    let c = &candles[idx];
+    let prev_c = &candles[idx - 1];
+    let ind = &indicators[idx];
+    let prev_ind = &indicators[idx - 1];
+
+    let (Some(vwap), Some(prev_vwap)) = (ind.rolling_vwap, prev_ind.rolling_vwap) else {
+        return SignalAction::Hold;
+    };
+    let atr = ind.atr.unwrap_or(c.close * 0.015);
+    let z = ind.z_score.unwrap_or(0.0);
+    let rsi = ind.rsi.unwrap_or(52.0);
+
+    if let Some(pos) = open_pos {
+        let bars_held = idx.saturating_sub(pos.entry_bar);
+        if z >= 1.85 || rsi >= 74.0 {
+            return SignalAction::ExitLong {
+                reason: format!(
+                    "Institutional VWAP extension harvest: Z-score +{:.2}SD, RSI {:.1}",
+                    z, rsi
+                ),
+            };
+        }
+        if c.close < vwap - 0.85 * atr && bars_held >= 2 {
+            return SignalAction::ExitLong {
+                reason: format!(
+                    "Lost institutional VWAP support ({:.2}) by > 0.85 ATR",
+                    vwap
+                ),
+            };
+        }
+        return SignalAction::Hold;
+    }
+
+    let macro_ok = ind.sma_regime.map(|m| c.close >= m * 0.94).unwrap_or(true);
+    let touched_vwap = prev_c.low <= prev_vwap * 1.005 || c.low <= vwap * 1.004;
+    let reclaimed_vwap = c.close > vwap && c.close > c.open;
+    let vol_expansion = c.volume <= 0.0 || prev_c.volume <= 0.0 || c.volume >= prev_c.volume * 0.85;
+
+    if macro_ok && touched_vwap && reclaimed_vwap && vol_expansion && (38.0..=67.0).contains(&rsi) {
+        return SignalAction::EnterLong {
+            reason: format!(
+                "Institutional VWAP reclaim: Close {:.2} reclaimed rolling VWAP {:.2} (RSI {:.1})",
+                c.close, vwap, rsi
+            ),
+            confidence: 0.79,
+            stop_atr_multiplier: risk.atr_stop_multiplier.max(1.8),
+            target_atr_multiplier: risk.take_profit_atr_multiplier.or(Some(3.8)),
+            trailing_stop: true,
+        };
+    }
+
+    SignalAction::Hold
+}
+
+fn evaluate_hurst_momentum(
+    idx: usize,
+    candles: &[Candle],
+    indicators: &[IndicatorPoint],
+    params: &StrategyParameters,
+    risk: &ExecutionRiskConfig,
+    open_pos: Option<&OpenPosition>,
+) -> SignalAction {
+    let c = &candles[idx];
+    let ind = &indicators[idx];
+    let hurst = ind.hurst_exponent.unwrap_or(0.50);
+    let half_life = ind.ou_half_life.unwrap_or(24.0);
+
+    if let Some(pos) = open_pos {
+        let bars_held = idx.saturating_sub(pos.entry_bar);
+        if pos.trailing_stop {
+            if hurst < 0.45 && c.close < ind.ema_fast.unwrap_or(c.close) {
+                return SignalAction::ExitLong {
+                    reason: format!(
+                        "Fractal persistence decayed (Hurst {:.2} < 0.45) below Fast EMA",
+                        hurst
+                    ),
+                };
+            }
+            return evaluate_ema_regime(idx, candles, indicators, risk, Some(pos));
+        } else {
+            let max_hold = (half_life.round() as usize).clamp(5, 22);
+            if let Some(bb_mid) = ind.bb_middle {
+                if c.close >= bb_mid {
+                    return SignalAction::ExitLong {
+                        reason: format!(
+                            "Ornstein-Uhlenbeck mean reversion target {:.2} reached (H={:.2})",
+                            bb_mid, hurst
+                        ),
+                    };
+                }
+            }
+            if bars_held >= max_hold {
+                return SignalAction::ExitLong {
+                    reason: format!(
+                        "OU half-life horizon exit ({} bars >= {:.1}B half-life)",
+                        bars_held, half_life
+                    ),
+                };
+            }
+            return SignalAction::Hold;
+        }
+    }
+
+    if hurst >= 0.54 {
+        if let SignalAction::EnterLong {
+            reason,
+            confidence,
+            stop_atr_multiplier,
+            target_atr_multiplier,
+            ..
+        } = evaluate_kama_adaptive(idx, candles, indicators, risk, None)
+        {
+            return SignalAction::EnterLong {
+                reason: format!("[Persistent Fractal H={:.2}] {}", hurst, reason),
+                confidence: (confidence + 0.04).min(0.95),
+                stop_atr_multiplier,
+                target_atr_multiplier,
+                trailing_stop: true,
+            };
+        }
+        if let SignalAction::EnterLong {
+            reason,
+            confidence,
+            stop_atr_multiplier,
+            target_atr_multiplier,
+            ..
+        } = evaluate_donchian_turtle(idx, candles, indicators, risk, None)
+        {
+            return SignalAction::EnterLong {
+                reason: format!("[Persistent Fractal H={:.2}] {}", hurst, reason),
+                confidence: (confidence + 0.03).min(0.94),
+                stop_atr_multiplier,
+                target_atr_multiplier,
+                trailing_stop: true,
+            };
+        }
+    } else if hurst <= 0.47 && half_life <= 35.0 {
+        if let SignalAction::EnterLong {
+            reason,
+            confidence,
+            stop_atr_multiplier,
+            target_atr_multiplier,
+            ..
+        } = evaluate_bb_rsi_reversion(idx, candles, indicators, params, risk, None)
+        {
+            return SignalAction::EnterLong {
+                reason: format!(
+                    "[Anti-Persistent H={:.2}, OU Half-Life {:.1}B] {}",
+                    hurst, half_life, reason
+                ),
+                confidence: (confidence + 0.05).min(0.94),
+                stop_atr_multiplier,
+                target_atr_multiplier,
+                trailing_stop: false,
+            };
+        }
+    }
+
+    SignalAction::Hold
+}
+
 fn evaluate_regime_ensemble(
     idx: usize,
     candles: &[Candle],
@@ -380,6 +637,8 @@ fn evaluate_regime_ensemble(
         return evaluate_bb_rsi_reversion(idx, candles, indicators, params, risk, Some(pos));
     }
 
+    let hurst = ind.hurst_exponent.unwrap_or(0.50);
+
     match ind.regime {
         MarketRegime::TrendingBull => {
             if let SignalAction::EnterLong {
@@ -391,8 +650,35 @@ fn evaluate_regime_ensemble(
             } = evaluate_donchian_turtle(idx, candles, indicators, risk, None)
             {
                 return SignalAction::EnterLong {
-                    reason: format!("[Bull Trend ADX {:.1}] {}", ind.adx.unwrap_or(25.0), reason),
+                    reason: format!(
+                        "[Bull Trend ADX {:.1} · H {:.2}] {}",
+                        ind.adx.unwrap_or(25.0),
+                        hurst,
+                        reason
+                    ),
                     confidence: (confidence + 0.05).min(0.95),
+                    stop_atr_multiplier,
+                    target_atr_multiplier,
+                    trailing_stop,
+                };
+            }
+
+            if let SignalAction::EnterLong {
+                reason,
+                confidence,
+                stop_atr_multiplier,
+                target_atr_multiplier,
+                trailing_stop,
+            } = evaluate_kama_adaptive(idx, candles, indicators, risk, None)
+            {
+                return SignalAction::EnterLong {
+                    reason: format!(
+                        "[Bull Trend ADX {:.1} · H {:.2}] {}",
+                        ind.adx.unwrap_or(25.0),
+                        hurst,
+                        reason
+                    ),
+                    confidence: (confidence + 0.03).min(0.94),
                     stop_atr_multiplier,
                     target_atr_multiplier,
                     trailing_stop,
@@ -453,6 +739,24 @@ fn evaluate_regime_ensemble(
                     trailing_stop,
                 };
             }
+            if hurst >= 0.48 {
+                if let SignalAction::EnterLong {
+                    reason,
+                    confidence,
+                    stop_atr_multiplier,
+                    target_atr_multiplier,
+                    trailing_stop,
+                } = evaluate_vwap_institutional(idx, candles, indicators, risk, None)
+                {
+                    return SignalAction::EnterLong {
+                        reason: format!("[VWAP Accumulation] {}", reason),
+                        confidence,
+                        stop_atr_multiplier,
+                        target_atr_multiplier,
+                        trailing_stop,
+                    };
+                }
+            }
             SignalAction::Hold
         }
         MarketRegime::TrendingBear | MarketRegime::HighVolatility => {
@@ -460,7 +764,7 @@ fn evaluate_regime_ensemble(
                 if rsi <= 24.0 && z <= -2.15 && c.close > c.open {
                     return SignalAction::EnterLong {
                         reason: format!(
-                            "[Defensive Capitulation] Extreme RSI {:.1} & Z {:.2}σ below BB {:.2}",
+                            "[Defensive Capitulation] Extreme RSI {:.1} & Z {:.2}SD below BB {:.2}",
                             rsi, z, bb_low
                         ),
                         confidence: 0.72,

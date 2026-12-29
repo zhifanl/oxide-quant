@@ -60,7 +60,7 @@ export function toggleWatchlistPin(symbol) {
 export function addSymbolToPortfolio(symbol) {
   const clean = String(symbol || "").trim().toUpperCase();
   if (!clean || state.portfolioSymbols.includes(clean)) return;
-  if (state.portfolioSymbols.length >= 8) state.portfolioSymbols.shift();
+  if (state.portfolioSymbols.length >= 10) state.portfolioSymbols.shift();
   state.portfolioSymbols.push(clean);
   notifyStore("portfolio_symbols");
 }

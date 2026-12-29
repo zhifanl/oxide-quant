@@ -73,7 +73,9 @@ export function mountParameterRail(sidebarEl, onRunBacktest) {
           <div class="seg-control" id="tf-group">
             <button type="button" class="seg-item ${state.timeframe === "15m" ? "active" : ""}" data-tf="15m">15m</button>
             <button type="button" class="seg-item ${state.timeframe === "1h" ? "active" : ""}" data-tf="1h">1H</button>
+            <button type="button" class="seg-item ${state.timeframe === "4h" ? "active" : ""}" data-tf="4h">4H</button>
             <button type="button" class="seg-item ${state.timeframe === "1d" ? "active" : ""}" data-tf="1d">1D</button>
+            <button type="button" class="seg-item ${state.timeframe === "1w" ? "active" : ""}" data-tf="1w">1W</button>
           </div>
         </div>
         <div>
@@ -81,7 +83,7 @@ export function mountParameterRail(sidebarEl, onRunBacktest) {
           <div class="seg-control" id="depth-group">
             <button type="button" class="seg-item ${state.limit === 252 ? "active" : ""}" data-limit="252">1Y</button>
             <button type="button" class="seg-item ${state.limit === 400 ? "active" : ""}" data-limit="400">1.6Y</button>
-            <button type="button" class="seg-item ${state.limit === 650 ? "active" : ""}" data-limit="650">2.6Y</button>
+            <button type="button" class="seg-item ${state.limit === 750 ? "active" : ""}" data-limit="750">3Y</button>
           </div>
         </div>
       </div>
@@ -106,7 +108,7 @@ export function mountParameterRail(sidebarEl, onRunBacktest) {
     <div class="rail-section">
       <div class="rail-header">
         <span class="rail-title">Signal Architecture</span>
-        <span class="rail-count">5 Models</span>
+        <span class="rail-count">8 Models</span>
       </div>
       <div class="strategy-list" id="strategy-cards"></div>
       <div class="blueprint-card" id="strategy-blueprint">
@@ -125,9 +127,10 @@ export function mountParameterRail(sidebarEl, onRunBacktest) {
       <div class="mb-10">
         <span class="field-label">Position Sizing Engine</span>
         <div class="seg-control" id="sizing-mode-group">
-          <button type="button" class="seg-item ${state.risk.position_sizing_mode === "atr_risk_parity" ? "active" : ""}" data-sizing="atr_risk_parity">ATR Parity</button>
-          <button type="button" class="seg-item ${state.risk.position_sizing_mode === "volatility_target" ? "active" : ""}" data-sizing="volatility_target">Vol Target</button>
-          <button type="button" class="seg-item ${state.risk.position_sizing_mode === "half_kelly" ? "active" : ""}" data-sizing="half_kelly">Half-Kelly</button>
+          <button type="button" class="seg-item ${state.risk.position_sizing_mode === "atr_risk_parity" ? "active" : ""}" data-sizing="atr_risk_parity">ATR</button>
+          <button type="button" class="seg-item ${state.risk.position_sizing_mode === "volatility_target" ? "active" : ""}" data-sizing="volatility_target">Vol</button>
+          <button type="button" class="seg-item ${state.risk.position_sizing_mode === "half_kelly" ? "active" : ""}" data-sizing="half_kelly">Kelly</button>
+          <button type="button" class="seg-item ${state.risk.position_sizing_mode === "cvar_tail_parity" ? "active" : ""}" data-sizing="cvar_tail_parity">CVaR</button>
         </div>
       </div>
 

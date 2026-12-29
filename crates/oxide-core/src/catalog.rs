@@ -52,7 +52,7 @@ mod tests {
     #[test]
     fn test_engine_catalog_holds_zero_hardcoded_securities() {
         let cat = default_catalog();
-        assert_eq!(cat.strategies.len(), 5);
+        assert_eq!(cat.strategies.len(), 8);
         assert!(
             cat.instruments.is_empty(),
             "Backend engine catalog must hold zero hardcoded stock/fund tickers"

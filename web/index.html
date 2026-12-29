@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=4.3.0" />
+  <link rel="stylesheet" href="./styles.css?v=4.4.0" />
   <script src="./vendor/lightweight-charts.standalone.production.js"></script>
   <script src="./vendor/supabase.min.js"></script>
 </head>
@@ -101,7 +101,7 @@
         </a>
         <a href="/audit" class="nav-tab" data-route="audit" data-hub-vis="quant" id="nav-link-audit" hidden>
           Audit
-          <span class="status-chip pass" id="nav-audit-pill">8/8</span>
+          <span class="status-chip pass" id="nav-audit-pill">12/12</span>
         </a>
 
         <a href="/workspace" class="nav-tab" data-route="workspace" data-hub-vis="investor,advanced,quant" id="nav-link-workspace">
@@ -183,10 +183,14 @@
       </div>
 
       <div class="cmd-filter-bar" id="cmd-universe-tabs">
-        <button type="button" class="filter-pill active" data-univ="ALL">All Live Securities</button>
+        <button type="button" class="filter-pill active" data-univ="ALL">All 12 Categories</button>
         <button type="button" class="filter-pill" data-univ="WATCHLIST">Pinned Watchlist</button>
-        <button type="button" class="filter-pill" data-univ="EQUITIES">Listed Equities</button>
-        <button type="button" class="filter-pill" data-univ="ETF">Exchange-Traded Funds</button>
+        <button type="button" class="filter-pill" data-univ="EQUITIES">All Listed Equities</button>
+        <button type="button" class="filter-pill" data-univ="TECH_SEMI">Tech &amp; Semis</button>
+        <button type="button" class="filter-pill" data-univ="HEALTH_FIN">Healthcare &amp; Financials</button>
+        <button type="button" class="filter-pill" data-univ="CYCLICAL_REAL">Consumer, Energy &amp; REITs</button>
+        <button type="button" class="filter-pill" data-univ="ETF">Equity ETFs</button>
+        <button type="button" class="filter-pill" data-univ="BOND_CMD">Bonds &amp; Commodities</button>
         <button type="button" class="filter-pill" data-univ="MF">Mutual Funds</button>
         <button type="button" class="filter-pill" data-univ="Crypto Spot">Digital Assets (24/7)</button>
       </div>
@@ -217,8 +221,8 @@
         <div class="modal-brand-head">
           <img src="./assets/logo-128.png" alt="OxideQuant Logo" class="modal-logo-img" width="42" height="42" />
           <div>
-            <h2>OxideQuant v4.2 — Modular ES-Router &amp; Live SEC 13F Engine</h2>
-            <p class="card-subtitle">Lazy per-route ES modules, 100% live market discovery, live SEC EDGAR Form 13F-HR XML holdings, and a causal Rust + WebAssembly quant workstation.</p>
+            <h2>OxideQuant v4.4 — Cloudflare Edge Rust-WASM, 10-Category SEC 13F &amp; 8-Model Quant Engine</h2>
+            <p class="card-subtitle">Unified Cloudflare Workers + Static Assets + SQLite Durable Objects, 10 live SEC EDGAR 13F institutional categories with QoQ diffs, 12 asset sectors, 8 causal T+1 Rust quant models, and 12/12 self-auditing mathematical invariants.</p>
           </div>
         </div>
         <button type="button" class="icon-btn" id="btn-close-guide" aria-label="Close modal">
@@ -255,6 +259,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=4.3.0"></script>
+  <script type="module" src="./src/main.js?v=4.4.0"></script>
 </body>
 </html>

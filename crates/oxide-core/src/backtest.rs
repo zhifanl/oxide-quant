@@ -3,7 +3,7 @@ use crate::analytics::{
     compute_rolling_metrics, compute_walk_forward, percentile_sorted, run_monte_carlo_bootstrap,
 };
 use crate::catalog::{infer_sector_for_symbol, lookup_instrument_meta};
-use crate::indicators::build_indicators;
+use crate::indicators::{build_indicators, estimate_hurst_exponent, estimate_ou_half_life};
 use crate::strategies::{evaluate_signal, strategy_catalog};
 use crate::types::{
     AssetSector, BacktestResult, Candle, EquityPoint, ExecutionRiskConfig, IndicatorPoint,
@@ -91,6 +91,25 @@ pub fn calculate_position_size_for_mode(
                 let full_kelly = p_win - ((1.0 - p_win) / payoff_b);
                 let half_kelly_frac = (0.5 * full_kelly).clamp(0.08, 0.95);
                 (equity * half_kelly_frac) / reference_price.max(1e-9)
+            }
+        }
+        PositionSizingMode::CvarTailParity => {
+            if prior_trades.len() < 4 {
+                let risk_dollars = equity * (risk.risk_per_trade_pct / 100.0).clamp(0.001, 0.25);
+                risk_dollars / stop_distance
+            } else {
+                let mut rets: Vec<f64> =
+                    prior_trades.iter().map(|t| t.return_pct / 100.0).collect();
+                rets.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let tail_n = ((rets.len() as f64) * 0.20).ceil() as usize;
+                let worst = &rets[..tail_n.max(1).min(rets.len())];
+                let cvar_loss = (worst.iter().map(|r| (-*r).max(0.005)).sum::<f64>()
+                    / worst.len() as f64)
+                    .clamp(0.008, 0.35);
+                let target_tail_budget =
+                    (risk.risk_per_trade_pct / 100.0).clamp(0.0025, 0.15) * 1.6;
+                let alloc_frac = (target_tail_budget / cvar_loss).clamp(0.06, 0.95);
+                (equity * alloc_frac) / reference_price.max(1e-9)
             }
         }
     };
@@ -728,6 +747,8 @@ pub fn compute_performance_metrics(
         psr_pct,
         dsr_pct,
         sortino_ratio,
+        omega_ratio,
+        tail_ratio,
         beta,
         info_ratio,
         var_95_pct,
@@ -743,19 +764,30 @@ pub fn compute_performance_metrics(
         let std = var.sqrt();
         let ann_vol = std * bars_per_year.sqrt() * 100.0;
 
+        let mut upside_sum = 0.0_f64;
+        let mut downside_sum = 0.0_f64;
         let downside_var = strat_rets
             .iter()
             .map(|&r| {
                 let diff = r - rf_per_bar;
-                if diff < 0.0 {
-                    diff * diff
-                } else {
+                if diff >= 0.0 {
+                    upside_sum += diff;
                     0.0
+                } else {
+                    downside_sum += -diff;
+                    diff * diff
                 }
             })
             .sum::<f64>()
             / m;
         let downside_std = downside_var.sqrt();
+        let omega = if downside_sum > 1e-12 {
+            (upside_sum / downside_sum).clamp(0.0, 9.99)
+        } else if upside_sum > 0.0 {
+            9.99
+        } else {
+            1.0
+        };
 
         let non_ann_sr = if std > 1e-12 {
             (mean_r - rf_per_bar) / std
@@ -788,7 +820,13 @@ pub fn compute_performance_metrics(
             (0.0, 0.0)
         };
 
-        let (psr, dsr) = compute_psr_and_dsr(non_ann_sr, strat_rets.len(), skew, kurt, 5);
+        let (psr, dsr) = compute_psr_and_dsr(
+            non_ann_sr,
+            strat_rets.len(),
+            skew,
+            kurt,
+            StrategyId::all().len(),
+        );
 
         // Beta & Information Ratio vs Asset Buy & Hold
         let bench_var = bench_rets.iter().map(|b| (b - mean_b).powi(2)).sum::<f64>() / m;
@@ -822,13 +860,19 @@ pub fn compute_performance_metrics(
             0.0
         };
 
-        // Historical 95% VaR & CVaR (Expected Shortfall)
+        // Historical 95% VaR, CVaR (Expected Shortfall) & Tail Ratio (|P95| / |P5|)
         let mut sorted_r = strat_rets.clone();
         sorted_r.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let q05 = percentile_sorted(&sorted_r, 0.05);
+        let q95 = percentile_sorted(&sorted_r, 0.95);
         let tail_count = ((sorted_r.len() as f64) * 0.05).ceil() as usize;
         let tail_slice = &sorted_r[..tail_count.max(1).min(sorted_r.len())];
         let cvar = tail_slice.iter().sum::<f64>() / tail_slice.len() as f64;
+        let tail_rat = if q05.abs() > 1e-9 {
+            (q95.abs() / q05.abs()).clamp(0.0, 9.99)
+        } else {
+            1.0
+        };
 
         (
             ann_vol,
@@ -836,6 +880,8 @@ pub fn compute_performance_metrics(
             psr,
             dsr,
             sortino,
+            omega,
+            tail_rat,
             beta_val,
             ir,
             (q05 * 100.0).min(0.0),
@@ -844,7 +890,9 @@ pub fn compute_performance_metrics(
             kurt,
         )
     } else {
-        (0.0, 0.0, 50.0, 50.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        (
+            0.0, 0.0, 50.0, 50.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        )
     };
 
     let calmar_ratio = if max_drawdown_pct > 0.05 {
@@ -852,6 +900,15 @@ pub fn compute_performance_metrics(
     } else {
         0.0
     };
+    let martin_ratio = if ulcer_index > 0.05 {
+        (cagr_pct - risk_free_rate_pct) / ulcer_index
+    } else {
+        0.0
+    };
+
+    let closes_only: Vec<f64> = candles.iter().map(|c| c.close).collect();
+    let hurst_exponent = estimate_hurst_exponent(&closes_only);
+    let half_life_bars = estimate_ou_half_life(&closes_only);
 
     let total_trades = trades.len();
     let wins: Vec<&TradeRecord> = trades.iter().filter(|t| t.net_pnl > 0.0).collect();
@@ -898,6 +955,15 @@ pub fn compute_performance_metrics(
         0.0
     };
 
+    let kelly_fraction_pct = if total_trades >= 3 && avg_loss_pct.abs() > 1e-6 && avg_win_pct > 0.0
+    {
+        let p_w = win_rate_pct / 100.0;
+        let b_payoff = (avg_win_pct / avg_loss_pct.abs()).clamp(0.1, 10.0);
+        ((p_w - (1.0 - p_w) / b_payoff) * 100.0).clamp(-100.0, 100.0)
+    } else {
+        0.0
+    };
+
     PerformanceMetrics {
         total_return_pct: round2(total_return_pct),
         benchmark_return_pct: round2(benchmark_return_pct),
@@ -911,6 +977,12 @@ pub fn compute_performance_metrics(
         deflated_sharpe_pct: dsr_pct,
         sortino_ratio: round2(sortino_ratio),
         calmar_ratio: round2(calmar_ratio),
+        omega_ratio: round2(omega_ratio),
+        martin_ratio: round2(martin_ratio),
+        tail_ratio: round2(tail_ratio),
+        hurst_exponent: round2(hurst_exponent),
+        half_life_bars: round2(half_life_bars),
+        kelly_fraction_pct: round2(kelly_fraction_pct),
         max_drawdown_pct: round2(max_drawdown_pct),
         max_drawdown_duration_bars: max_dd_dur,
         ulcer_index: round2(ulcer_index),

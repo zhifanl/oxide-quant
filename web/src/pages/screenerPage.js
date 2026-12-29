@@ -18,9 +18,16 @@ export function createPageController({ navigateTo }) {
     const tbody = $("screener-tbody");
     const filtered = rep.rows.filter((r) => {
       if (state.screenerUniverseFilter === "EQUITIES") {
-        if (r.universe === "Mutual Funds" || r.universe === "Passive ETFs" || r.universe === "Crypto Spot") {
+        if (
+          r.universe === "Mutual Funds" ||
+          r.universe === "Passive ETFs" ||
+          r.universe === "Bond & Commodity ETFs" ||
+          r.universe === "Crypto Spot"
+        ) {
           return false;
         }
+      } else if (state.screenerUniverseFilter === "Bond & Commodity ETFs") {
+        if (r.universe !== "Bond & Commodity ETFs") return false;
       } else if (state.screenerUniverseFilter !== "ALL" && r.universe !== state.screenerUniverseFilter) {
         return false;
       }
@@ -31,7 +38,7 @@ export function createPageController({ navigateTo }) {
     });
 
     if (!filtered.length) {
-      tbody.innerHTML = `<tr><td colspan="14" class="empty-cell">No scanned securities match the selected filter.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="15" class="empty-cell">No scanned securities match the selected filter.</td></tr>`;
       return;
     }
 
@@ -59,6 +66,7 @@ export function createPageController({ navigateTo }) {
         <td class="num-col">${r.annualized_volatility_pct.toFixed(1)}%</td>
         <td class="num-col">${r.rsi_14.toFixed(1)}</td>
         <td class="num-col">${r.adx_14.toFixed(1)}</td>
+        <td class="num-col">${(r.hurst_exponent ?? 0.5).toFixed(2)}</td>
         <td>${escapeHtml(r.regime_label)}</td>
         <td><span class="badge ${badgeCls}">${escapeHtml(r.signal_badge)}</span></td>
         <td class="num-col ${r.composite_alpha_score >= 0 ? "positive" : "negative"}" style="font-weight:700">${r.composite_alpha_score >= 0 ? "+" : ""}${r.composite_alpha_score.toFixed(1)}</td>
@@ -109,9 +117,10 @@ export function createPageController({ navigateTo }) {
             <div class="card-header">
               <div class="seg-control compact" id="screener-univ-filter">
                 ${[
-                  ["ALL", "All Live"],
+                  ["ALL", "All 12 Categories"],
                   ["EQUITIES", "Listed Equities"],
-                  ["Passive ETFs", "ETFs"],
+                  ["Passive ETFs", "Equity ETFs"],
+                  ["Bond & Commodity ETFs", "Bonds & Commodities"],
                   ["Mutual Funds", "Mutual Funds"],
                   ["Crypto Spot", "Digital Assets"],
                 ]
@@ -134,11 +143,11 @@ export function createPageController({ navigateTo }) {
                   <tr>
                     <th>Rank</th><th>Symbol</th><th>Security &amp; Universe</th>
                     <th class="num-col">Last Price</th><th class="num-col">1D %</th><th class="num-col">20D %</th><th class="num-col">60D %</th>
-                    <th class="num-col">Ann. Vol</th><th class="num-col">RSI 14</th><th class="num-col">ADX 14</th>
+                    <th class="num-col">Ann. Vol</th><th class="num-col">RSI 14</th><th class="num-col">ADX 14</th><th class="num-col">Hurst H</th>
                     <th>Regime</th><th>Signal State</th><th class="num-col">Alpha Score</th><th>Actions</th>
                   </tr>
                 </thead>
-                <tbody id="screener-tbody"><tr><td colspan="14" class="empty-cell">Scanning cross-asset factor universe...</td></tr></tbody>
+                <tbody id="screener-tbody"><tr><td colspan="15" class="empty-cell">Scanning cross-asset factor universe...</td></tr></tbody>
               </table>
             </div>
           </div>

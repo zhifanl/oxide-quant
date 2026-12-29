@@ -196,7 +196,7 @@ export default {
           {
             status: "ok",
             engine: "cloudflare-edge-rust-wasm",
-            version: "4.3.0",
+            version: "4.4.0",
             edge_colo: colo,
             turnstile_sitekey: env.TURNSTILE_SITEKEY || null,
             capabilities: {
@@ -204,6 +204,11 @@ export default {
               websocket_streaming: Boolean(env.BROKER_DO),
               kv_13f_cache: Boolean(env.OXIDE_INTEL_KV),
               turnstile_siteverify: Boolean(env.TURNSTILE_SECRET && env.TURNSTILE_SITEKEY),
+              sec_13f_categories: 10,
+              market_sectors: 12,
+              quant_strategies: 8,
+              factor_disciplines: 10,
+              validation_invariants: 12,
             },
           },
           200,
@@ -441,10 +446,10 @@ export default {
         const { uni, map } = await getLiveUniverseMap(env, ctx);
         const syms =
           Array.isArray(req.symbols) && req.symbols.length > 0
-            ? req.symbols.slice(0, 32)
+            ? req.symbols.slice(0, 48)
             : uni?.screener_symbols?.length > 0
-            ? uni.screener_symbols.slice(0, 28)
-            : Array.from(map.keys()).slice(0, 24);
+            ? uni.screener_symbols.slice(0, 40)
+            : Array.from(map.keys()).slice(0, 36);
 
         const datasets = await Promise.all(
           syms.map((s) => loadEdgeMarketCandles(wasm, s, "1d", 160, 0))
@@ -481,7 +486,7 @@ export default {
               .map((s) => String(s || "").trim().toUpperCase())
               .filter(Boolean)
           )
-        ).slice(0, 8);
+        ).slice(0, 10);
 
         if (uniqueSyms.length < 2) {
           return jsonResponse(

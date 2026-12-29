@@ -11,6 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 pub enum PortfolioAllocationMode {
     #[default]
     InverseVolatility,
+    InverseCvar,
     EqualWeight,
     MomentumTilted,
     MaxSharpe,
@@ -411,6 +412,23 @@ fn compute_target_weights(
         }
         PortfolioAllocationMode::InverseVolatility => {
             let raw: Vec<f64> = standalone_vols.iter().map(|&v| 1.0 / v.max(2.0)).collect();
+            normalize_weights(&raw)
+        }
+        PortfolioAllocationMode::InverseCvar => {
+            let n_total = sleeve_returns[0].len();
+            let train_end = ((n_total as f64 * 0.70).round() as usize).clamp(25, n_total);
+            let raw: Vec<f64> = (0..m)
+                .map(|i| {
+                    let mut rets: Vec<f64> = sleeve_returns[i][1..train_end].to_vec();
+                    rets.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    let tail_n = ((rets.len() as f64) * 0.05).ceil() as usize;
+                    let tail = &rets[..tail_n.max(1).min(rets.len())];
+                    let cvar_loss = (tail.iter().map(|r| (-*r).max(0.002)).sum::<f64>()
+                        / tail.len().max(1) as f64)
+                        .max(0.004);
+                    1.0 / cvar_loss
+                })
+                .collect();
             normalize_weights(&raw)
         }
         PortfolioAllocationMode::MomentumTilted => {

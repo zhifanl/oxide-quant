@@ -39,18 +39,23 @@ export const STRAT_COLORS = {
   bb_rsi_reversion: "#a78bfa",
   donchian_turtle: "#f59e0b",
   macd_squeeze: "#ec4899",
+  kama_adaptive: "#06b6d4",
+  vwap_institutional: "#14b8a6",
+  hurst_momentum: "#f97316",
 };
 
 export const SIZING_LABELS = {
   atr_risk_parity: "ATR Risk Parity",
   volatility_target: "Vol Target",
   half_kelly: "Half-Kelly",
+  cvar_tail_parity: "95% CVaR Parity",
 };
 
 export const ALLOC_LABELS = {
   max_sharpe: "Markowitz Max-Sharpe",
   min_variance: "Global Min-Variance",
   inverse_volatility: "Inverse-Vol Risk Parity",
+  inverse_cvar: "Tail-Risk 95% CVaR Parity",
   momentum_tilted: "Momentum Risk Parity",
   equal_weight: "Equal Weight (1/N)",
   strategy_overlay: "Strategy Sleeve Overlay",
@@ -126,6 +131,12 @@ export const state = {
   remoteSearchLoading: false,
   searchDebounceTimer: null,
   discoveredInstitutions: [],
+  inst13fCategory: "all_recent",
+  inst13fPage: 0,
+  inst13fDays: 365,
+  inst13fLimit: 25,
+  inst13fSort: "recent",
+  inst13fMeta: null,
   trackedInstitutions: loadJsonStorage("oxide_tracked_13f_v4", []),
   selectedInstitutionCik: "",
   active13fReport: null,

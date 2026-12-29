@@ -1,6 +1,8 @@
 use crate::analytics::compute_psr_and_dsr;
 use crate::backtest::{infer_bars_per_year, run_backtest};
-use crate::indicators::{build_indicators, compute_atr, compute_ema, compute_sma};
+use crate::indicators::{
+    build_indicators, compute_atr, compute_ema, compute_kama, compute_sma, estimate_hurst_exponent,
+};
 use crate::stress_scenarios::generate_stress_scenario_candles;
 use crate::types::{
     Candle, EngineValidationReport, ExecutionRiskConfig, StrategyId, StrategyParameters,
@@ -26,6 +28,10 @@ pub fn run_engine_validation_suite() -> EngineValidationReport {
         check_flat_market_convergence(),
         check_asset_class_annualization(),
         check_deflated_sharpe_penalty(),
+        check_kama_efficiency_monotonicity(),
+        check_hurst_regime_discrimination(),
+        check_cvar_var_tail_coherence(),
+        check_omega_gain_loss_identity(),
     ];
 
     let passed_count = checks.iter().filter(|c| c.passed).count();
@@ -377,16 +383,127 @@ fn check_asset_class_annualization() -> ValidationCheckResult {
 }
 
 fn check_deflated_sharpe_penalty() -> ValidationCheckResult {
-    let (psr_1, dsr_5) = compute_psr_and_dsr(0.08, 120, -0.4, 2.0, 5);
-    let passed = dsr_5 < psr_1 && psr_1 <= 100.0 && dsr_5 >= 0.0;
+    let (psr_1, dsr_8) = compute_psr_and_dsr(0.08, 120, -0.4, 2.0, 8);
+    let passed = dsr_8 < psr_1 && psr_1 <= 100.0 && dsr_8 >= 0.0;
 
     ValidationCheckResult {
         id: "deflated_sharpe_multiple_testing".to_string(),
         name: "López de Prado Deflated Sharpe Multiple-Testing Haircut".to_string(),
         category: "Statistical Overfitting".to_string(),
         passed,
-        measured_value: format!("Single-Trial PSR = {psr_1:.1}% -> 5-Trial DSR = {dsr_5:.1}%"),
+        measured_value: format!("Single-Trial PSR = {psr_1:.1}% -> 8-Trial DSR = {dsr_8:.1}%"),
         standard_requirement: "Deflated Sharpe (DSR) must penalize K > 1 strategy selection trials"
+            .to_string(),
+    }
+}
+
+fn check_kama_efficiency_monotonicity() -> ValidationCheckResult {
+    let linear_trend: Vec<f64> = (0..40).map(|i| 100.0 + (i as f64) * 1.5).collect();
+    let chop_noise: Vec<f64> = (0..40)
+        .map(|i| if i % 2 == 0 { 101.5 } else { 98.5 })
+        .collect();
+    let (_, er_trend) = compute_kama(&linear_trend, 10, 2, 30);
+    let (_, er_chop) = compute_kama(&chop_noise, 10, 2, 30);
+    let t_er = er_trend.last().and_then(|x| *x).unwrap_or(0.0);
+    let c_er = er_chop.last().and_then(|x| *x).unwrap_or(1.0);
+    let passed = (t_er - 1.0).abs() < 1e-9 && c_er <= 0.15;
+
+    ValidationCheckResult {
+        id: "kama_efficiency_monotonicity".to_string(),
+        name: "Kaufman Adaptive (KAMA) Efficiency Ratio Separation".to_string(),
+        category: "Signal Processing".to_string(),
+        passed,
+        measured_value: format!(
+            "Monotonic Trend ER = {t_er:.2} vs Alternating Noise ER = {c_er:.2}"
+        ),
+        standard_requirement:
+            "Pure directional drift must yield ER = 1.00; alternating chop <= 0.15".to_string(),
+    }
+}
+
+fn check_hurst_regime_discrimination() -> ValidationCheckResult {
+    let mut persistent = Vec::with_capacity(140);
+    let mut p = 100.0_f64;
+    for i in 0..140 {
+        let wave = ((i as f64) * 0.045).sin() * 0.012 + 0.008;
+        p *= 1.0 + wave;
+        persistent.push(p);
+    }
+    let anti_persistent: Vec<f64> = (0..140)
+        .map(|i| 100.0 + if i % 2 == 0 { 2.4 } else { -2.4 })
+        .collect();
+
+    let h_trend = estimate_hurst_exponent(&persistent);
+    let h_rev = estimate_hurst_exponent(&anti_persistent);
+    let passed = h_trend > 0.58 && h_rev < 0.35 && h_trend > h_rev;
+
+    ValidationCheckResult {
+        id: "hurst_regime_discrimination".to_string(),
+        name: "Rescaled-Range Fractal Hurst Exponent (H) Discrimination".to_string(),
+        category: "Quantitative Time-Series".to_string(),
+        passed,
+        measured_value: format!("Persistent H = {h_trend:.2} vs Anti-Persistent H = {h_rev:.2}"),
+        standard_requirement:
+            "Persistent trend series must yield H > 0.58 and anti-persistent H < 0.35".to_string(),
+    }
+}
+
+fn check_cvar_var_tail_coherence() -> ValidationCheckResult {
+    let bars = generate_stress_scenario_candles("STRESS-REGIME", "1d", 340, 42, 1_765_000_000);
+    let bt = run_backtest(
+        "SYNTH_EQUITY",
+        "1d",
+        "Audit",
+        &bars,
+        StrategyId::RegimeEnsemble,
+        &StrategyParameters::default(),
+        &ExecutionRiskConfig::default(),
+    );
+    let var_loss = bt.metrics.var_95_pct.abs();
+    let cvar_loss = bt.metrics.cvar_95_pct.abs();
+    let passed = cvar_loss + 1e-9 >= var_loss;
+
+    ValidationCheckResult {
+        id: "cvar_var_tail_coherence".to_string(),
+        name: "Expected Shortfall (95% CVaR >= 95% VaR) Tail Coherence".to_string(),
+        category: "Risk Coherence".to_string(),
+        passed,
+        measured_value: format!(
+            "95% CVaR Loss = -{cvar_loss:.2}% >= 95% VaR Loss = -{var_loss:.2}%"
+        ),
+        standard_requirement:
+            "Conditional VaR (Expected Shortfall) loss must dominate quantile VaR".to_string(),
+    }
+}
+
+fn check_omega_gain_loss_identity() -> ValidationCheckResult {
+    let bars = generate_stress_scenario_candles("STRESS-REGIME", "1d", 320, 42, 1_765_000_000);
+    let risk = ExecutionRiskConfig {
+        risk_free_rate_pct: 0.0,
+        ..Default::default()
+    };
+    let bt = run_backtest(
+        "SYNTH_EQUITY",
+        "1d",
+        "Audit",
+        &bars,
+        StrategyId::KamaAdaptive,
+        &StrategyParameters::default(),
+        &risk,
+    );
+    let omega = bt.metrics.omega_ratio;
+    let sr = bt.metrics.sharpe_ratio;
+    let passed = omega.is_finite()
+        && omega >= 0.0
+        && ((sr > 0.05 && omega > 1.0) || (sr < -0.05 && omega < 1.0) || sr.abs() <= 0.05);
+
+    ValidationCheckResult {
+        id: "omega_gain_loss_identity".to_string(),
+        name: "Keating-Shadwick Omega Ratio Gain/Loss Duality".to_string(),
+        category: "Statistical Convention".to_string(),
+        passed,
+        measured_value: format!("Omega = {omega:.2}x | Excess Sharpe = {sr:+.2}"),
+        standard_requirement: "Omega(Rf) > 1.0 iff arithmetic excess return > 0 (Sharpe > 0)"
             .to_string(),
     }
 }
@@ -396,7 +513,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_all_eight_industry_standard_validations_pass() {
+    fn test_all_twelve_industry_standard_validations_pass() {
         let report = run_engine_validation_suite();
         for check in &report.checks {
             assert!(
@@ -406,6 +523,6 @@ mod tests {
             );
         }
         assert!(report.all_passed);
-        assert_eq!(report.total_checks, 8);
+        assert_eq!(report.total_checks, 12);
     }
 }

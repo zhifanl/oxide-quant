@@ -1,121 +1,167 @@
-# OxideQuant v4.3
+# OxideQuant v4.4
 
 <p align="left">
   <img src="./web/assets/logo-128.png" alt="OxideQuant Brand Logo" width="76" height="76" />
 </p>
 
-**100% live, zero-hardcoded Rust + WebAssembly investment research & quantitative trading platform: live 10,000+ SEC EDGAR & exchange security discovery, live SEC Form 13F-HR institutional holdings XML parser, live fundamental & news dossiers, and a causal T+1 Pure Quant Lab backed by Supabase Postgres.**
+**100% live, zero-hardcoded Rust + WebAssembly institutional research & quantitative trading platform: 10,127+ live SEC EDGAR & exchange security discovery across 12 market sectors, 10-category live SEC Form 13F-HR XML holdings & QoQ diff explorer, 10 quantitative factor disciplines, an 8-strategy causal T+1 Pure Quant Lab, and a 24/7 autonomous Cloudflare SQLite Durable Object paper execution desk backed by Supabase Postgres.**
 
 [![Rust Quant CI](https://github.com/zhifanl/oxide-quant/actions/workflows/ci.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/ci.yml)
+[![Cloudflare Edge CI/CD](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-cloudflare.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-cloudflare.yml)
 [![Deploy WASM Terminal](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml)
-[![Cloudflare Edge](https://img.shields.io/badge/Cloudflare_Edge-Workers_%2B_SQLite_DO_%2B_KV-f38020?style=flat&logo=cloudflare)](https://oxide-quant.zhifanli2000.workers.dev/)
-[![Live Demo](https://img.shields.io/badge/GitHub_Pages-Rust_%2B_WebAssembly-2563eb?style=flat&logo=webassembly)](https://zhifanl.github.io/oxide-quant/)
+[![Cloudflare Edge](https://img.shields.io/badge/Cloudflare_Edge-Workers_%2B_Rust_WASM_%2B_SQLite_DO-f38020?style=flat&logo=cloudflare)](https://oxide-quant.zhifanli2000.workers.dev/)
+[![Live Mirror](https://img.shields.io/badge/GitHub_Pages-Static_Rust_WASM-2563eb?style=flat&logo=webassembly)](https://zhifanl.github.io/oxide-quant/)
 [![Database](https://img.shields.io/badge/Cloud_DB-Supabase_Postgres_%2B_RLS-16a34a?style=flat)](./supabase/migrations/20261229013800_user_tracked_institutions.sql)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-> ### **[Launch on Cloudflare Edge (Workers + Rust-WASM + 24/7 SQLite DO)](https://oxide-quant.zhifanli2000.workers.dev/)** · **[GitHub Pages Mirror](https://zhifanl.github.io/oxide-quant/)**
-> *Strictly zero hardcoded stock catalogs, investor names, model picks, or bundled historical candle snapshots. Every symbol universe, search result, OHLCV bar series, fundamental ratio, headline catalyst, and institutional SEC Form 13F-HR portfolio streams live on demand—identical across both the Native Axum Rust Server and Static Browser WebAssembly.*
+> ### **[Launch Live on Cloudflare Edge](https://oxide-quant.zhifanli2000.workers.dev/)** · **[GitHub Pages Static WASM Mirror](https://zhifanl.github.io/oxide-quant/)**
+> *Strictly zero hardcoded stock catalogs, fund sponsors, institution CIKs, named gurus, or bundled candle snapshots. Every security universe, symbol search, split/dividend-adjusted OHLCV series, fundamental ratio, news headline, and SEC Form 13F-HR institutional portfolio streams live on demand—executing identically across Cloudflare Edge V8 WebAssembly, Browser WebAssembly, and the Native Tokio/Axum Rust Server.*
 
 ---
 
-## Zero-Hardcoded Live Data & Institutional Architecture
+## Why We Built OxideQuant This Way
 
-- **Live Market Universe & Global Symbol Search (`supabase/functions/live-intel`)**:
-  - Indexes **10,127+ live SEC-listed equities** directly from `www.sec.gov/files/company_tickers_exchange.json`.
-  - Discovers and liquidity-ranks live **Exchange-Traded Funds (`ETF`)** and **Open-End Mutual Funds (`FUND`)** via live symbology and quote telemetry (`symlookup.cnbc.com` + `quote.cnbc.com`).
-  - Discovers live top-volume **24/7 Digital Asset pairs** from `data-api.binance.vision/api/v3/ticker/24hr`.
-- **Live U.S. SEC EDGAR Form 13F-HR Institutional Holdings Parser (`/institutions`)**:
-  - Searches any active institutional investment manager, hedge fund, family office, conglomerate, or 10-digit SEC CIK live via SEC EDGAR full-text & submissions indices (`efts.sec.gov` + `data.sec.gov/submissions`).
-  - Downloads and aggregates the filer's latest official **Form 13F-HR `informationTable` XML** from `www.sec.gov/Archives/edgar/data/...`, resolves CUSIPs/issuers to live trading symbols, enriches positions with live quotes and forward P/E & ROE ratios, computes an **Empirical 13F Portfolio Factor Fingerprint**, and supports 1-click import into **Portfolio Studio** plus cloud pinning in `public.user_tracked_institutions`.
-- **Live Split/Dividend-Adjusted OHLCV, Fundamentals & News Catalysts**:
-  - Streams live adjusted equity/ETF/mutual-fund bars (`ts-api.cnbc.com`, optional Twelve Data BYOK), live 24/7 crypto bars (`data-api.binance.vision`, `api.exchange.coinbase.com`), live fundamental valuation/margin/ROE/calendar snapshots (`quote.cnbc.com`), and live news feeds (`api.queryly.com` + `api.rss2json.com`).
+### 1. Why Cloudflare?
+
+Traditional hobbyist quant platforms split into awkward extremes: either a static frontend with no server-side caching, bot protection, or background execution, or an expensive always-on VPS container that idles 95% of the day. Cloudflare's edge stack lets OxideQuant run a full institutional-grade architecture globally at **\$0/month on the Workers Free Plan**:
+
+- **Unified Workers + Static Assets (`cloudflare.config.ts`)**: Serves the compiled frontend and WebAssembly bundle (`./dist`) from 330+ global edge PoPs with native SPA deep-link routing (`notFoundHandling: "single-page-application"`, returning HTTP `200` on `/investor/:symbol`, `/institutions`, `/portfolio`, `/terminal/:symbol`) while routing `/api/*` directly to our edge Worker (`runWorkerFirst: ["/api/*"]`) on the exact same origin—zero CORS preflight latency.
+- **Edge V8 Rust-WASM Compute (`cloudflare/worker.mjs` + `wasmEngine.mjs`)**: Instantiates `oxide_wasm_bg.wasm` directly inside Cloudflare V8 isolates with sub-millisecond cold starts, running 8-strategy walk-forward optimization, fractal Hurst/Ornstein-Uhlenbeck telemetry, and 95% CVaR portfolio solvers close to the user.
+- **2-Tier Edge Cache + Workers KV for SEC EDGAR Rate-Limit Discipline (`OXIDE_INTEL_KV`, `cloudflare/marketData.mjs`)**: The U.S. SEC EDGAR API enforces strict fair-access rate limits (`<= 10 requests/second`) and serves multi-megabyte `informationTable` XML files. Caching parsed 13F QoQ portfolios in Workers KV (`24h` TTL) paired with per-colo `caches.default` (`1h` TTL) reduces repeat 13F queries from ~1.8 seconds of XML parsing to **<10 ms** (`X-Oxide-Edge-Cache: HIT-EDGE-CACHE` / `HIT-KV`) while protecting upstream SEC endpoints.
+- **24/7 Stateful Paper Execution via SQLite Durable Objects (`cloudflare/brokerDO.mjs`)**: Standard serverless functions are stateless and die after each HTTP response. By assigning each trading desk to a deterministic **SQLite-backed Durable Object** (`env.BROKER_DO.getByName(deskId)`), OxideQuant persists cash, open positions, ratcheting ATR stops, rolling OHLCV bars, and trade ledgers in zero-latency local SQLite, wakes itself 24/7 via Durable Object `setAlarm()` + a 5-minute Cron Trigger watchdog (`*/5 * * * *`), and streams live snapshots to connected browsers via **WebSocket Hibernation** (`/api/live/ws`).
+- **Defense-in-Depth Edge Security (`Turnstile` + Strict Security Headers)**: Protects account sign-up and OTP flows via server-side Cloudflare Turnstile `siteverify` (`POST /api/turnstile/verify` enforcing `success`, `action`, and allowed `hostname`) alongside strict CSP (`script-src 'self' 'wasm-unsafe-eval'`, zero `'unsafe-inline'` scripts), HSTS preload, `X-Frame-Options: DENY`, and `Permissions-Policy`.
+
+### 2. Why This Tri-Runtime, Single-Core Architecture?
+
+Most quantitative web apps re-implement indicators in JavaScript for the browser and Python/Rust for the backend, creating subtle numerical drift between charts, backtests, and live paper orders. OxideQuant enforces a **Single Source of Quantitative Truth**:
+
+```mermaid
+flowchart TD
+    Core["oxide-core (Pure Rust Crate: Zero I/O, Deterministic Math)"]
+    Wasm["oxide-wasm (wasm-bindgen FFI)"]
+    Browser["Browser WebAssembly (Offline-Capable Client Compute)"]
+    Edge["Cloudflare Worker V8 Isolate (/api/* + SQLite Durable Object)"]
+    Native["oxide-server (Multi-Threaded Tokio + Axum Native Binary)"]
+    SecFeeds["Live Upstream Feeds (SEC EDGAR 13F XML, CNBC Adjusted Bars, Binance/Coinbase)"]
+    Supabase["Supabase Postgres + Auth + RLS (Watchlists, 13F Pins, Portfolios, Ledger)"]
+
+    Core --> Wasm
+    Core --> Native
+    Wasm --> Browser
+    Wasm --> Edge
+    SecFeeds --> Edge
+    SecFeeds --> Native
+    Browser <--> Edge
+    Browser <--> Supabase
+```
+
+- **`crates/oxide-core`** contains **100% of the quantitative math** with zero network or filesystem dependencies.
+- **`crates/oxide-wasm`** compiles `oxide-core` to compact WebAssembly (`opt-level = "z"`, `lto = "thin"`) consumed by **both** the Cloudflare Edge Worker (`cloudflare/wasmEngine.mjs`) and the browser fallback engine (`web/src/services/engine.js`).
+- **`crates/oxide-server`** links `oxide-core` natively into a modular Tokio/Axum server with multi-desk WebSocket actors (`DeskRegistry`), lock-free atomic telemetry (`/api/metrics`), gzip compression, and native SEC EDGAR 13F caching—ideal for self-hosted Docker or local CLI research.
+- **Supabase Postgres + Row-Level Security (`supabase/migrations/`)** handles user identity, magic-link/OTP sessions, named watchlists, pinned 13F institutions, saved portfolio allocations, and cloud paper-broker backup without coupling user state to any single compute node.
+
+### 3. Where Our Inspiration Comes From
+
+Before designing `v4.4`, we audited the leading open-source Rust quantitative trading ecosystems and institutional finance literature, adopting their strongest engineering ideas:
+
+| Inspiration Source | Key Architectural & Quantitative Lesson Adopted in OxideQuant |
+| :--- | :--- |
+| **[NautilusTrader](https://github.com/nautechsystems/nautilus_trader)** (`nautechsystems/nautilus_trader`) | **Research-to-Live Execution Parity**: Identical domain types, indicator pipelines, position-sizing engines (`calculate_position_size_for_mode`), and microstructure friction models drive both historical backtesting (`backtest.rs`) and live forward paper execution (`broker.rs`), eliminating research-vs-production code divergence. |
+| **[Barter-rs](https://github.com/barter-rs/barter-rs)** (`barter-rs/barter-rs`) | **Modular Event-Driven Actor & WebSocket Topology**: Replaced monolithic server state with a multi-desk concurrent actor registry (`DeskRegistry` in `oxide-server/src/state.rs` & `ws_broker.rs`, mirrored on Cloudflare by per-desk `AutonomousBrokerDO` actors) broadcasting real-time state over `tokio::sync::broadcast` / WebSocket Hibernation. |
+| **[RustQuant](https://github.com/avhz/RustQuant)** (`avhz/RustQuant`) | **Fractal Regime & Tail-Risk Mathematics**: Added multi-scale Rescaled Range ($R/S$) **Hurst Exponent ($H$)** persistence estimation, **Ornstein-Uhlenbeck ($OU$) AR(1) mean-reversion half-life**, **Historical 95% Value-at-Risk ($VaR_{95}$) & Expected Shortfall ($CVaR_{95}$)**, and **Omega / Martin (Ulcer) / Tail Ratios**. |
+| **[HFTBacktest](https://github.com/nkaz001/hftbacktest)** (`nkaz001/hftbacktest`) | **Microstructure Friction & Queue/Fill Conservatism**: Explicit gross-to-net cost decomposition (exchange fee + half-spread + linear slippage + **Almgren-Chriss square-root volume participation impact**) and pessimistic intrabar `Low <= Stop` before `High >= Target` tie-breaking. |
+| **Marcos López de Prado** (*Advances in Financial Machine Learning*) & **Perry Kaufman** (*Trading Systems and Methods*) | **Deflated Sharpe Ratio (DSR)** penalizing for multiple-testing trials across our 8-model suite, **70% In-Sample / 30% Unseen Out-of-Sample Walk-Forward Optimization**, and **Kaufman Efficiency-Ratio Adaptive Moving Average (`KAMA`)**. |
+
+### 4. Why Rust — and Why the Rust Quantitative Engine Works This Way
+
+- **Why Rust for Quantitative Finance**:
+  1. **Deterministic Latency & Zero GC Pauses**: Grid-searching 54 parameter combinations x 400+ bars or bootstrapping 250 Monte Carlo equity paths requires millions of inner-loop floating-point operations with zero garbage-collection stalls.
+  2. **Compile-Time Memory & Concurrency Safety**: Strict ownership and `Send + Sync` guarantees prevent shared-mutable-state bugs across concurrent multi-desk WebSocket actors in `oxide-server`.
+  3. **First-Class WebAssembly Target**: Rust compiles to a self-contained ~230 KB `wasm32-unknown-unknown` binary that runs identically inside Chrome/Safari and Cloudflare Workers V8 isolates.
+
+- **Why `oxide-core` Works This Way (Non-Negotiable Quantitative Invariants)**:
+  1. **Strict `0..=t` Point-in-Time Causality**: Every indicator (`EMA`, Wilder `RMA` RSI/ATR/ADX, Bollinger Bandwidth squeeze, `KAMA` efficiency ratio, rolling `VWAP`, rolling `Hurst` $R/S$, and `OU` half-life) is computed strictly from bars `0..=t`. Our automated audit suite (`validation.rs`) mathematically verifies **prefix invariance**: mutating future bars `t+1..N` produces `0.0` bit-level difference in all signals and indicators up to bar `t`.
+  2. **Causal `T+1` Next-Bar-Open Execution**: Signals emitted at `Bar[T].close` never fill at `Bar[T].close` (the #1 source of fake backtest alpha). Instead, `oxide-core` queues a `PendingOrder` that executes at `Bar[T+1].open` plus commission, half-spread, slippage, and Almgren-Chriss square-root market impact:
+     $$\text{Impact}_{\text{bps}} = \gamma \cdot \sigma_{\text{bar}} \cdot \sqrt{\frac{Q_{\text{order}}}{V_{\text{bar}}}} \times 10^{4}$$
+  3. **Overnight Gap-Through-Stop & Pessimistic Intrabar Realism**: If `Bar[T+1].open` gaps below an active stop-loss, the exit fills realistically at the gapped `Open` (plus adverse slippage), never at the Theoretical Stop price. When both `Stop` and `Take-Profit` fall inside the same bar's `[Low, High]` range, the engine pessimistically assumes `Stop` was hit first.
+  4. **Orthogonal 8-Strategy & 4-Sizing Architecture**:
+     - **8 Causal Alpha Models (`strategies.rs`)**: `Adaptive Regime Ensemble`, `Dual EMA + Macro Regime`, `Bollinger + RSI Reversion`, `Donchian ATR Breakout`, `MACD Volatility Squeeze`, `Kaufman Adaptive (KAMA) Trend`, `Rolling VWAP Institutional Reclaim`, and `Fractal Hurst & OU Regime Filter`.
+     - **4 Position-Sizing Engines (`backtest.rs` & `broker.rs`)**: `ATR Risk-Parity`, `Target Annualized Volatility`, `Empirical Half-Kelly`, and `Tail-Risk 95% CVaR Parity`.
+     - **7 Multi-Asset Portfolio Solvers (`portfolio.rs`)**: `Markowitz Max-Sharpe (Ledoit-Wolf Shrinkage)`, `Global Minimum-Variance`, `Volatility Risk-Parity`, `95% CVaR Tail-Risk Parity`, `Equal-Weight`, `Momentum-Tilted`, and `Custom Sleeve Weights`.
+  5. **Self-Verifying 12/12 Mathematical Invariant Suite (`validation.rs`)**: Continuously verifies strict causality, `T+1` fill timing, capital accounting conservation, zero-commission friction monotonicity, Almgren-Chriss convex market impact, pessimistic intrabar stop priority, overnight gap-through-stop fills, drawdown circuit-breaker halting, `KAMA` efficiency monotonicity, fractal Hurst regime discrimination ($H_{\text{trend}} > H_{\text{mean-rev}}$), coherent tail risk ($CVaR_{95} \ge VaR_{95} \ge 0$), and Omega gain/loss accounting identity.
 
 ---
 
-## Progressive Experience Modes (Zero Clutter)
+## Broad, Zero-Hardcoded Live Market & SEC 13F Coverage
 
-OxideQuant separates workflows into three progressive experience modes controlled from the top header and persisted in `public.user_preferences`:
-
-### 1. Investor Hub (Default Mode — Everyday Investors)
-- **`/investor/:symbol` — Live Ticker Research Dossier (`investor_hub.rs`)**: Synthesizes live fundamentals (Market Cap, Trailing & Forward P/E, Implied Forward EPS Growth %, GARP PEG Ratio, Gross/Net Margin, ROE, Debt/Equity, Dividend Yield, Beta, 52-Week range bar, Next Earnings Date), 50D/120D primary trend lines, ATR-calibrated **Actionable Price Zones**, and **Live News & Catalyst Sentiment** into **5 Letter Grades (`A+` to `F`)** and an overall conviction rating.
-- **`/institutions` — Live Institutional SEC 13F Filings & 6 Factor Disciplines (`skills/live-sec-13f-factors/SKILL.md`)**: Combines the live SEC EDGAR Form 13F-HR XML explorer with **6 pure mathematical factor disciplines** (*Quality Moat & Capital Efficiency*, *Macro Trend & Earnings Acceleration*, *GARP Valuation*, *Rate-of-Change Momentum Inflection*, *Operating-Margin Compounding*, and *Correlation & Volatility Diversification*) and live-screened market matches.
-- **`/ideas` — Live Discovered Market Opportunities**: Real-time ranked cards across Live Listed Equities, Live Open-End Mutual Funds, and Live ETFs & Digital Assets.
-- **`/workspace` & `/auth` — Watchlists, Tracked 13F Institutions, Saved Portfolios & Supabase Cloud Account**.
-
-### 2. Advanced Mode (1-Click Header Toggle ON)
-- **`/screener` — Live Cross-Sectional Multi-Factor Screener (`screener.rs`)**: Batch-scans live-discovered securities on risk-adjusted momentum, Wilder RSI/ADX, Bollinger Bandwidth Squeeze coils, and regime conviction.
-- **`/portfolio` — Multi-Asset Portfolio & Markowitz Studio (`portfolio.rs`)**: Regularized **Markowitz Max-Sharpe (Tangency)**, **Global Minimum-Variance**, and **Risk-Parity** solvers with rebalancing turnover friction and Pearson correlation matrix across any live symbols or imported SEC 13F sleeves.
-
-### 3. Pure Quant Lab (Dedicated Systematic Workstation)
-- **`/terminal/:symbol` — Causal T+1 Backtest Workstation**: Strict `Bar[T+1].open` execution, collapsible parameter rail, ATR Parity / Volatility-Target / Half-Kelly sizing, rubber-band drag-to-zoom, synchronized multi-pane charts, monthly returns heatmap, and interactive trade blotter.
-- **`/research` — Walk-Forward Optimizer, Friction Attribution & Alpha Lab (`optimizer.rs`)**: 5-Strategy Matrix, 54-grid **70% In-Sample -> 30% Unseen Out-of-Sample** optimizer, **Gross-to-Net Execution Friction & Break-Even Capacity Attribution**, **Empirical Trade Return Distribution Histogram**, 3x3 parameter sensitivity plateau, and 250-path bootstrapped Monte Carlo fan.
-- **`/broker` — 24/7 Autonomous Forward Paper Execution Desk (`broker.rs` + `cloudflare/brokerDO.mjs`)**: Runs 24/7 on Cloudflare's edge inside a **SQLite-backed Durable Object** (`AutonomousBrokerDO`) with **WebSocket Hibernation** real-time streaming, Durable Object Alarms, a 5-minute Cron Watchdog (`*/5 * * * *`), live exchange spot quote ingestion, and Supabase Postgres ledger persistence.
-- **`/audit` — 8-Check Mathematical & Microstructure Invariant Suite (`validation.rs`)**.
+- **10,127+ Live Securities Indexed Across 12 Granular Market Categories (`cloudflare/secEdgar.mjs`)**:
+  - Indexes the live SEC listed-company registry (`www.sec.gov/files/company_tickers_exchange.json`), live CNBC ETF & Open-End Mutual Fund symbology/liquidity feeds (`symlookup.cnbc.com` + `quote.cnbc.com`), and live top-volume 24/7 digital assets (`data-api.binance.vision`) across **12 categories**: *Broad & Thematic ETFs*, *Fixed Income, Treasury & Commodity ETFs*, *Open-End Mutual Funds*, *Semiconductors & AI Hardware*, *Software & IT Services*, *Healthcare, Biotech & MedTech*, *Financials, Banks & Capital Markets*, *Consumer Discretionary & Staples*, *Industrials, Aerospace & Energy*, *Media, Telecom & Utilities*, *Real Estate (REITs) & Materials*, and *Digital Assets (24/7)*.
+- **10-Category Live SEC EDGAR Form 13F-HR Explorer + QoQ Diff (`/institutions`)**:
+  - Faceted live discovery across **10 institutional filer categories** (*All Live 13F Filers*, *Global Asset Managers*, *Multi-Strategy & Hedge Funds*, *Quantitative & Systematic*, *Pensions & Sovereign Boards*, *Endowments & Foundations*, *Banks & Insurance*, *Wealth & Family Offices*, *Venture & Sector Specialists*, and *13F-HR/A Restatements*) with pagination (`Load More Filers`), customizable filing windows (`90D`, `365D`, `3Y`), Top-10/25/40 holdings depth, **Quarter-over-Quarter share-count diffing (`NEW_BUY`, `ADDED`, `TRIMMED`, `HELD`)**, separate `CALL`/`PUT` option position counts, and **Herfindahl-Hirschman Index (`HHI`)** concentration analytics.
+- **10 Pure Quantitative Factor Disciplines (`investor_hub.rs`)**:
+  - Evaluates every live ticker and 13F portfolio across 10 mathematical factor frameworks: *Quality Moat & Capital Efficiency*, *Deep Value & Margin of Safety*, *Growth at a Reasonable Price (GARP)*, *Macro Trend & Earnings Acceleration*, *Rate-of-Change Momentum Inflection*, *Operating-Margin Compounding*, *Shareholder Yield & Cash-Flow Income*, *Low-Volatility & Correlation Diversification*, *Statistical Contrarian Mean-Reversion*, and *Multi-Asset Risk-Parity & Tail Resilience*.
 
 ---
 
-## Cloudflare Free-Tier Edge Architecture (`cloudflare/` & `cloudflare.config.ts`)
-
-OxideQuant deploys as a unified full-stack Cloudflare Worker (`https://oxide-quant.zhifanli2000.workers.dev/`) at \$0/month on the Workers Free Plan:
-
-- **Workers Static Assets + Native SPA Deep-Link Routing**: Serves `./dist` globally with `notFoundHandling: "single-page-application"` (returning true HTTP `200` on deep links like `/investor/SPY`, `/institutions`, `/portfolio`, `/terminal/BTC-USD`) and `runWorkerFirst: ["/api/*"]`.
-- **Edge Rust-WASM Quantitative `/api/*` Compute (`cloudflare/worker.mjs` + `wasmEngine.mjs`)**: Executes `oxide-core` (`oxide_wasm_bg.wasm`) directly inside Cloudflare V8 isolates across 300+ global edge locations.
-- **2-Tier Workers Edge Cache + Workers KV (`OXIDE_INTEL_KV`, `cloudflare/marketData.mjs`)**: Caches parsed SEC EDGAR Form 13F-HR XML holdings (`24h` KV TTL) and the 10,127+ SEC ticker registry (`15m` KV TTL, warmed every 5 minutes via Cron Trigger) with `X-Oxide-Edge-Cache` telemetry (`HIT-EDGE-CACHE`, `HIT-KV`, `MISS`).
-- **24/7 Autonomous SQLite Durable Object Paper Broker (`cloudflare/brokerDO.mjs`)**: Per-desk deterministic Durable Object (`env.BROKER_DO.getByName(deskId)`) storing account cash, open position, ratcheting ATR stop, rolling candles, and closed trades in zero-latency SQLite, ticking 24/7 via `setAlarm()` + `*/5 * * * *` Cron Watchdog and pushing live updates over WebSockets (`/api/live/ws`).
-- **Cloudflare Turnstile + Strict Edge Security Headers (`web/_headers`)**: Protects `/auth` sign-up and OTP flows via canonical server-side `siteverify` (`POST /api/turnstile/verify`), alongside strict CSP (`'wasm-unsafe-eval'`, no `'unsafe-inline'` scripts), HSTS, `X-Frame-Options: DENY`, and `Permissions-Policy`.
-
----
-
-## Modular ES-Module & Per-Route Router Architecture (`web/src/`)
-
-Instead of a monolithic JS bundle or all-routes-in-one DOM, the frontend uses a declarative **History API lazy router (`web/src/router.js`)** that dynamically `import()`s, mounts (`controller.mount(outlet)`), and cleanly unmounts (`controller.unmount()`) individual per-route page modules into `#route-outlet`:
+## Repository & Modular Architecture
 
 ```text
-web/
-├── index.html                      # Slim shell chrome + #route-outlet
-└── src/
-    ├── main.js                     # Application bootstrapper
-    ├── router.js                   # Lazy dynamic-import History API URL router
-    ├── store.js                    # Reactive state & localStorage persistence
-    ├── utils/format.js             # Formatting, palette & DOM helpers
-    ├── services/
-    │   ├── liveIntel.js            # Live SEC/CNBC/Binance discovery & 13F client
-    │   ├── engine.js               # Dual Native Rust /api/* & Rust-WASM bridge
-    │   └── cloudSync.js            # Supabase Auth & Postgres RLS sync
-    ├── charts/
-    │   ├── theme.js                # TradingView Lightweight Charts v5 theme
-    │   ├── gestures.js             # Rubber-band drag-to-zoom & 2-finger pinch
-    │   ├── canvases.js             # Monte Carlo fan, PnL histogram & friction drag
-    │   └── terminalCharts.js       # Multi-pane synchronized price & equity charts
-    ├── components/
-    │   ├── shell.js                # Mode switcher, watchlist bar & Docs modal
-    │   ├── commandModal.js         # Cmd+K 10,000+ live security & sponsor search
-    │   └── parameterRail.js        # Collapsible quant parameter rail (/terminal)
-    └── pages/                      # Lazy-loaded per-URL page controllers
-        ├── investorPage.js         # /investor/:symbol
-        ├── institutionsPage.js     # /institutions (alias /masters)
-        ├── ideasPage.js            # /ideas
-        ├── screenerPage.js         # /screener
-        ├── portfolioPage.js        # /portfolio
-        ├── terminalPage.js         # /terminal/:symbol
-        ├── researchPage.js         # /research
-        ├── brokerPage.js           # /broker
-        ├── workspacePage.js        # /workspace
-        ├── auditPage.js            # /audit
-        └── authPage.js             # /auth
+oxide-quant/
+├── cloudflare.config.ts            # Official Cloudflare `cf` v1.4 typed Worker + DO + KV config
+├── cloudflare/
+│   ├── worker.mjs                  # Edge API router, Turnstile siteverify, CSP/HSTS, Cron handler
+│   ├── brokerDO.mjs                # 24/7 SQLite Durable Object + WebSocket Hibernation paper desk
+│   ├── secEdgar.mjs                # 10-category live SEC 13F XML + QoQ diff + 12-sector discovery
+│   ├── marketData.mjs              # 2-tier Edge Cache + Workers KV OHLCV/fundamentals/news layer
+│   └── wasmEngine.mjs              # V8-isolate Rust-WASM loader
+├── crates/
+│   ├── oxide-core/                 # Pure Rust quant engine (8 strategies, 10 disciplines, 12 checks)
+│   ├── oxide-wasm/                 # WebAssembly bindings for Browser & Cloudflare Workers
+│   └── oxide-server/               # Modular native Tokio + Axum server
+│       └── src/
+│           ├── main.rs             # HTTP/WS router, /api/metrics, graceful shutdown & CLI benchmark
+│           ├── state.rs            # Multi-desk actor supervisor (`DeskRegistry`) & TTL JSON cache
+│           ├── ws_broker.rs        # Native Axum WebSocket streaming & control handlers
+│           ├── sec_edgar.rs        # Standalone native Rust SEC EDGAR 13F-HR XML + QoQ parser
+│           ├── market_provider.rs  # Multi-timeframe (`15m`..`1w`) adjusted OHLCV & news ingestion
+│           ├── middleware.rs       # Edge-parity CSP/HSTS headers & microsecond latency telemetry
+│           └── assets.rs           # SPA deep-link static asset fallback server
+├── web/
+│   ├── index.html                  # Slim shell chrome + #route-outlet
+│   ├── _headers                    # Cloudflare Workers Static Assets security & cache rules
+│   └── src/                        # Lazy per-route ES-module SPA (`router.js`, `pages/*`, `charts/*`)
+├── supabase/
+│   ├── migrations/                 # Postgres schema + strict Row-Level Security (`auth.uid()`)
+│   └── functions/live-intel/       # Deno Edge Function mirror for static GitHub Pages deployments
+└── scripts/
+    ├── build-wasm.sh               # Builds Rust -> `wasm32-unknown-unknown` + `./dist` bundle
+    └── deploy-cloudflare.mjs       # Zero-dependency Cloudflare Direct Upload + live smoke verifier
 ```
 
 ---
 
-## Quick Start
+## 1-Click Git Auto-Deploy & Cloudflare CI/CD
 
-### 1. Native Rust Server + Live Multi-Hub Web Application
+Both automated Cloudflare deployment pipelines are pre-configured and committed in this repository:
+
+### Option A: Native Cloudflare Workers Builds + Automatic PR Previews
+- Uses [`cloudflare.config.ts`](./cloudflare.config.ts) and [`package.json`](./package.json) (`npm run build:wasm`, `npm run deploy:cloudflare`, `npm run preview:cloudflare`).
+- A scoped Cloudflare Workers Build Token (**`OxideQuant Workers Builds CI`**) is pre-provisioned on the Cloudflare account.
+- **1-Click Activation**: Open **Cloudflare Dashboard -> Workers & Pages -> `oxide-quant` -> Settings -> Build -> Connect Git repository**, select `zhifanl/oxide-quant`, and approve Cloudflare's GitHub OAuth prompt once. Every push to `main` deploys to production and every Pull Request receives an isolated Preview URL (`https://<branch>-oxide-quant.zhifanli2000.workers.dev`).
+
+### Option B: GitHub Actions Edge Pipeline (`.github/workflows/deploy-cloudflare.yml`)
+- On every push and Pull Request, [`.github/workflows/deploy-cloudflare.yml`](./.github/workflows/deploy-cloudflare.yml) compiles `oxide-core` to `wasm32-unknown-unknown`, syntax-checks every Worker and frontend ES module (`npm run check:syntax`), and—when `CLOUDFLARE_API_TOKEN` is stored in **GitHub Repository Settings -> Secrets and variables -> Actions**—runs [`scripts/deploy-cloudflare.mjs`](./scripts/deploy-cloudflare.mjs) to upload static assets, Workers modules, SQLite Durable Object bindings, and `*/5 * * * *` Cron schedules, followed by a live `/api/health` and `12/12` `/api/validate` smoke audit published directly to `$GITHUB_STEP_SUMMARY`.
+
+---
+
+## Local Quick Start & Verification
+
+### 1. Run Native Multi-Desk Rust Server (`http://127.0.0.1:3030`)
 ```bash
 cargo run -p oxide-server --release
 ```
-Open **http://127.0.0.1:3030**.
 
-### 2. Headless CLI Live Benchmark & 8-Check Invariant Audit
+### 2. Run Headless CLI 8-Strategy Live Benchmark & 12-Point Invariant Audit
 ```bash
 # Omit --symbol to auto-discover the top live market symbol, or pass any live ticker:
 cargo run -p oxide-server --release -- --cli --timeframe 1d --limit 400
@@ -123,11 +169,11 @@ cargo run -p oxide-server --release -- --cli --timeframe 1d --limit 400
 
 ### 3. Build Static Rust + WebAssembly Bundle (`./dist`)
 ```bash
-./scripts/build-wasm.sh
-python3 -m http.server 8080 --directory dist
+bash ./scripts/build-wasm.sh
+npm run check:syntax
 ```
 
-### 4. Format, Lint & Run Full Test Suite
+### 4. Format, Lint (`-D warnings`) & Run Workspace Test Suite
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings

@@ -8,6 +8,8 @@ pub enum OptimizationObjective {
     SharpeRatio,
     CalmarRatio,
     SortinoRatio,
+    OmegaRatio,
+    DeflatedSharpe,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,6 +97,8 @@ pub fn run_walk_forward_optimization(
                         OptimizationObjective::SharpeRatio => is_m.sharpe_ratio,
                         OptimizationObjective::CalmarRatio => is_m.calmar_ratio,
                         OptimizationObjective::SortinoRatio => is_m.sortino_ratio,
+                        OptimizationObjective::OmegaRatio => is_m.omega_ratio,
+                        OptimizationObjective::DeflatedSharpe => is_m.deflated_sharpe_pct / 10.0,
                     };
 
                     scored.push((score, p, stop_m, is_m));

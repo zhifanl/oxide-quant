@@ -21,11 +21,13 @@ fn test_causal_t_plus_1_execution_and_tearsheet_invariants() {
         &params,
         &risk,
     );
-    assert_eq!(cmp.entries.len(), 5);
+    assert_eq!(cmp.entries.len(), 8);
 
     for entry in &cmp.entries {
         assert!(entry.metrics.final_equity > 0.0);
         assert!(entry.metrics.max_drawdown_pct >= 0.0 && entry.metrics.max_drawdown_pct <= 100.0);
+        assert!(entry.metrics.omega_ratio >= 0.0);
+        assert!((0.05..=0.95).contains(&entry.metrics.hurst_exponent));
         assert!(
             (0.0..=100.0).contains(&entry.metrics.deflated_sharpe_pct),
             "DSR out of bounds"

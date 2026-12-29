@@ -34,6 +34,11 @@ const ALLOC_CARDS = [
     "Weights each sleeve inversely to annualized volatility to equalize risk contribution",
   ],
   [
+    "inverse_cvar",
+    "Tail-Risk 95% CVaR Parity",
+    "Weights sleeves inversely to empirical 95% Expected Shortfall on 70% training history",
+  ],
+  [
     "momentum_tilted",
     "Momentum-Tilted Risk Parity",
     "Overweights trailing 60-day relative strength leaders scaled by inverse volatility",
@@ -91,7 +96,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               <div class="preset-pills" id="portfolio-presets"></div>
 
               <div class="mt-12">
-                <span class="field-label">Selected Portfolio Constituents (2 to 8 Live Securities)</span>
+                <span class="field-label">Selected Portfolio Constituents (2 to 10 Live Securities)</span>
                 <div class="basket-tags" id="portfolio-basket-tags"></div>
               </div>
 
@@ -208,8 +213,23 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     if (!wrap) return;
     const insts = state.catalog?.instruments || [];
     const etfs = insts.filter((i) => i.sector === "passive_etf").map((i) => i.symbol);
+    const bondCmds = insts.filter((i) => i.sector === "fixed_income_commodity").map((i) => i.symbol);
     const funds = insts.filter((i) => i.sector === "mutual_fund").map((i) => i.symbol);
-    const equities = insts.filter((i) => i.sector === "listed_equity").map((i) => i.symbol);
+    const techSemis = insts
+      .filter((i) => i.sector === "information_technology" || i.sector === "technology_semis")
+      .map((i) => i.symbol);
+    const healthFin = insts
+      .filter((i) => i.sector === "healthcare" || i.sector === "financials")
+      .map((i) => i.symbol);
+    const equities = insts
+      .filter(
+        (i) =>
+          i.sector !== "passive_etf" &&
+          i.sector !== "fixed_income_commodity" &&
+          i.sector !== "mutual_fund" &&
+          i.sector !== "crypto_spot"
+      )
+      .map((i) => i.symbol);
     const cryptos = insts.filter((i) => i.sector === "crypto_spot").map((i) => i.symbol);
 
     const presets = [];
@@ -219,8 +239,19 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         syms: state.liveUniverse.default_portfolio.slice(0, 6),
       });
     }
-    if (equities.length >= 4) {
+    if (techSemis.length >= 3) {
+      presets.push({ label: "Live Tech & Semi Leaders", syms: techSemis.slice(0, 6) });
+    } else if (equities.length >= 4) {
       presets.push({ label: "Live Top SEC Equities", syms: equities.slice(0, 6) });
+    }
+    if (healthFin.length >= 3) {
+      presets.push({ label: "Live Healthcare & Financials", syms: healthFin.slice(0, 6) });
+    }
+    if (bondCmds.length >= 2 && etfs.length >= 2) {
+      presets.push({
+        label: "Live All-Weather (Equity + Bond/Gold)",
+        syms: [...etfs.slice(0, 3), ...bondCmds.slice(0, 3)].slice(0, 6),
+      });
     }
     if (funds.length >= 2) {
       presets.push({
@@ -231,7 +262,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     if (etfs.length >= 2 && cryptos.length >= 1) {
       presets.push({
         label: "Live Multi-Asset + Crypto",
-        syms: [...etfs.slice(0, 2), ...equities.slice(0, 2), ...cryptos.slice(0, 2)].slice(0, 6),
+        syms: [...etfs.slice(0, 2), ...bondCmds.slice(0, 1), ...equities.slice(0, 2), ...cryptos.slice(0, 2)].slice(0, 7),
       });
     }
     if (state.active13fReport?.holdings?.length >= 2) {

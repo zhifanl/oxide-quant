@@ -21,55 +21,74 @@ import {
   showToast,
 } from "../utils/format.js";
 
+const INSTITUTION_CATEGORIES = [
+  ["all_recent", "All Live 13F Filers"],
+  ["asset_managers", "Global Asset Managers"],
+  ["hedge_funds", "Multi-Strategy & Hedge Funds"],
+  ["quant_systematic", "Quantitative & Systematic"],
+  ["pensions_sovereign", "Pensions & Sovereign Boards"],
+  ["endowments_foundations", "Endowments & Foundations"],
+  ["banks_insurers", "Banks & Insurance"],
+  ["family_offices", "Wealth & Family Offices"],
+  ["venture_crossover", "Venture & Sector Specialists"],
+  ["amendments_restatements", "13F-HR/A Restatements"],
+];
+
 function getLiveDisciplineScreenerMatches(disciplineId) {
   const rows = state.screenerReport?.rows || [];
   if (rows.length === 0) return [];
   const copy = [...rows];
-  if (disciplineId === "low_vol_diversification") {
+  if (disciplineId === "low_vol_diversification" || disciplineId === "dividend_fcf_yield") {
     return copy
       .filter((r) => r.universe !== "Crypto Spot")
       .sort((a, b) => a.annualized_volatility_pct - b.annualized_volatility_pct)
-      .slice(0, 6);
+      .slice(0, 7);
   }
   if (disciplineId === "macro_trend_acceleration") {
-    return copy.sort((a, b) => b.return_60d_pct - a.return_60d_pct).slice(0, 6);
+    return copy.sort((a, b) => b.return_60d_pct - a.return_60d_pct).slice(0, 7);
   }
   if (disciplineId === "roc_inflection") {
     return copy
       .sort(
         (a, b) =>
-          b.return_20d_pct - a.return_20d_pct + (b.is_squeeze ? 8 : 0) - (a.is_squeeze ? 8 : 0)
+          b.return_20d_pct - a.return_20d_pct + (b.is_squeeze ? 10 : 0) - (a.is_squeeze ? 10 : 0)
       )
-      .slice(0, 6);
+      .slice(0, 7);
   }
-  if (disciplineId === "garp_valuation") {
+  if (disciplineId === "contrarian_reversion") {
+    return copy.sort((a, b) => a.z_score_20 - b.z_score_20).slice(0, 7);
+  }
+  if (disciplineId === "deep_value_margin" || disciplineId === "garp_valuation") {
     return copy
-      .filter((r) => r.rsi_14 < 73 && r.universe !== "Crypto Spot")
+      .filter((r) => r.rsi_14 < 72 && r.universe !== "Crypto Spot")
       .sort((a, b) => b.composite_alpha_score - a.composite_alpha_score)
-      .slice(0, 6);
+      .slice(0, 7);
   }
   return copy
-    .filter((r) => r.universe !== "Crypto Spot")
+    .filter((r) => r.universe !== "Crypto Spot" || disciplineId === "risk_parity_all_weather")
     .sort(
       (a, b) =>
         b.composite_alpha_score -
-        b.annualized_volatility_pct * 0.25 -
-        (a.composite_alpha_score - a.annualized_volatility_pct * 0.25)
+        b.annualized_volatility_pct * 0.22 -
+        (a.composite_alpha_score - a.annualized_volatility_pct * 0.22)
     )
-    .slice(0, 6);
+    .slice(0, 7);
 }
 
 export function createPageController({ navigateTo, setExperienceMode }) {
   let unsubStore = null;
+  let activeSearchQuery = "";
 
   function template() {
     return `
       <section class="route-view active">
         <div class="section-hero">
           <div>
-            <div class="route-breadcrumb">INVESTOR HUB / LIVE SEC EDGAR FORM 13F-HR &amp; QUANTITATIVE FACTOR DISCIPLINES</div>
-            <h2>Live Institutional SEC 13F Filings &amp; Factor Disciplines</h2>
-            <p>Zero hardcoded picks or static model portfolios: query <strong>any institutional investment manager, hedge fund, or CIK live on U.S. SEC EDGAR</strong> to parse its latest <strong>Form 13F-HR XML holdings</strong> and empirical factor fingerprint—or evaluate <strong id="masters-active-sym">${escapeHtml(state.symbol || "—")}</strong> across 6 pure mathematical factor disciplines.</p>
+            <div class="route-breadcrumb">INVESTOR HUB / LIVE SEC EDGAR FORM 13F-HR EXPLORER &amp; 10 FACTOR DISCIPLINES</div>
+            <h2>Live Institutional SEC 13F Filings, QoQ Position Changes &amp; 10 Factor Disciplines</h2>
+            <p>Zero hardcoded picks or static model lists: browse <strong>10 live SEC EDGAR Form 13F-HR institutional categories</strong> across thousands of managers, parse <strong>Top-25 raw XML holdings + Quarter-over-Quarter (QoQ) share deltas</strong>, or evaluate <strong id="masters-active-sym">${escapeHtml(
+              state.symbol || "—"
+            )}</strong> across 10 mathematical factor archetypes.</p>
           </div>
           <div class="hero-actions">
             <button type="button" class="btn-outline" id="btn-masters-pick-sym">
@@ -78,7 +97,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             </button>
             <button type="button" class="btn-primary" id="btn-masters-audit-portfolio">
               <svg class="icon-15"><use href="#ic-pie"></use></svg>
-              <span>Audit My Portfolio Basket</span>
+              <span>10-Discipline Portfolio Audit</span>
             </button>
           </div>
         </div>
@@ -86,23 +105,72 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         <div class="surface-card">
           <div class="card-header">
             <div>
-              <div class="route-breadcrumb">U.S. SEC EDGAR LIVE 13F-HR XML FEED <span class="pill-tag" id="edge-kv-cache-pill" ${state.lastIntelCacheStatus ? "" : "hidden"}>${escapeHtml(state.lastIntelCacheStatus ? `CLOUDFLARE ${state.lastIntelCacheStatus}` : "")}</span></div>
-              <h2 class="card-title">Live Institutional 13F Discovery &amp; Holdings Parser</h2>
-              <span class="card-subtitle">Searches live SEC EDGAR 13F-HR filers, parses raw informationTable XML, resolves live symbols, and computes empirical portfolio factors</span>
+              <div class="route-breadcrumb">U.S. SEC EDGAR LIVE 13F-HR &amp; 13F-HR/A DIRECTORY <span class="pill-tag" id="edge-kv-cache-pill" ${
+                state.lastIntelCacheStatus ? "" : "hidden"
+              }>${escapeHtml(
+      state.lastIntelCacheStatus ? `CLOUDFLARE ${state.lastIntelCacheStatus}` : ""
+    )}</span></div>
+              <h2 class="card-title">Live Institutional 13F Explorer (10 Institutional Categories &amp; Full EDGAR Search)</h2>
+              <span class="card-subtitle">Explore asset managers, multi-strategy hedge funds, quant desks, public pensions, university endowments, banks, family offices, and venture managers live from SEC EDGAR</span>
             </div>
             <div class="sec-13f-search-bar">
-              <input type="text" id="input-13f-search" class="text-input" placeholder="Search any SEC 13F institution or 10-digit CIK..." maxlength="80" />
+              <input type="text" id="input-13f-search" class="text-input" placeholder="Search any of 8,500+ SEC 13F managers, city, or 10-digit CIK..." maxlength="80" />
               <button type="button" class="btn-tonal compact" id="btn-13f-search">
                 <svg class="icon-14"><use href="#ic-search"></use></svg>
                 <span>Search SEC EDGAR</span>
               </button>
+              <button type="button" class="btn-outline compact" id="btn-13f-clear" title="Clear search filter">
+                <span>Reset</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="inst-pill-section" style="border-bottom:1px solid var(--border-subtle);padding-bottom:10px;">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;">
+              <span class="field-label" style="margin:0">INSTITUTIONAL FILER CATEGORY (LIVE SEC EDGAR EFTS FACETS)</span>
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+                <div class="seg-control compact" id="inst-13f-window-group" title="SEC Filing Lookback Window">
+                  ${[
+                    [90, "90D"],
+                    [180, "180D"],
+                    [365, "1Y"],
+                    [1095, "3Y"],
+                  ]
+                    .map(
+                      ([d, lbl]) =>
+                        `<button type="button" class="seg-item ${
+                          state.inst13fDays === d ? "active" : ""
+                        }" data-days="${d}">${lbl}</button>`
+                    )
+                    .join("")}
+                </div>
+                <div class="seg-control compact" id="inst-13f-sort-group" title="Filer Sort Order">
+                  <button type="button" class="seg-item ${state.inst13fSort === "recent" ? "active" : ""}" data-sort="recent">Latest Filed</button>
+                  <button type="button" class="seg-item ${state.inst13fSort === "alpha" ? "active" : ""}" data-sort="alpha">A–Z</button>
+                </div>
+              </div>
+            </div>
+            <div class="cmd-filter-bar" id="inst-13f-category-tabs" style="padding:0;border:none;">
+              ${INSTITUTION_CATEGORIES.map(
+                ([id, label]) =>
+                  `<button type="button" class="filter-pill ${
+                    state.inst13fCategory === id ? "active" : ""
+                  }" data-cat="${id}">${escapeHtml(label)}</button>`
+              ).join("")}
             </div>
           </div>
 
           <div class="inst-pill-section">
-            <div class="field-label" id="inst-13f-list-label">RECENT LIVE SEC 13F-HR FILERS &amp; PINNED INSTITUTIONS</div>
-            <div class="inst-pill-list" id="inst-13f-pills">
-              <span class="card-subtitle">Discovering live SEC EDGAR Form 13F-HR filers...</span>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+              <div class="field-label" id="inst-13f-list-label" style="margin:0">LIVE SEC 13F-HR FILERS &amp; PINNED INSTITUTIONS</div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span class="card-subtitle" id="inst-13f-page-meta">Page 1</span>
+                <button type="button" class="btn-outline xs" id="btn-13f-prev-page" disabled>&larr; Prev Page</button>
+                <button type="button" class="btn-outline xs" id="btn-13f-next-page">Next Page &rarr;</button>
+              </div>
+            </div>
+            <div class="inst-pill-list" id="inst-13f-pills" style="max-height:220px;overflow-y:auto;padding-right:4px;">
+              <span class="card-subtitle">Discovering live SEC EDGAR Form 13F-HR filers across institutional categories...</span>
             </div>
           </div>
 
@@ -110,10 +178,24 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             <div class="inst-filing-header">
               <div>
                 <div class="route-breadcrumb" id="inst-13f-meta-kicker">LIVE SEC EDGAR FILING</div>
-                <h3 class="inst-filing-title" id="inst-13f-name">Select or search an institution above to parse its live Form 13F-HR XML</h3>
+                <h3 class="inst-filing-title" id="inst-13f-name">Select or search any institution above to parse its live Form 13F-HR XML</h3>
                 <div class="card-subtitle" id="inst-13f-submeta">—</div>
               </div>
-              <div class="inst-filing-actions">
+              <div class="inst-filing-actions" style="flex-wrap:wrap;">
+                <div class="seg-control compact" id="inst-13f-depth-group" title="Number of top 13F holdings resolved &amp; enriched">
+                  ${[
+                    [10, "Top 10"],
+                    [25, "Top 25"],
+                    [40, "Top 40"],
+                  ]
+                    .map(
+                      ([n, lbl]) =>
+                        `<button type="button" class="seg-item ${
+                          state.inst13fLimit === n ? "active" : ""
+                        }" data-hlimit="${n}">${lbl}</button>`
+                    )
+                    .join("")}
+                </div>
                 <button type="button" class="btn-outline compact" id="btn-pin-institution">
                   <svg class="icon-13"><use href="#ic-pin"></use></svg>
                   <span id="pin-inst-label">Pin Institution</span>
@@ -124,7 +206,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                 </a>
                 <button type="button" class="btn-primary compact" id="btn-load-13f-portfolio">
                   <svg class="icon-14"><use href="#ic-pie"></use></svg>
-                  <span>Load Top 13F Holdings into Portfolio</span>
+                  <span>Load Top Holdings into Portfolio</span>
                 </button>
               </div>
             </div>
@@ -141,6 +223,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                     <th class="num-col">13F Weight</th>
                     <th class="num-col">Reported Value</th>
                     <th class="num-col">Shares</th>
+                    <th>QoQ Activity</th>
                     <th class="num-col">Live Price</th>
                     <th class="num-col">1D %</th>
                     <th class="num-col">Fwd P/E</th>
@@ -148,7 +231,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                   </tr>
                 </thead>
                 <tbody id="inst-13f-tbody">
-                  <tr><td colspan="10" class="empty-cell">Querying live SEC EDGAR 13F-HR archive...</td></tr>
+                  <tr><td colspan="11" class="empty-cell">Querying live SEC EDGAR 13F-HR archive...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -209,8 +292,10 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         <div class="surface-card" id="masters-portfolio-audit-card">
           <div class="card-header">
             <div>
-              <h2 class="card-title">6-Discipline Factor Audit of Your Active Portfolio Basket (<span id="masters-basket-label">${escapeHtml(state.portfolioSymbols.join(", "))}</span>)</h2>
-              <span class="card-subtitle">Evaluates multi-asset volatility, realized Sharpe, cash-flow quality, and cross-asset covariance diversification</span>
+              <h2 class="card-title">10-Discipline Factor Audit of Your Active Portfolio Basket (<span id="masters-basket-label">${escapeHtml(
+                state.portfolioSymbols.join(", ")
+              )}</span>)</h2>
+              <span class="card-subtitle">Evaluates multi-asset volatility, realized Sharpe, value/yield coverage, and cross-asset covariance diversification</span>
             </div>
             <button type="button" class="btn-tonal compact" id="btn-masters-open-studio">Customize Basket</button>
           </div>
@@ -223,6 +308,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   function renderInstitutionPills() {
     const pillsEl = $("inst-13f-pills");
     if (!pillsEl) return;
+
     const merged = [];
     const seen = new Set();
     for (const pinned of state.trackedInstitutions) {
@@ -231,25 +317,53 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         merged.push({ ...pinned, isPinned: true });
       }
     }
-    for (const disc of state.discoveredInstitutions) {
+    const discovered = [...state.discoveredInstitutions];
+    if (state.inst13fSort === "alpha") {
+      discovered.sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+    }
+    for (const disc of discovered) {
       if (!seen.has(disc.cik)) {
         seen.add(disc.cik);
         merged.push({ ...disc, isPinned: false });
       }
     }
+
+    const meta = state.inst13fMeta;
+    if ($("inst-13f-page-meta")) {
+      const est = meta?.total_estimate || merged.length;
+      $("inst-13f-page-meta").textContent = `Page ${(state.inst13fPage || 0) + 1} · Showing ${
+        merged.length
+      } filers (${est.toLocaleString("en-US")}+ indexed filings)`;
+    }
+    if ($("btn-13f-prev-page")) $("btn-13f-prev-page").disabled = (state.inst13fPage || 0) <= 0;
+    if ($("btn-13f-next-page")) {
+      $("btn-13f-next-page").disabled = meta ? !meta.has_more : merged.length < 20;
+    }
+
     if (merged.length === 0) {
-      pillsEl.innerHTML = `<span class="card-subtitle">No SEC Form 13F-HR filers matched that query. Try another institution name or 10-digit SEC CIK.</span>`;
+      pillsEl.innerHTML = `<span class="card-subtitle">No SEC Form 13F-HR filers matched that filter. Widen the lookback window (1Y / 3Y) or try another search term or 10-digit CIK.</span>`;
       return;
     }
+
     pillsEl.innerHTML = "";
-    for (const item of merged.slice(0, 14)) {
+    for (const item of merged) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = `inst-13f-pill ${item.cik === state.selectedInstitutionCik ? "active" : ""}`;
+      const subParts = [
+        item.category_label,
+        item.location,
+        item.latest_filing_date || `CIK ${item.cik}`,
+      ].filter(Boolean);
+      btn.title = `${item.name} (CIK ${item.cik}) — ${subParts.join(" · ")}`;
       btn.innerHTML = `
         ${item.isPinned ? `<svg class="icon-13"><use href="#ic-pin"></use></svg>` : ""}
         <span>${escapeHtml(item.name)}</span>
-        <small>${escapeHtml(item.latest_filing_date || `CIK ${item.cik}`)}</small>
+        <small>${escapeHtml(
+          item.category_label
+            ? `${item.category_label} · ${item.latest_filing_date || item.cik}`
+            : item.latest_filing_date || `CIK ${item.cik}`
+        )}</small>
       `;
       btn.addEventListener("click", () => load13F(item.cik));
       pillsEl.appendChild(btn);
@@ -262,29 +376,43 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     renderInstitutionPills();
     const tbody = $("inst-13f-tbody");
     if (tbody) {
-      tbody.innerHTML = `<tr><td colspan="10" class="empty-cell">Downloading &amp; aggregating latest SEC EDGAR Form 13F-HR XML for CIK ${escapeHtml(cik)}...</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="11" class="empty-cell">Downloading &amp; diffing latest + prior SEC EDGAR Form 13F-HR XML for CIK ${escapeHtml(
+        cik
+      )}...</td></tr>`;
     }
     try {
-      state.active13fReport = await fetchInstitution13FReport(cik);
+      state.active13fReport = await fetchInstitution13FReport(cik, state.inst13fLimit);
       renderActive13F();
     } catch (err) {
       if (tbody) {
-        tbody.innerHTML = `<tr><td colspan="10" class="empty-cell">SEC 13F load error: ${escapeHtml(err.message || err)}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="11" class="empty-cell">SEC 13F load error: ${escapeHtml(
+          err.message || err
+        )}</td></tr>`;
       }
     }
   }
 
-  async function discoverInstitutions(query = "") {
+  async function discoverInstitutions(query = activeSearchQuery) {
+    activeSearchQuery = query;
     const pillsEl = $("inst-13f-pills");
-    if (pillsEl && query) {
-      pillsEl.innerHTML = `<span class="card-subtitle">Searching live SEC EDGAR 13F-HR filings for "${escapeHtml(query)}"...</span>`;
+    if (pillsEl) {
+      pillsEl.innerHTML = `<span class="card-subtitle">Querying live SEC EDGAR 13F-HR filings${
+        query ? ` for "${escapeHtml(query)}"` : ""
+      }...</span>`;
     }
     try {
-      state.discoveredInstitutions = await fetchDiscoveredInstitutions(query);
+      state.discoveredInstitutions = await fetchDiscoveredInstitutions(query, {
+        category: state.inst13fCategory,
+        page: state.inst13fPage,
+        days: state.inst13fDays,
+      });
       if ($("inst-13f-list-label")) {
+        const catName =
+          INSTITUTION_CATEGORIES.find((c) => c[0] === state.inst13fCategory)?.[1] ||
+          "All Live 13F Filers";
         $("inst-13f-list-label").textContent = query
           ? `LIVE SEC EDGAR 13F SEARCH RESULTS FOR "${query.toUpperCase()}"`
-          : "RECENT LIVE SEC 13F-HR FILERS & PINNED INSTITUTIONS";
+          : `${catName.toUpperCase()} (${state.inst13fDays}D WINDOW) & PINNED INSTITUTIONS`;
       }
       renderInstitutionPills();
       if (state.discoveredInstitutions.length > 0) {
@@ -301,17 +429,52 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       }
     } catch (err) {
       if (pillsEl) {
-        pillsEl.innerHTML = `<span class="card-subtitle">SEC EDGAR search error: ${escapeHtml(err.message || err)}</span>`;
+        pillsEl.innerHTML = `<span class="card-subtitle">SEC EDGAR search error: ${escapeHtml(
+          err.message || err
+        )}</span>`;
       }
     }
+  }
+
+  function formatQoqBadge(h) {
+    const act = h.qoq_action || "REPORTED";
+    const delta = h.qoq_shares_change_pct;
+    if (act === "NEW_BUY") {
+      return `<span class="badge badge-pass">NEW BUY</span>`;
+    }
+    if (act === "ADDED") {
+      return `<span class="badge badge-pass">+${delta != null ? Math.abs(delta).toFixed(1) : ""}% ADDED</span>`;
+    }
+    if (act === "TRIMMED") {
+      return `<span class="badge badge-warn">${delta != null ? delta.toFixed(1) : ""}% TRIM</span>`;
+    }
+    if (act === "HELD") {
+      return `<span class="badge">UNCHANGED</span>`;
+    }
+    return `<span class="mono-val" style="color:var(--text-muted);font-size:11px">13F FILED</span>`;
   }
 
   function renderActive13F() {
     const rep = state.active13fReport;
     if (!rep || !$("inst-13f-name")) return;
-    $("inst-13f-meta-kicker").textContent = `SEC CIK ${rep.cik} · FORM ${rep.form_type} · ACCESSION ${rep.accession_number}`;
+    const catBadge = rep.institution_category ? ` · ${rep.institution_category.toUpperCase()}` : "";
+    const locBadge = rep.location ? ` · ${rep.location.toUpperCase()}` : "";
+    $("inst-13f-meta-kicker").textContent = `SEC CIK ${rep.cik} · FORM ${rep.form_type} · ACCESSION ${rep.accession_number}${catBadge}${locBadge}`;
     $("inst-13f-name").textContent = rep.institution_name;
-    $("inst-13f-submeta").textContent = `Filing Date: ${rep.filing_date} · Report Period: ${rep.report_period || "Latest Quarter"} · Total 13F Equity Value: ${fmtCompactUsd(rep.total_reported_value_usd)} across ${rep.total_positions_count} reported positions`;
+
+    const conc = rep.concentration_metrics || {};
+    const optNote =
+      (rep.call_option_positions_count || 0) + (rep.put_option_positions_count || 0) > 0
+        ? ` · Options Overlay: ${rep.call_option_positions_count || 0} Calls / ${
+            rep.put_option_positions_count || 0
+          } Puts`
+        : "";
+    $("inst-13f-submeta").textContent = `Filed: ${rep.filing_date} · Period: ${
+      rep.report_period || "Latest Quarter"
+    }${rep.prior_report_period ? ` (vs ${rep.prior_report_period} QoQ)` : ""} · Equity AUM: ${fmtCompactUsd(
+      rep.total_reported_value_usd
+    )} across ${rep.total_positions_count} equity positions${optNote}`;
+
     if ($("link-sec-filing") && rep.sec_filing_url) $("link-sec-filing").href = rep.sec_filing_url;
     if ($("pin-inst-label")) {
       $("pin-inst-label").textContent = state.trackedInstitutions.some((x) => x.cik === rep.cik)
@@ -325,19 +488,39 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     const heldMatch = holdings.find(
       (h) => normalizeCnbcEquitySymbol(h.symbol) === activeSymNorm || h.symbol === state.symbol
     );
+    const qoqStr =
+      rep.qoq_aum_change_pct != null
+        ? ` (${rep.qoq_aum_change_pct >= 0 ? "+" : ""}${rep.qoq_aum_change_pct.toFixed(1)}% QoQ)`
+        : "";
 
     $("inst-13f-fingerprint").innerHTML = `
-      <div class="fp-stat"><span>13F Reported Value</span><strong>${fmtCompactUsd(rep.total_reported_value_usd)}</strong></div>
-      <div class="fp-stat"><span>Weighted ROE</span><strong>${fp.weighted_roe_pct != null ? `${fp.weighted_roe_pct.toFixed(1)}%` : "—"}</strong></div>
-      <div class="fp-stat"><span>Weighted Fwd P/E</span><strong>${fp.weighted_forward_pe != null ? `${fp.weighted_forward_pe.toFixed(1)}x` : "—"}</strong></div>
-      <div class="fp-stat"><span>Weighted Gross / Net Mgn</span><strong>${fp.weighted_gross_margin_pct != null ? `${fp.weighted_gross_margin_pct.toFixed(1)}%` : "—"} / ${fp.weighted_net_margin_pct != null ? `${fp.weighted_net_margin_pct.toFixed(1)}%` : "—"}</strong></div>
-      <div class="fp-stat"><span>Weighted Beta</span><strong>${fp.weighted_beta != null ? fp.weighted_beta.toFixed(2) : "—"}</strong></div>
-      <div class="fp-stat"><span>Active Ticker (${escapeHtml(state.symbol || "—")})</span><strong class="${heldMatch ? "positive" : ""}">${heldMatch ? `Top-10 Holding (${heldMatch.weight_pct.toFixed(1)}%)` : "Not in Top 10"}</strong></div>
+      <div class="fp-stat"><span>13F Equity AUM</span><strong>${fmtCompactUsd(
+        rep.total_reported_value_usd
+      )}${escapeHtml(qoqStr)}</strong></div>
+      <div class="fp-stat"><span>Top-5 / Top-10 Conc.</span><strong>${
+        conc.top5_weight_pct != null ? `${conc.top5_weight_pct.toFixed(1)}% / ${conc.top10_weight_pct.toFixed(1)}%` : "—"
+      }</strong></div>
+      <div class="fp-stat"><span>Weighted ROE &amp; Fwd P/E</span><strong>${
+        fp.weighted_roe_pct != null ? `${fp.weighted_roe_pct.toFixed(1)}%` : "—"
+      } · ${fp.weighted_forward_pe != null ? `${fp.weighted_forward_pe.toFixed(1)}x` : "—"}</strong></div>
+      <div class="fp-stat"><span>Weighted Gross / Net Mgn</span><strong>${
+        fp.weighted_gross_margin_pct != null ? `${fp.weighted_gross_margin_pct.toFixed(1)}%` : "—"
+      } / ${fp.weighted_net_margin_pct != null ? `${fp.weighted_net_margin_pct.toFixed(1)}%` : "—"}</strong></div>
+      <div class="fp-stat"><span>Weighted Beta &amp; HHI</span><strong>${
+        fp.weighted_beta != null ? fp.weighted_beta.toFixed(2) : "—"
+      } · HHI ${conc.hhi_index ?? "—"}</strong></div>
+      <div class="fp-stat"><span>Active Ticker (${escapeHtml(state.symbol || "—")})</span><strong class="${
+      heldMatch ? "positive" : ""
+    }">${
+      heldMatch
+        ? `Held (${heldMatch.weight_pct.toFixed(2)}%)`
+        : `Not in Top ${holdings.length}`
+    }</strong></div>
     `;
 
     const tbody = $("inst-13f-tbody");
     if (!holdings.length) {
-      tbody.innerHTML = `<tr><td colspan="10" class="empty-cell">No common equity positions found in this Form 13F-HR XML table.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="11" class="empty-cell">No common equity positions found in this Form 13F-HR XML table.</td></tr>`;
       return;
     }
     tbody.innerHTML = "";
@@ -352,6 +535,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         <td class="num-col" style="font-weight:600">${h.weight_pct.toFixed(2)}%</td>
         <td class="num-col">${fmtCompactUsd(h.reported_value_usd)}</td>
         <td class="num-col">${Number(h.shares || 0).toLocaleString("en-US")}</td>
+        <td>${formatQoqBadge(h)}</td>
         <td class="num-col">${h.live_price != null ? fmtPrice(h.live_price) : "—"}</td>
         <td class="num-col ${chgCls}">${h.day_change_pct != null ? fmtPct(h.day_change_pct) : "—"}</td>
         <td class="num-col">${h.forward_pe != null ? `${h.forward_pe.toFixed(1)}x` : "—"}</td>
@@ -440,7 +624,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     }
 
     $("btn-ms-load-portfolio").onclick = async () => {
-      const syms = liveMatches.map((m) => m.symbol).slice(0, 6);
+      const syms = liveMatches.map((m) => m.symbol).slice(0, 7);
       if (syms.length < 2) return;
       state.portfolioSymbols = syms;
       state.portfolioReport = null;
@@ -481,7 +665,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         await executePortfolioDisciplines();
         renderPortfolioVerdicts();
         $("masters-portfolio-audit-card")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        showToast("Evaluated your active portfolio across all 6 Quantitative Factor Disciplines");
+        showToast("Evaluated active portfolio across all 10 Quantitative Factor Disciplines");
       });
       $("btn-masters-open-studio").addEventListener("click", async () => {
         if (state.experienceMode === "investor") {
@@ -490,21 +674,84 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         await navigateTo("portfolio");
       });
 
-      $("btn-13f-search").addEventListener("click", () =>
-        discoverInstitutions($("input-13f-search").value.trim())
-      );
+      const triggerSearch = () => {
+        state.inst13fPage = 0;
+        discoverInstitutions($("input-13f-search").value.trim());
+      };
+      $("btn-13f-search").addEventListener("click", triggerSearch);
       $("input-13f-search").addEventListener("keydown", (e) => {
         if (e.key === "Enter") {
           e.preventDefault();
-          discoverInstitutions($("input-13f-search").value.trim());
+          triggerSearch();
         }
       });
+      $("btn-13f-clear").addEventListener("click", () => {
+        $("input-13f-search").value = "";
+        state.inst13fPage = 0;
+        discoverInstitutions("");
+      });
+
+      outlet.querySelectorAll("#inst-13f-category-tabs .filter-pill").forEach((pill) => {
+        pill.addEventListener("click", () => {
+          state.inst13fCategory = pill.dataset.cat;
+          state.inst13fPage = 0;
+          outlet
+            .querySelectorAll("#inst-13f-category-tabs .filter-pill")
+            .forEach((p) => p.classList.toggle("active", p === pill));
+          discoverInstitutions(activeSearchQuery);
+        });
+      });
+
+      outlet.querySelectorAll("#inst-13f-window-group .seg-item").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.inst13fDays = Number(btn.dataset.days) || 365;
+          state.inst13fPage = 0;
+          outlet
+            .querySelectorAll("#inst-13f-window-group .seg-item")
+            .forEach((b) => b.classList.toggle("active", b === btn));
+          discoverInstitutions(activeSearchQuery);
+        });
+      });
+
+      outlet.querySelectorAll("#inst-13f-sort-group .seg-item").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.inst13fSort = btn.dataset.sort;
+          outlet
+            .querySelectorAll("#inst-13f-sort-group .seg-item")
+            .forEach((b) => b.classList.toggle("active", b === btn));
+          renderInstitutionPills();
+        });
+      });
+
+      $("btn-13f-prev-page").addEventListener("click", () => {
+        if (state.inst13fPage > 0) {
+          state.inst13fPage -= 1;
+          discoverInstitutions(activeSearchQuery);
+        }
+      });
+      $("btn-13f-next-page").addEventListener("click", () => {
+        state.inst13fPage = (state.inst13fPage || 0) + 1;
+        discoverInstitutions(activeSearchQuery);
+      });
+
+      outlet.querySelectorAll("#inst-13f-depth-group .seg-item").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          state.inst13fLimit = Number(btn.dataset.hlimit) || 25;
+          outlet
+            .querySelectorAll("#inst-13f-depth-group .seg-item")
+            .forEach((b) => b.classList.toggle("active", b === btn));
+          if (state.selectedInstitutionCik) {
+            await load13F(state.selectedInstitutionCik);
+          }
+        });
+      });
+
       $("btn-pin-institution").addEventListener("click", togglePinActiveInstitution);
       $("btn-load-13f-portfolio").addEventListener("click", async () => {
         const syms = (state.active13fReport?.holdings || [])
           .map((h) => h.symbol)
           .filter((s) => /^[A-Z.\-]{1,6}$/.test(s))
-          .slice(0, 6);
+          .slice(0, 8);
         if (syms.length < 2) {
           showToast("Select a Form 13F-HR filing with at least 2 resolved equity symbols first");
           return;
@@ -514,7 +761,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         if (state.experienceMode === "investor") {
           await setExperienceMode("advanced", { navigateIfHidden: false });
         }
-        showToast(`Loaded ${state.active13fReport.institution_name} live 13F holdings into Portfolio Studio`);
+        showToast(
+          `Loaded ${syms.length} live ${state.active13fReport.institution_name} 13F holdings into Portfolio Studio`
+        );
         await navigateTo("portfolio");
       });
 

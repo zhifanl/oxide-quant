@@ -431,18 +431,26 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     srEl.textContent = m.sharpe_ratio.toFixed(2);
     srEl.className = `kpi-value ${m.sharpe_ratio >= 0.8 ? "positive" : ""}`;
     $("kpi-dsr-badge").textContent = `DSR ${m.deflated_sharpe_pct.toFixed(0)}%`;
-    $("kpi-sortino").textContent = `Sortino: ${m.sortino_ratio.toFixed(2)} | Vol: ${m.annualized_volatility_pct.toFixed(1)}%`;
+    $("kpi-sortino").textContent = `Sortino: ${m.sortino_ratio.toFixed(2)} | Omega: ${(
+      m.omega_ratio ?? 1.0
+    ).toFixed(2)}x | Vol: ${m.annualized_volatility_pct.toFixed(1)}%`;
 
     const cagrEl = $("kpi-cagr");
     cagrEl.textContent = fmtPct(m.cagr_pct);
     cagrEl.className = `kpi-value ${m.cagr_pct >= 0 ? "positive" : "negative"}`;
-    $("kpi-beta-ir").textContent = `Beta: ${m.beta.toFixed(2)} | Info Ratio: ${m.information_ratio.toFixed(2)}`;
+    $("kpi-beta-ir").textContent = `Beta: ${m.beta.toFixed(2)} | Hurst H: ${(
+      m.hurst_exponent ?? 0.5
+    ).toFixed(2)} | IR: ${m.information_ratio.toFixed(2)}`;
 
     $("kpi-dd").textContent = `-${Math.abs(m.max_drawdown_pct).toFixed(2)}%`;
-    $("kpi-dd-dur").textContent = `Longest Underwater: ${m.max_drawdown_duration_bars} bars | Ulcer: ${m.ulcer_index.toFixed(2)}`;
+    $("kpi-dd-dur").textContent = `Recovery: ${m.max_drawdown_duration_bars}B | Ulcer: ${m.ulcer_index.toFixed(
+      2
+    )} | Martin: ${(m.martin_ratio ?? 0).toFixed(2)}`;
 
     $("kpi-cvar").textContent = `-${Math.abs(m.cvar_95_pct).toFixed(2)}%`;
-    $("kpi-var-skew").textContent = `VaR 95%: -${Math.abs(m.var_95_pct).toFixed(2)}% | Skew: ${m.return_skewness.toFixed(2)}`;
+    $("kpi-var-skew").textContent = `VaR 95%: -${Math.abs(m.var_95_pct).toFixed(2)}% | Tail: ${(
+      m.tail_ratio ?? 1.0
+    ).toFixed(2)}x | Skew: ${m.return_skewness.toFixed(2)}`;
 
     $("kpi-win-pf").textContent = `${m.win_rate_pct.toFixed(1)}% / ${m.profit_factor.toFixed(2)}x`;
     $("kpi-trades-fees").textContent = `${m.total_trades} trades | Cost: ${fmtUsd(m.total_fees_usd, 0)} (${m.avg_impact_bps.toFixed(1)} bps)`;
