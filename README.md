@@ -1,100 +1,59 @@
-# OxideQuant v2.0
+# OxideQuant v3.0
 
 <p align="left">
   <img src="./web/assets/logo-128.png" alt="OxideQuant Brand Logo" width="76" height="76" />
 </p>
 
-**Institutional-grade Rust + WebAssembly quantitative trading, multi-asset portfolio construction, walk-forward optimization, and live paper-execution terminal.**
+**Institutional-grade Rust + WebAssembly quantitative trading, multi-factor market screener, Markowitz & risk-parity portfolio studio, walk-forward optimizer, and Supabase Postgres cloud-synced workspace.**
 
 [![Rust Quant CI](https://github.com/zhifanl/oxide-quant/actions/workflows/ci.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/ci.yml)
 [![Deploy WASM Terminal](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml)
 [![Live Demo](https://img.shields.io/badge/Live_Terminal-Rust_%2B_WebAssembly-2563eb?style=flat&logo=webassembly)](https://zhifanl.github.io/oxide-quant/)
+[![Database](https://img.shields.io/badge/Cloud_DB-Supabase_Postgres_%2B_RLS-16a34a?style=flat)](./supabase/migrations/20261228234500_oxidequant_v3_schema.sql)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-> ### **[Launch the Live Rust + WebAssembly Quantitative Terminal](https://zhifanl.github.io/oxide-quant/)**
-> *Executes the compiled `oxide-core` Rust quantitative engine directly in your browser via WebAssembly across **220+ curated securities** — covering **all 100 Nasdaq-100 companies**, **60+ S&P 500 sector leaders**, **Mutual Funds** (Fidelity, Franklin Templeton, Invesco, Vanguard), **Passive ETFs**, and **24/7 Digital Assets** with zero server maintenance.*
+> ### **[Launch the Live Multi-Route Rust + WebAssembly Platform](https://zhifanl.github.io/oxide-quant/)**
+> *Executes the compiled `oxide-core` Rust quantitative engine directly in your browser via WebAssembly across **222 curated securities** — covering **all 100 Nasdaq-100 companies**, **60+ S&P 500 sector leaders**, **Mutual Funds** (Fidelity, Franklin Templeton, Invesco, Vanguard), **Passive ETFs**, and **24/7 Digital Assets**, backed by **Supabase Auth & Managed Postgres with Row-Level Security**.*
 
 ---
 
-## Core Capabilities
+## Multi-Route Application Architecture
 
-1. **220-Security Zero-Pipeline Market Universe**
-   - **All 100 Nasdaq-100 Constituents**: Full coverage across semiconductors, enterprise cloud, cybersecurity, biotechnology, consumer platforms, and industrials (`NVDA`, `MSFT`, `AAPL`, `AVGO`, `COST`, `NFLX`, `LIN`, `ISRG`, `PANW`, `KLAC`, and all remaining constituents).
-   - **60+ S&P 500 Sector Leaders**: Financials & capital markets (`BRK.B`, `JPM`, `V`, `GS`, `BLK`), healthcare & biopharma (`LLY`, `UNH`, `JNJ`, `ABBV`, `TMO`), industrials, defense & energy (`GE`, `CAT`, `RTX`, `XOM`, `CVX`), and consumer leaders (`WMT`, `PG`, `HD`, `KO`, `MCD`).
-   - **Mutual Funds (Split & Dividend-Adjusted Daily NAV)**:
-     - **Fidelity**: `FXAIX`, `FCNTX`, `FBGRX`, `FSPTX`, `FSELX`, `FSCSX`, `FSPHX`, `FBALX`
-     - **Franklin Templeton**: `FKDNX` (DynaTech), `FKIQX` (Growth), `FKGRX`, `FRDPX` (Rising Dividends)
-     - **Invesco**: `OPPAX` (Global), `ACSTX` (Comstock), `ACEIX` (Equity & Income)
-     - **Vanguard & JPMorgan**: `VFIAX`, `VTSAX`, `VWENX`, `VGHCX`, `JEPI`
-   - **33 Passive Index, Factor, Sector & Macro ETFs**: Vanguard (`VOO`, `VTI`, `VGT`, `VUG`, `VTV`, `VXUS`, `BND`), Invesco (`QQQ`, `QQQM`, `RSP`, `SPHQ`), iShares (`IVV`, `IWM`, `SOXX`, `IGV`, `AGG`, `IEF`, `TLT`), State Street SPDR (`SPY`, `DIA`, `XLK`, `XLV`, `XLF`, `XLY`, `XLP`, `XLI`, `XLE`, `XLU`, `XLRE`, `GLD`), and Schwab (`SCHD`, `SCHG`).
-   - **24/7 Digital Assets + Custom Tickers & CSV Import**: Live spot series via Binance Vision CDN & Coinbase (`BTC-USD`, `ETH-USD`, `SOL-USD`, `BNB-USD`, `XRP-USD`, `ADA-USD`, `AVAX-USD`, `LINK-USD`), direct lookup for any unlisted ticker, custom OHLCV CSV import, and verified offline historical snapshots.
+Each route uses an adaptive layout tailored to its workflow (collapsible parameter rail on `/terminal/:symbol`, spacious full-width workspace across discovery, portfolio optimization, research, paper execution, and user cloud storage):
 
-2. **Interactive Multi-Pane Charting & Visibility Architecture**
-   - **Natural Gesture & Precision Chart Zoom**: Click-and-drag across any region of the chart to **rubber-band select and zoom directly into a candle window** (`Drag: Zoom` / `Drag: Pan`), hover your cursor at any date and scroll/trackpad-zoom anchored on that bar, pinch with **two fingers on mobile/tablet**, double-click (or click the floating `Reset Zoom` pill) to snap back, or select horizon presets (`1M`, `3M`, `6M`, `YTD`, `1Y`, `ALL`) and exact calendar windows (`From` -> `To`).
-   - **Full Bar & Technical Telemetry Inspector**: Real-time top-of-chart readout displaying `Date`, `Open`, `High`, `Low`, `Close`, `Change %`, `High-Low Range %`, `Volume`, `Fast/Slow EMA`, `RSI`, `MACD Histogram`, `ADX`, and `ATR`—plus click-to-zoom from any trade row in the Execution Blotter.
-   - **Configurable Overlays, Sub-Panes & Workspace Panels**:
-     - Toggle price overlays independently (`Fast EMA`, `Slow EMA`, `Macro Regime SMA`, `Bollinger Bands`, `Donchian Channels`, `T+1 Trade Markers`, `70/30 OOS Split`).
-     - Dynamically add or remove synchronized lower technical panes (`Volume`, `Wilder RSI`, `MACD 12/26/9`, `Wilder ADX & ATR`).
-     - Show or hide workspace tear-sheet panels (`Vital Performance Metrics`, `Master Price Chart`, `Equity/Drawdown/Rolling Sharpe`, `Monthly Returns Heatmap`, `Execution Blotter`) with persistent preferences and **Dark / Light** tonal themes.
-
-3. **Multi-Asset Portfolio & Risk-Parity Basket Engine (`portfolio.rs`)**
-   - Aligns 2–8 securities across stocks, mutual funds, passive ETFs, bonds, gold, and digital assets by UTC calendar session.
-   - Supports **Inverse-Volatility Risk Parity**, **Equal-Weight Rebalanced (`1/N`)**, **Momentum-Tilted Risk Parity**, and **Active Strategy Sleeve Overlay**.
-   - Computes portfolio Sharpe/Sortino/Calmar, **Diversification Benefit %** (volatility reduction vs. weighted standalone volatility), constituent return attribution, and an `N x N` **Cross-Asset Pearson Correlation Matrix**.
-
-4. **54-Point Walk-Forward Parameter Optimizer (`optimizer.rs`) & Microstructure Realism**
-   - **Zero-Snooping Grid Search**: Evaluates 54 hyperparameter combinations strictly on the first **70% In-Sample** training window (`Max Sharpe`, `Max Calmar`, or `Max Sortino`), then validates top candidates on the **unseen 30% Out-of-Sample** window with 1-click parameter application.
-   - **Strict `T+1` Next-Bar Open Execution**: Signals generated at `Bar[T].close` queue for execution at `Bar[T + 1].open` with explicit commission, bid-ask half-spread, square-root volume impact, Treasury cash sweep on uninvested cash, and honest overnight gap-through-stop fills.
-   - **Automated 8-Check Invariant Suite (`validation.rs`)**: Verifies point-in-time causality, `T+1` fill timing, double-entry ledger conservation, transaction-cost monotonicity, gap-through-stop realism, zero-volatility exactness, `252` vs `365.25` annualization, and Bailey & Lopez de Prado's **Deflated Sharpe Ratio (`DSR %`)**.
+| Route | Purpose & Quantitative Capabilities |
+| :--- | :--- |
+| **`/screener`** | **Market Pulse & Multi-Factor Screener** (`screener.rs`): Batch-ranks 32 cross-sector equities, mutual funds, passive ETFs, and digital assets on risk-adjusted 20D/60D momentum, Wilder RSI/ADX, Bollinger Bandwidth Squeeze coils, and point-in-time regime conviction. |
+| **`/terminal/:symbol`** | **Chart & Tear-Sheet Workstation**: Deep-linkable URLs (e.g., `/terminal/NVDA`, `/terminal/FXAIX`), collapsible parameter rail, natural cursor drag-to-zoom, hover-cursor scroll zoom, mobile 2-finger pinch zoom, layer/panel visibility switches, and 1-click cloud snapshot saving. |
+| **`/portfolio`** | **Multi-Asset Portfolio & Markowitz Studio** (`portfolio.rs`): Regularized **Markowitz Max-Sharpe (Tangency)** and **Global Minimum-Variance** projected-simplex solvers alongside **Inverse-Volatility Risk Parity**, **Momentum-Tilted Parity**, **1/N**, and **Strategy Sleeve Overlay**, with `Monthly`, `Quarterly`, `5% Drift Band`, or `Daily` rebalancing turnover costs. |
+| **`/research`** | **Walk-Forward Optimizer & 5-Strategy Matrix** (`optimizer.rs`): Side-by-side 5-model benchmark, 54-grid **70% Train -> 30% Unseen Out-of-Sample** hyperparameter optimizer, 3x3 parameter plateau surface, and 250-path bootstrapped Monte Carlo fan. |
+| **`/broker`** | **Cloud-Synced Paper Trading Desk** (`broker.rs`): Forward rehearsal stream and live exchange quote polling with ratcheting ATR stop price lines and 1-click Supabase Postgres ledger persistence. |
+| **`/workspace`** | **Cloud Library, Named Watchlists & Preferences**: Persists default capital, commission, position sizing methodology, theme, multiple named watchlists, saved strategy snapshots, and saved portfolios in Postgres (with automatic local Guest Mode fallback). |
+| **`/audit`** | **Engine Invariant Verification** (`validation.rs`): Live 8-check mathematical, accounting, and microstructure invariant audit (`8/8 PASSED`). |
+| **`/auth`** | **Supabase Authentication**: Email + Password sign-in/sign-up and passwordless One-Time Code / Magic Link authentication. |
 
 ---
 
-## System Architecture
+## Key Quantitative & Engineering Highlights
 
-```mermaid
-flowchart LR
-    subgraph Data["1. Zero-Pipeline Market Feeds (220+ Securities)"]
-        EQ["Split/Dividend-Adjusted Equities & Funds\n(Nasdaq-100, S&P 500, Mutual Funds, ETFs)"]
-        CR["Binance Vision CDN & Coinbase\n(24/7 Digital Assets)"]
-        SNAP["Bundled Verified Snapshots & CSV\n(Offline Resilience)"]
-    end
+1. **Institutional Position Sizing & Execution Microstructure (`backtest.rs`)**
+   - **Three Position Sizing Engines**: Classic **Turtle ATR Stop Risk Parity**, **Annualized Volatility Targeting** (scales notional inversely to annualized asset volatility `TargetVol / AssetVol`), and **Empirical Half-Kelly** (causally estimated from prior completed trades).
+   - **Strict `T+1` Next-Bar Open Execution**: Signals evaluated at `Bar[T].close` queue strictly for `Bar[T + 1].open` fills with explicit commission, bid-ask half-spread, square-root volume participation impact, Treasury cash sweep on idle cash, and honest overnight gap-through-stop fills.
 
-    subgraph Core["2. oxide-core (Deterministic Rust Kernel)"]
-        IND["Causal Feature Engine\nWilder RSI/ATR/ADX, EMA,\nMACD, BB Squeeze, Donchian"]
-        EXEC["T+1 Open Execution & 5 Models\nATR Risk Parity, Spread + SqrtVol,\nTreasury Sweep, Gap-Stop"]
-        OPT["54-Grid Walk-Forward Optimizer\n(70% Train -> 30% Unseen OOS)"]
-        PORT["Multi-Asset Portfolio Engine\nRisk Parity, Attribution,\nN x N Correlation Matrix"]
-    end
+2. **222-Security Zero-Pipeline Market Universe (`catalog.rs`)**
+   - **All 100 Nasdaq-100 Constituents** + **60+ S&P 500 Sector Leaders**.
+   - **18 Mutual Funds** (split- and dividend-adjusted daily NAV): **Fidelity** (`FXAIX`, `FCNTX`, `FBGRX`, `FSPTX`, `FSELX`, `FSCSX`, `FSPHX`, `FBALX`), **Franklin Templeton** (`FKDNX`, `FKIQX`, `FKGRX`, `FRDPX`), **Invesco** (`OPPAX`, `ACSTX`, `ACEIX`), and **Vanguard / JPMorgan** (`VFIAX`, `VTSAX`, `VWENX`, `VGHCX`, `JEPI`).
+   - **33 Passive Index, Factor, Sector & Bond/Gold ETFs** (`SPY`, `VOO`, `QQQM`, `VTI`, `SCHD`, `SOXX`, `XLK`–`XLRE`, `TLT`, `IEF`, `AGG`, `GLD`) + **8 Digital Assets** + custom ticker & OHLCV CSV import.
 
-    subgraph Runtime["3. Dual Targets"]
-        SRV["oxide-server\nTokio + Axum & --cli"]
-        WASM["oxide-wasm\nBrowser WebAssembly"]
-    end
-
-    subgraph UI["4. Bespoke Web Terminal (web/)"]
-        CMD["220-Security Command Palette\n& Pinned Watchlist Strip"]
-        TV["Multi-Pane TradingView Charts\nZoom, Date Range & Layer Toggles"]
-        AUD["Tear-Sheet, Portfolio Matrix,\nPaper Broker & 8/8 Audit"]
-    end
-
-    EQ --> IND
-    CR --> IND
-    SNAP --> IND
-    IND --> EXEC
-    EXEC --> OPT
-    EXEC --> PORT
-    OPT --> SRV --> UI
-    PORT --> WASM --> UI
-    UI --- CMD
-    UI --- TV
-    UI --- AUD
-```
+3. **Supabase Managed Postgres & Row-Level Security (`supabase/migrations/`)**
+   - Normalized schema across `public.user_preferences`, `public.user_watchlists`, `public.saved_strategies`, `public.saved_portfolios`, and `public.paper_broker_accounts`.
+   - Enforces least-privilege role grants (`anon` revoked, `authenticated` granted CRUD) and per-operation `SELECT`/`INSERT`/`UPDATE`/`DELETE` policies using cached `(select auth.uid()) = user_id` predicates and composite `(user_id, created_at desc)` indexes.
 
 ---
 
 ## Quick Start
 
-### 1. Native Rust Server + Web Terminal
+### 1. Native Rust Server + Multi-Route Web Application
 ```bash
 cargo run -p oxide-server --release
 ```
@@ -126,5 +85,6 @@ cargo test --workspace
 
 - **OxideQuant** is licensed under the [MIT License](./LICENSE).
 - Financial time-series charts use **Lightweight Charts™ by TradingView** (v5.4.0), licensed under the [Apache License, Version 2.0](./web/vendor/LIGHTWEIGHT-CHARTS-LICENSE) (`Copyright © TradingView, Inc.`, https://www.tradingview.com/).
+- Cloud authentication and Postgres Data API client use **@supabase/supabase-js** (v2.121.0), licensed under the [MIT License](./web/vendor/SUPABASE-JS-LICENSE).
 
 *Disclaimer: OxideQuant is a quantitative research, portfolio analysis, and paper-trading platform for educational and engineering purposes. Nothing herein constitutes investment advice.*

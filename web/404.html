@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>OxideQuant — Redirecting Route</title>
+  <script>
+    (function () {
+      var loc = window.location;
+      var isGhPages = loc.pathname.indexOf("/oxide-quant/") === 0 || loc.pathname === "/oxide-quant";
+      var base = isGhPages ? "/oxide-quant/" : "/";
+      sessionStorage.setItem("oxide_spa_redirect", loc.pathname + loc.search + loc.hash);
+      loc.replace(base);
+    })();
+  </script>
+</head>
+<body></body>
+</html>

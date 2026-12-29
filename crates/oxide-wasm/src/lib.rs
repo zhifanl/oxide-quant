@@ -3,12 +3,20 @@ use oxide_core::{
     broker::PaperBroker,
     catalog::default_catalog,
     optimizer::{run_walk_forward_optimization, OptimizationObjective},
-    portfolio::{run_multi_asset_portfolio, AssetSeriesInput, PortfolioAllocationMode},
+    portfolio::{
+        run_multi_asset_portfolio_with_options, AssetSeriesInput, PortfolioAllocationMode,
+        RebalanceCadence,
+    },
+    screener::{default_screener_symbols, run_multi_factor_screener},
     stress_scenarios::{default_seed_for, generate_stress_scenario_candles},
-    types::{Candle, ExecutionRiskConfig, LiveFeedMode, StrategyId, StrategyParameters},
+    types::{
+        Candle, ExecutionRiskConfig, LiveFeedMode, OpenPosition, StrategyId, StrategyParameters,
+        TradeRecord,
+    },
     validation::run_engine_validation_suite,
 };
 use serde::Deserialize;
+use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
 #[derive(Deserialize)]
@@ -54,6 +62,20 @@ struct WasmPortfolioInput {
     assets: Vec<AssetSeriesInput>,
     #[serde(default = "default_alloc_mode")]
     allocation_mode: PortfolioAllocationMode,
+    #[serde(default)]
+    rebalance_cadence: RebalanceCadence,
+    custom_weights: Option<HashMap<String, f64>>,
+    #[serde(default = "default_strategy")]
+    strategy_id: StrategyId,
+    #[serde(default)]
+    params: StrategyParameters,
+    #[serde(default)]
+    risk: ExecutionRiskConfig,
+}
+
+#[derive(Deserialize)]
+struct WasmScreenerInput {
+    assets: Vec<AssetSeriesInput>,
     #[serde(default = "default_strategy")]
     strategy_id: StrategyId,
     #[serde(default)]
@@ -86,6 +108,14 @@ struct WasmBrokerConfigUpdate {
     risk: Option<ExecutionRiskConfig>,
 }
 
+#[derive(Deserialize)]
+struct WasmBrokerCloudRestore {
+    cash: f64,
+    open_position: Option<OpenPosition>,
+    #[serde(default)]
+    trades: Vec<TradeRecord>,
+}
+
 fn default_strategy() -> StrategyId {
     StrategyId::RegimeEnsemble
 }
@@ -99,6 +129,11 @@ fn default_alloc_mode() -> PortfolioAllocationMode {
 #[wasm_bindgen]
 pub fn wasm_catalog_json() -> String {
     serde_json::to_string(&default_catalog()).unwrap_or_else(|_| "{}".to_string())
+}
+
+#[wasm_bindgen]
+pub fn wasm_default_screener_symbols_json() -> String {
+    serde_json::to_string(&default_screener_symbols()).unwrap_or_else(|_| "[]".to_string())
 }
 
 #[wasm_bindgen]
@@ -182,15 +217,26 @@ pub fn wasm_run_portfolio_json(request_json: &str) -> Result<String, JsValue> {
     let req: WasmPortfolioInput = serde_json::from_str(request_json)
         .map_err(|e| JsValue::from_str(&format!("Invalid portfolio payload: {e}")))?;
 
-    let report = run_multi_asset_portfolio(
+    let report = run_multi_asset_portfolio_with_options(
         &req.assets,
         req.allocation_mode,
+        req.rebalance_cadence,
+        req.custom_weights.as_ref(),
         req.strategy_id,
         &req.params,
         &req.risk,
     )
     .map_err(|e| JsValue::from_str(&e))?;
 
+    serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub fn wasm_run_screener_json(request_json: &str) -> Result<String, JsValue> {
+    let req: WasmScreenerInput = serde_json::from_str(request_json)
+        .map_err(|e| JsValue::from_str(&format!("Invalid screener payload: {e}")))?;
+
+    let report = run_multi_factor_screener(&req.assets, req.strategy_id, &req.params, &req.risk);
     serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
@@ -231,6 +277,14 @@ impl WasmPaperBroker {
         self.inner.risk = init.risk;
         self.inner
             .reload_market(init.symbol, init.timeframe, init.data_source, init.candles);
+        Ok(self.snapshot_json())
+    }
+
+    pub fn restore_cloud_state(&mut self, payload_json: &str) -> Result<String, JsValue> {
+        let data: WasmBrokerCloudRestore = serde_json::from_str(payload_json)
+            .map_err(|e| JsValue::from_str(&format!("Invalid cloud state payload: {e}")))?;
+        self.inner
+            .restore_cloud_account(data.cash, data.open_position, data.trades);
         Ok(self.snapshot_json())
     }
 

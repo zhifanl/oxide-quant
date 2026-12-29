@@ -180,6 +180,15 @@ impl Default for StrategyParameters {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PositionSizingMode {
+    #[default]
+    AtrRiskParity,
+    VolatilityTarget,
+    HalfKelly,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExecutionRiskConfig {
@@ -198,6 +207,8 @@ pub struct ExecutionRiskConfig {
     pub market_impact_coeff: f64,
     pub risk_free_rate_pct: f64,
     pub max_drawdown_circuit_breaker_pct: f64,
+    pub position_sizing_mode: PositionSizingMode,
+    pub target_volatility_pct: f64,
 }
 
 impl Default for ExecutionRiskConfig {
@@ -215,6 +226,8 @@ impl Default for ExecutionRiskConfig {
             market_impact_coeff: 12.0,
             risk_free_rate_pct: 3.5,
             max_drawdown_circuit_breaker_pct: 22.0,
+            position_sizing_mode: PositionSizingMode::AtrRiskParity,
+            target_volatility_pct: 15.0,
         }
     }
 }

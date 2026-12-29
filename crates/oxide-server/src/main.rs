@@ -16,20 +16,24 @@ use oxide_core::{
         run_walk_forward_optimization, OptimizationObjective, WalkForwardOptimizationReport,
     },
     portfolio::{
-        run_multi_asset_portfolio, AssetSeriesInput, PortfolioAllocationMode,
-        PortfolioBacktestReport,
+        run_multi_asset_portfolio_with_options, AssetSeriesInput, PortfolioAllocationMode,
+        PortfolioBacktestReport, RebalanceCadence,
     },
+    screener::{default_screener_symbols, run_multi_factor_screener, ScreenerReport},
     stress_scenarios::default_seed_for,
     types::{
         BacktestResult, Candle, CatalogResponse, EngineValidationReport, ExecutionRiskConfig,
-        LiveFeedMode, StrategyComparisonResult, StrategyId, StrategyParameters,
+        LiveFeedMode, OpenPosition, StrategyComparisonResult, StrategyId, StrategyParameters,
+        TradeRecord,
     },
     validation::run_engine_validation_suite,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::sync::RwLock;
+use tokio::task::JoinSet;
 use tokio::time::{sleep, Duration};
 use tower_http::cors::CorsLayer;
 
@@ -38,6 +42,7 @@ const STYLES_CSS_EMBED: &str = include_str!("../../../web/styles.css");
 const APP_JS_EMBED: &str = include_str!("../../../web/app.js");
 const LWC_JS_EMBED: &str =
     include_str!("../../../web/vendor/lightweight-charts.standalone.production.js");
+const SUPABASE_JS_EMBED: &str = include_str!("../../../web/vendor/supabase.min.js");
 const SNAPSHOTS_JSON_EMBED: &str = include_str!("../../../web/data/real_snapshots.json");
 const MANIFEST_JSON_EMBED: &str = include_str!("../../../web/site.webmanifest");
 const FAVICON_PNG_EMBED: &[u8] = include_bytes!("../../../web/favicon.png");
@@ -125,6 +130,21 @@ struct PortfolioRequest {
     twelve_data_key: Option<String>,
     #[serde(default = "default_alloc_mode")]
     allocation_mode: PortfolioAllocationMode,
+    #[serde(default)]
+    rebalance_cadence: RebalanceCadence,
+    custom_weights: Option<HashMap<String, f64>>,
+    #[serde(default = "default_strategy")]
+    strategy_id: StrategyId,
+    #[serde(default)]
+    params: StrategyParameters,
+    #[serde(default)]
+    risk: ExecutionRiskConfig,
+}
+
+#[derive(Deserialize)]
+struct ScreenerRequest {
+    symbols: Option<Vec<String>>,
+    twelve_data_key: Option<String>,
     #[serde(default = "default_strategy")]
     strategy_id: StrategyId,
     #[serde(default)]
@@ -144,6 +164,9 @@ struct LiveControlRequest {
     twelve_data_key: Option<String>,
     params: Option<StrategyParameters>,
     risk: Option<ExecutionRiskConfig>,
+    cloud_cash: Option<f64>,
+    cloud_open_position: Option<OpenPosition>,
+    cloud_trades: Option<Vec<TradeRecord>>,
 }
 
 fn default_symbol() -> String {
@@ -169,7 +192,7 @@ fn default_alloc_mode() -> PortfolioAllocationMode {
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
     let http_client = reqwest::Client::builder()
-        .user_agent("OxideQuant-Rust-Engine/2.0")
+        .user_agent("OxideQuant-Rust-Engine/3.0")
         .build()
         .expect("Failed to build HTTP client");
 
@@ -213,7 +236,18 @@ async fn main() {
     };
 
     let app = Router::new()
+        // Multi-Page SPA Routes
         .route("/", get(serve_index))
+        .route("/screener", get(serve_index))
+        .route("/terminal", get(serve_index))
+        .route("/terminal/{symbol}", get(serve_index))
+        .route("/portfolio", get(serve_index))
+        .route("/research", get(serve_index))
+        .route("/broker", get(serve_index))
+        .route("/workspace", get(serve_index))
+        .route("/audit", get(serve_index))
+        .route("/auth", get(serve_index))
+        // Static Assets & Vendored Bundles
         .route("/styles.css", get(serve_css))
         .route("/app.js", get(serve_js))
         .route("/favicon.png", get(serve_favicon_png))
@@ -227,7 +261,9 @@ async fn main() {
             "/vendor/lightweight-charts.standalone.production.js",
             get(serve_lwc_js),
         )
+        .route("/vendor/supabase.min.js", get(serve_supabase_js))
         .route("/data/real_snapshots.json", get(serve_snapshots_json))
+        // Quantitative JSON APIs
         .route("/api/health", get(api_health))
         .route("/api/catalog", get(api_catalog))
         .route("/api/validate", get(api_validate))
@@ -235,8 +271,10 @@ async fn main() {
         .route("/api/compare", post(api_compare))
         .route("/api/optimize", post(api_optimize))
         .route("/api/portfolio", post(api_portfolio))
+        .route("/api/screener", post(api_screener))
         .route("/api/live/status", get(api_live_status))
         .route("/api/live/control", post(api_live_control))
+        .fallback(get(serve_index))
         .layer(CorsLayer::permissive())
         .with_state(app_state);
 
@@ -383,9 +421,15 @@ fn spawn_live_worker(state: Arc<RwLock<PaperBroker>>, client: reqwest::Client) {
 }
 
 async fn serve_index() -> Html<String> {
-    let html = tokio::fs::read_to_string("web/index.html")
+    let raw = tokio::fs::read_to_string("web/index.html")
         .await
         .unwrap_or_else(|_| INDEX_HTML_EMBED.to_string());
+    // Inject <base href="/" /> when serving nested routes like /terminal/NVDA directly
+    let html = if raw.contains("<base ") {
+        raw
+    } else {
+        raw.replacen("<head>", "<head>\n  <base href=\"/\" />", 1)
+    };
     Html(html)
 }
 
@@ -414,6 +458,20 @@ async fn serve_lwc_js() -> Response {
     let js = tokio::fs::read_to_string("web/vendor/lightweight-charts.standalone.production.js")
         .await
         .unwrap_or_else(|_| LWC_JS_EMBED.to_string());
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        js,
+    )
+        .into_response()
+}
+
+async fn serve_supabase_js() -> Response {
+    let js = tokio::fs::read_to_string("web/vendor/supabase.min.js")
+        .await
+        .unwrap_or_else(|_| SUPABASE_JS_EMBED.to_string());
     (
         [(
             header::CONTENT_TYPE,
@@ -620,26 +678,37 @@ async fn api_portfolio(
         ));
     }
 
-    let mut assets = Vec::with_capacity(unique_syms.len());
+    let mut set = JoinSet::new();
     for sym in unique_syms {
-        let ds = load_market_candles(
-            &state.http_client,
-            &sym,
-            "1d",
-            req.limit.clamp(120, 750),
-            None,
-            req.twelve_data_key.as_deref(),
-        )
-        .await;
-        assets.push(AssetSeriesInput {
-            symbol: ds.symbol,
-            candles: ds.candles,
+        let client = state.http_client.clone();
+        let td_key = req.twelve_data_key.clone();
+        let lim = req.limit.clamp(120, 750);
+        set.spawn(async move {
+            let ds = load_market_candles(&client, &sym, "1d", lim, None, td_key.as_deref()).await;
+            AssetSeriesInput {
+                symbol: ds.symbol,
+                candles: ds.candles,
+            }
         });
     }
 
-    let report = run_multi_asset_portfolio(
+    let mut assets = Vec::new();
+    while let Some(Ok(item)) = set.join_next().await {
+        assets.push(item);
+    }
+    // Preserve user-requested symbol ordering
+    assets.sort_by_key(|a| {
+        req.symbols
+            .iter()
+            .position(|s| s.eq_ignore_ascii_case(&a.symbol))
+            .unwrap_or(999)
+    });
+
+    let report = run_multi_asset_portfolio_with_options(
         &assets,
         req.allocation_mode,
+        req.rebalance_cadence,
+        req.custom_weights.as_ref(),
         req.strategy_id,
         &req.params,
         &req.risk,
@@ -647,6 +716,49 @@ async fn api_portfolio(
     .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
 
     Ok(Json(report))
+}
+
+async fn api_screener(
+    State(state): State<AppState>,
+    Json(req): Json<ScreenerRequest>,
+) -> Json<ScreenerReport> {
+    let syms: Vec<String> = match req.symbols {
+        Some(list) if !list.is_empty() => list
+            .into_iter()
+            .map(|s| s.trim().to_uppercase())
+            .filter(|s| !s.is_empty())
+            .take(36)
+            .collect(),
+        _ => default_screener_symbols()
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+    };
+
+    let mut set = JoinSet::new();
+    for sym in syms {
+        let client = state.http_client.clone();
+        let td_key = req.twelve_data_key.clone();
+        set.spawn(async move {
+            let ds = load_market_candles(&client, &sym, "1d", 160, None, td_key.as_deref()).await;
+            AssetSeriesInput {
+                symbol: ds.symbol,
+                candles: ds.candles,
+            }
+        });
+    }
+
+    let mut assets = Vec::new();
+    while let Some(Ok(item)) = set.join_next().await {
+        assets.push(item);
+    }
+
+    Json(run_multi_factor_screener(
+        &assets,
+        req.strategy_id,
+        &req.params,
+        &req.risk,
+    ))
 }
 
 async fn api_live_status(State(state): State<AppState>) -> Json<LiveBotSnapshot> {
@@ -750,6 +862,11 @@ async fn api_live_control(
             if !guard.flatten_position() {
                 guard.push_log("info", "Flatten requested — no open position".to_string());
             }
+        }
+        "restore_cloud" => {
+            let cash = req.cloud_cash.unwrap_or(guard.cash);
+            let trades = req.cloud_trades.unwrap_or_default();
+            guard.restore_cloud_account(cash, req.cloud_open_position, trades);
         }
         "reset" | "configure" => {
             if let Some(ds) = reloaded_ds {

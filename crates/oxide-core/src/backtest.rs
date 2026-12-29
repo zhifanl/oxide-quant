@@ -7,12 +7,14 @@ use crate::indicators::build_indicators;
 use crate::strategies::{evaluate_signal, strategy_catalog};
 use crate::types::{
     AssetSector, BacktestResult, Candle, EquityPoint, ExecutionRiskConfig, IndicatorPoint,
-    OpenPosition, PendingOrder, PerformanceMetrics, SignalAction, StrategyComparisonEntry,
-    StrategyComparisonResult, StrategyId, StrategyParameters, TradeRecord,
+    OpenPosition, PendingOrder, PerformanceMetrics, PositionSizingMode, SignalAction,
+    StrategyComparisonEntry, StrategyComparisonResult, StrategyId, StrategyParameters, TradeRecord,
 };
 
-/// Volatility-Targeted ATR Position Sizing (Turtle Risk Parity):
-/// `units = min( (equity * risk_pct) / (ATR * stop_mult) , (equity * max_pos_pct) / fill_price )`
+/// Institutional Position Sizing supporting 3 methodologies:
+/// 1. `AtrRiskParity`: Turtle stop-distance risk parity `(equity * risk_pct) / (ATR * stop_mult)`
+/// 2. `VolatilityTarget`: Scales notional inversely to annualized asset volatility `target_vol / asset_vol`
+/// 3. `HalfKelly`: Empirical Half-Kelly fraction from realized prior trades (causal warmup via ATR Risk Parity)
 pub fn calculate_volatility_adjusted_size(
     equity: f64,
     reference_price: f64,
@@ -20,17 +22,80 @@ pub fn calculate_volatility_adjusted_size(
     stop_atr_multiplier: f64,
     risk: &ExecutionRiskConfig,
 ) -> (f64, f64) {
+    calculate_position_size_for_mode(
+        equity,
+        reference_price,
+        atr,
+        stop_atr_multiplier,
+        252.0,
+        &[],
+        risk,
+    )
+}
+
+pub fn calculate_position_size_for_mode(
+    equity: f64,
+    reference_price: f64,
+    atr: f64,
+    stop_atr_multiplier: f64,
+    bars_per_year: f64,
+    prior_trades: &[TradeRecord],
+    risk: &ExecutionRiskConfig,
+) -> (f64, f64) {
     let stop_distance = (atr * stop_atr_multiplier).max(reference_price * 0.004);
     let stop_loss = (reference_price - stop_distance).max(reference_price * 0.05);
-    let risk_dollars = equity * (risk.risk_per_trade_pct / 100.0).clamp(0.001, 0.25);
-    let risk_units = risk_dollars / stop_distance;
-
     let fee_rate = (risk.commission_bps / 10_000.0).max(0.0);
     let max_notional =
         equity * (risk.max_position_pct / 100.0).clamp(0.05, 0.99) / (1.0 + fee_rate);
     let cap_units = max_notional / reference_price.max(1e-9);
 
-    let units = risk_units.min(cap_units).max(0.0);
+    let raw_units = match risk.position_sizing_mode {
+        PositionSizingMode::AtrRiskParity => {
+            let risk_dollars = equity * (risk.risk_per_trade_pct / 100.0).clamp(0.001, 0.25);
+            risk_dollars / stop_distance
+        }
+        PositionSizingMode::VolatilityTarget => {
+            let bar_vol_frac = (atr / reference_price.max(1e-9)).clamp(0.003, 0.20);
+            let ann_vol_pct = bar_vol_frac * bars_per_year.max(252.0).sqrt() * 100.0;
+            let target_vol = risk.target_volatility_pct.clamp(4.0, 60.0);
+            let alloc_frac = (target_vol / ann_vol_pct.max(3.0)).clamp(0.05, 0.98);
+            (equity * alloc_frac) / reference_price.max(1e-9)
+        }
+        PositionSizingMode::HalfKelly => {
+            if prior_trades.len() < 5 {
+                let risk_dollars = equity * (risk.risk_per_trade_pct / 100.0).clamp(0.001, 0.25);
+                risk_dollars / stop_distance
+            } else {
+                let wins: Vec<f64> = prior_trades
+                    .iter()
+                    .filter(|t| t.return_pct > 0.0)
+                    .map(|t| t.return_pct)
+                    .collect();
+                let losses: Vec<f64> = prior_trades
+                    .iter()
+                    .filter(|t| t.return_pct <= 0.0)
+                    .map(|t| t.return_pct.abs())
+                    .collect();
+                let p_win = wins.len() as f64 / prior_trades.len() as f64;
+                let avg_win = if wins.is_empty() {
+                    1.0
+                } else {
+                    wins.iter().sum::<f64>() / wins.len() as f64
+                };
+                let avg_loss = if losses.is_empty() {
+                    1.0
+                } else {
+                    (losses.iter().sum::<f64>() / losses.len() as f64).max(0.25)
+                };
+                let payoff_b = (avg_win / avg_loss).clamp(0.3, 6.0);
+                let full_kelly = p_win - ((1.0 - p_win) / payoff_b);
+                let half_kelly_frac = (0.5 * full_kelly).clamp(0.08, 0.95);
+                (equity * half_kelly_frac) / reference_price.max(1e-9)
+            }
+        }
+    };
+
+    let units = raw_units.min(cap_units).max(0.0);
     (units, stop_loss)
 }
 
@@ -262,11 +327,13 @@ fn simulate_execution_loop(
                     ..
                 } => {
                     if open_pos.is_none() && !circuit_breaker_triggered {
-                        let (est_qty, _) = calculate_volatility_adjusted_size(
+                        let (est_qty, _) = calculate_position_size_for_mode(
                             cash,
                             candle.open,
                             signal_atr,
                             stop_atr_multiplier,
+                            bars_per_year,
+                            &trades,
                             risk,
                         );
                         let entry_impact_bps = estimate_execution_friction_bps(
@@ -278,11 +345,13 @@ fn simulate_execution_loop(
                         );
                         let fill_entry =
                             candle.open * (1.0 + (entry_impact_bps / 10_000.0).clamp(0.0, 0.05));
-                        let (qty, stop_loss) = calculate_volatility_adjusted_size(
+                        let (qty, stop_loss) = calculate_position_size_for_mode(
                             cash,
                             fill_entry,
                             signal_atr,
                             stop_atr_multiplier,
+                            bars_per_year,
+                            &trades,
                             risk,
                         );
                         let notional = qty * fill_entry;

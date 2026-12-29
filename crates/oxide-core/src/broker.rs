@@ -139,6 +139,33 @@ impl PaperBroker {
         }
     }
 
+    pub fn restore_cloud_account(
+        &mut self,
+        cash: f64,
+        open_position: Option<OpenPosition>,
+        trades: Vec<TradeRecord>,
+    ) {
+        if cash.is_finite() && cash >= 0.0 {
+            self.cash = cash;
+        }
+        self.open_position = open_position;
+        self.trades = trades;
+        let last_px = self.candles.last().map(|c| c.close).unwrap_or(100.0);
+        let pos_val = self
+            .open_position
+            .as_ref()
+            .map(|p| p.quantity * last_px)
+            .unwrap_or(0.0);
+        let eq = self.cash + pos_val;
+        if eq > self.peak_equity {
+            self.peak_equity = eq;
+        }
+        self.push_log(
+            "info",
+            format!("Restored cloud paper account state (Equity: ${:.2})", eq),
+        );
+    }
+
     pub fn reload_market(
         &mut self,
         symbol: String,

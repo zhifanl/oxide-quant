@@ -6,6 +6,7 @@ pub mod indicators;
 pub mod optimizer;
 pub mod portfolio;
 pub mod prng;
+pub mod screener;
 pub mod strategies;
 pub mod stress_scenarios;
 pub mod types;
