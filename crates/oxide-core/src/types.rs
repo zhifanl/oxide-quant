@@ -25,6 +25,8 @@ pub enum AssetSector {
     CommunicationUtilities,
     CryptoSpot,
     StressScenario,
+    #[serde(alias = "equities", other)]
+    ListedEquity,
 }
 
 impl AssetSector {
@@ -41,6 +43,7 @@ impl AssetSector {
             AssetSector::CommunicationUtilities => "Media, Telecom & Utilities",
             AssetSector::CryptoSpot => "Digital Assets (24/7)",
             AssetSector::StressScenario => "Controlled Stress Lab",
+            AssetSector::ListedEquity => "Listed Equities",
         }
     }
 
@@ -53,15 +56,16 @@ impl AssetSector {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MarketInstrument {
-    pub symbol: &'static str,
-    pub name: &'static str,
-    pub universe: &'static str,
-    pub issuer_or_industry: &'static str,
+    pub symbol: String,
+    pub name: String,
+    pub universe: String,
+    pub issuer_or_industry: String,
     pub sector: AssetSector,
-    pub sector_label: &'static str,
-    pub provider: &'static str,
+    pub sector_label: String,
+    #[serde(default)]
+    pub provider: String,
     pub trading_days_per_year: f64,
 }
 

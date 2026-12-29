@@ -1,43 +1,26 @@
 use oxide_core::{
     backtest::{compare_all_strategies, run_backtest},
-    types::{Candle, ExecutionRiskConfig, StrategyId, StrategyParameters},
+    stress_scenarios::generate_stress_scenario_candles,
+    types::{ExecutionRiskConfig, StrategyId, StrategyParameters},
     validation::run_engine_validation_suite,
 };
 
-fn load_real_spy_fixture() -> Vec<Candle> {
-    let csv = include_str!("../../../fixtures/spy_daily_real.csv");
-    csv.lines()
-        .skip(1)
-        .filter_map(|line| {
-            let parts: Vec<&str> = line.split(',').collect();
-            if parts.len() < 6 {
-                return None;
-            }
-            Some(Candle {
-                timestamp: parts[0].parse().ok()?,
-                open: parts[1].parse().ok()?,
-                high: parts[2].parse().ok()?,
-                low: parts[3].parse().ok()?,
-                close: parts[4].parse().ok()?,
-                volume: parts[5].parse().ok()?,
-            })
-        })
-        .collect()
-}
-
 #[test]
-fn test_real_spy_daily_market_execution_and_tearsheet() {
-    let spy_bars = load_real_spy_fixture();
-    assert!(
-        spy_bars.len() >= 350,
-        "Expected >= 350 real SPY daily bars, got {}",
-        spy_bars.len()
-    );
+fn test_causal_t_plus_1_execution_and_tearsheet_invariants() {
+    let bars = generate_stress_scenario_candles("STRESS-REGIME", "1d", 420, 42, 1_750_000_000);
+    assert_eq!(bars.len(), 420);
 
     let params = StrategyParameters::default();
     let risk = ExecutionRiskConfig::default();
 
-    let cmp = compare_all_strategies("SPY", "1d", "Real SPY Fixture", &spy_bars, &params, &risk);
+    let cmp = compare_all_strategies(
+        "SERIES_BENCH",
+        "1d",
+        "Controlled Verification Series",
+        &bars,
+        &params,
+        &risk,
+    );
     assert_eq!(cmp.entries.len(), 5);
 
     for entry in &cmp.entries {
@@ -50,15 +33,14 @@ fn test_real_spy_daily_market_execution_and_tearsheet() {
     }
 
     let bt = run_backtest(
-        "SPY",
+        "SERIES_BENCH",
         "1d",
-        "Real SPY Fixture",
-        &spy_bars,
+        "Controlled Verification Series",
+        &bars,
         StrategyId::RegimeEnsemble,
         &params,
         &risk,
     );
-    // Verify 100% of trades executed strictly after signal bar (T+1 Open causality)
     for tr in &bt.trades {
         assert!(
             tr.entry_time > tr.signal_time,

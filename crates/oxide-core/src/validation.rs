@@ -57,7 +57,7 @@ fn check_strict_causality() -> ValidationCheckResult {
     let ind_a = build_indicators(&base, &params, &risk);
     let ind_b = build_indicators(&mutated, &params, &risk);
     let bt_a = run_backtest(
-        "SPY",
+        "SYNTH_EQUITY",
         "1d",
         "Audit",
         &base,
@@ -66,7 +66,7 @@ fn check_strict_causality() -> ValidationCheckResult {
         &risk,
     );
     let bt_b = run_backtest(
-        "SPY",
+        "SYNTH_EQUITY",
         "1d",
         "Audit",
         &mutated,
@@ -100,7 +100,7 @@ fn check_next_bar_open_execution() -> ValidationCheckResult {
     let params = StrategyParameters::default();
     let risk = ExecutionRiskConfig::default();
     let bt = run_backtest(
-        "SPY",
+        "SYNTH_EQUITY",
         "1d",
         "Audit",
         &bars,
@@ -138,7 +138,7 @@ fn check_capital_conservation() -> ValidationCheckResult {
     };
 
     let bt = run_backtest(
-        "MSFT",
+        "SYNTH_EQUITY",
         "1d",
         "Audit",
         &bars,
@@ -197,7 +197,7 @@ fn check_friction_monotonicity() -> ValidationCheckResult {
     };
 
     let bt_zero = run_backtest(
-        "SPY",
+        "SYNTH_EQUITY",
         "1d",
         "Audit",
         &bars,
@@ -206,7 +206,7 @@ fn check_friction_monotonicity() -> ValidationCheckResult {
         &zero_cost,
     );
     let bt_high = run_backtest(
-        "SPY",
+        "SYNTH_EQUITY",
         "1d",
         "Audit",
         &bars,
@@ -287,7 +287,7 @@ fn check_gap_down_stop_realism() -> ValidationCheckResult {
     let params = StrategyParameters::default();
     let risk = ExecutionRiskConfig::default();
     let bt = run_backtest(
-        "NVDA",
+        "SYNTH_BREAKOUT",
         "1d",
         "Audit",
         &bars,
@@ -361,8 +361,8 @@ fn check_asset_class_annualization() -> ValidationCheckResult {
         })
         .collect();
 
-    let eq_days = infer_bars_per_year("MSFT", &daily_bars);
-    let crypto_days = infer_bars_per_year("BTC-USD", &daily_bars);
+    let eq_days = infer_bars_per_year("SYNTH_EQUITY", &daily_bars);
+    let crypto_days = infer_bars_per_year("SYNTH-USD", &daily_bars);
     let passed = (eq_days - 252.0).abs() < 1e-6 && (crypto_days - 365.25).abs() < 1e-6;
 
     ValidationCheckResult {

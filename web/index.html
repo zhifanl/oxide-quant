@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OxideQuant — Investor Research Hub, Legendary Masters &amp; Quant Lab</title>
-  <meta name="description" content="Progressive Rust and WebAssembly investment research platform: Seeking Alpha &amp; Moomoo-style ticker dossiers, Legendary Investors Council (Buffett, Druckenmiller, Lynch, Mark Schmehl), and an institutional Pure Quant Lab backed by Supabase Postgres." />
+  <title>OxideQuant — Live Market Research, SEC 13F Filings &amp; Quant Lab</title>
+  <meta name="description" content="100% live Rust and WebAssembly investment research platform: live SEC EDGAR 10,000+ security discovery, live Form 13F-HR institutional holdings XML parser, live fundamentals &amp; news dossiers, and a causal T+1 Pure Quant Lab backed by Supabase Postgres." />
   <meta name="theme-color" content="#0f1115" />
   <link rel="icon" type="image/png" sizes="32x32" href="./favicon.png" />
   <link rel="icon" type="image/png" sizes="64x64" href="./assets/logo-64.png" />
@@ -189,7 +189,7 @@
     <!-- Top Application Navigation & Progressive Hub Switcher -->
     <header class="topbar">
       <div class="topbar-left">
-        <a href="/investor/SPY" class="brand" id="brand-home-link">
+        <a href="/investor" class="brand" id="brand-home-link">
           <div class="brand-mark">
             <img src="./assets/logo-128.png" srcset="./assets/logo-64.png 1x, ./assets/logo-128.png 2x" alt="OxideQuant Logo" class="brand-logo-img" width="34" height="34" />
           </div>
@@ -198,15 +198,15 @@
               <span class="brand-name">OxideQuant</span>
               <span class="runtime-tag" id="runtime-badge">RUST ENGINE</span>
             </div>
-            <div class="brand-sub" id="global-datasource">Initializing market feed...</div>
+            <div class="brand-sub" id="global-datasource">Connecting live market feeds...</div>
           </div>
         </a>
 
-        <!-- Global Command Search Pill (222 Securities) -->
-        <button type="button" class="instrument-trigger" id="btn-open-command" title="Search 222 stocks, mutual funds, passive ETFs, and crypto pairs (Cmd+K)">
+        <!-- Global Live Command Search Pill -->
+        <button type="button" class="instrument-trigger" id="btn-open-command" title="Search 10,000+ live SEC equities, open-end mutual funds, ETFs, and 24/7 digital assets (Cmd+K)">
           <svg class="icon-15 muted-icon"><use href="#ic-search"></use></svg>
-          <span class="trig-sym" id="trig-symbol">SPY</span>
-          <span class="trig-name" id="trig-name">SPDR S&amp;P 500 ETF Trust</span>
+          <span class="trig-sym" id="trig-symbol">LIVE</span>
+          <span class="trig-name" id="trig-name">Discovering live market universe...</span>
           <span class="trig-kbd">Cmd K</span>
         </button>
       </div>
@@ -214,11 +214,11 @@
       <!-- Progressive Hub Navigation (Changes cleanly by mode so pages are never cluttered) -->
       <nav class="primary-nav" id="primary-hub-nav" aria-label="Workspace Hubs">
         <!-- Normal Investor Hub Tabs (Shown in Investor & Advanced Modes) -->
-        <a href="/investor/SPY" class="nav-tab active" data-route="investor" data-hub-vis="investor,advanced" id="nav-link-investor">
+        <a href="/investor" class="nav-tab active" data-route="investor" data-hub-vis="investor,advanced" id="nav-link-investor">
           Ticker Research
         </a>
         <a href="/masters" class="nav-tab" data-route="masters" data-hub-vis="investor,advanced" id="nav-link-masters">
-          Legendary Masters
+          Institutions &amp; 13F
         </a>
         <a href="/ideas" class="nav-tab" data-route="ideas" data-hub-vis="investor,advanced" id="nav-link-ideas">
           Market Ideas
@@ -233,7 +233,7 @@
         </a>
 
         <!-- Pure Quant Lab Exclusive Tabs -->
-        <a href="/terminal/SPY" class="nav-tab" data-route="terminal" data-hub-vis="quant" id="nav-link-terminal" hidden>
+        <a href="/terminal" class="nav-tab" data-route="terminal" data-hub-vis="quant" id="nav-link-terminal" hidden>
           Quant Terminal
         </a>
         <a href="/research" class="nav-tab" data-route="research" data-hub-vis="quant" id="nav-link-research" hidden>
@@ -296,12 +296,12 @@
     <div class="watchlist-strip" id="global-watchlist-strip">
       <div class="watchlist-label">
         <svg class="icon-13"><use href="#ic-pin"></use></svg>
-        <span id="active-watchlist-title">WATCHLIST</span>
+        <span id="active-watchlist-title">LIVE WATCHLIST</span>
       </div>
       <div class="watchlist-chips" id="watchlist-chips"></div>
-      <button type="button" class="watchlist-add-btn" id="btn-watchlist-manage" title="Browse all 222 securities and pin to watchlist">
+      <button type="button" class="watchlist-add-btn" id="btn-watchlist-manage" title="Search 10,000+ live SEC securities, ETFs, mutual funds &amp; digital assets">
         <svg class="icon-13"><use href="#ic-plus"></use></svg>
-        <span>Browse 222 Securities</span>
+        <span>Search Live Universe</span>
       </button>
     </div>
 
@@ -315,13 +315,13 @@
         <div class="rail-section">
           <div class="rail-header">
             <span class="rail-title">Horizon &amp; Data Feed</span>
-            <span class="pill-tag" id="sector-pill">Passive ETF</span>
+            <span class="pill-tag" id="sector-pill">Live Feed</span>
           </div>
 
           <select id="select-symbol" class="sr-only" aria-label="Selected Symbol"></select>
 
           <div class="custom-ticker-box">
-            <input type="text" id="input-custom-ticker" class="text-input" placeholder="Load ticker (e.g. NVDA, FXAIX, FKDNX)" maxlength="18" />
+            <input type="text" id="input-custom-ticker" class="text-input" placeholder="Enter any live ticker or Cmd+K" maxlength="18" />
             <button type="button" class="btn-tonal" id="btn-load-ticker">Load</button>
           </div>
 
@@ -513,14 +513,14 @@
           <div class="dossier-hero surface-card">
             <div class="dossier-hero-left">
               <div class="dossier-badges">
-                <span class="pill-tag" id="inv-kind-badge">Common Stock</span>
-                <span class="pill-tag" id="inv-universe-badge">US Equities</span>
-                <span class="pill-tag" id="inv-issuer-badge">Sector</span>
+                <span class="pill-tag" id="inv-kind-badge">Live Security</span>
+                <span class="pill-tag" id="inv-universe-badge">Live Exchange</span>
+                <span class="pill-tag" id="inv-issuer-badge">Category</span>
                 <span class="pill-tag" id="inv-earnings-badge" hidden>Next Earnings: —</span>
               </div>
 
               <div class="dossier-title-row">
-                <h1 class="dossier-sym-title"><span id="inv-symbol">SPY</span> <span class="dossier-name-sub" id="inv-name">SPDR S&amp;P 500 ETF Trust</span></h1>
+                <h1 class="dossier-sym-title"><span id="inv-symbol">—</span> <span class="dossier-name-sub" id="inv-name">Discovering live market quote...</span></h1>
               </div>
 
               <div class="dossier-quote-row">
@@ -566,7 +566,7 @@
                 </button>
                 <button type="button" class="btn-outline compact" id="btn-inv-open-masters">
                   <svg class="icon-13"><use href="#ic-award"></use></svg>
-                  <span>6 Masters View</span>
+                  <span>SEC 13F &amp; Factors</span>
                 </button>
                 <button type="button" class="btn-outline compact" id="btn-inv-open-quant" hidden>
                   <svg class="icon-13"><use href="#ic-terminal"></use></svg>
@@ -703,14 +703,14 @@
             </div>
           </div>
 
-          <!-- Legendary Masters Mini-Consensus Strip -->
+          <!-- Quantitative Factor Disciplines Mini-Consensus Strip -->
           <div class="surface-card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">How Legendary Investors &amp; Fund Managers Rate <span id="inv-guru-sym">SPY</span></h2>
-                <span class="card-subtitle">Evaluated through the codified frameworks of Buffett, Druckenmiller, Lynch, Mark Schmehl, Will Danoff &amp; John Bogle</span>
+                <h2 class="card-title">Quantitative Factor Disciplines on <span id="inv-guru-sym">—</span></h2>
+                <span class="card-subtitle">Evaluated across 6 pure mathematical factor frameworks (Quality Moat, Macro Acceleration, GARP, ROC Inflection, Margin Compounding &amp; Diversification)</span>
               </div>
-              <a href="/masters" class="btn-tonal compact" data-route="masters">Open Full Masters Council</a>
+              <a href="/masters" class="btn-tonal compact" data-route="masters">Open Live SEC 13F &amp; Factor Hub</a>
             </div>
             <div class="guru-mini-grid" id="inv-guru-mini-grid"></div>
           </div>
@@ -728,18 +728,18 @@
           </div>
         </section>
 
-        <!-- ==================== HUB 2: /masters (LEGENDARY INVESTORS & MUTUAL FUND MANAGERS COUNCIL) ==================== -->
+        <!-- ==================== HUB 2: /masters (LIVE SEC EDGAR 13F FILINGS & QUANT FACTOR DISCIPLINES) ==================== -->
         <section id="route-masters" class="route-view">
           <div class="section-hero">
             <div>
-              <div class="route-breadcrumb">INVESTOR HUB / LEGENDARY MASTERS COUNCIL</div>
-              <h2>Legendary Investors &amp; Mutual Fund Managers Skills</h2>
-              <p>Rule-based investment frameworks inspired by <strong>Warren Buffett, Stanley Druckenmiller, Peter Lynch, Mark Schmehl</strong> (Fidelity Global Innovators / Special Situations), <strong>Will Danoff</strong> (Fidelity Contrafund), and <strong>John Bogle</strong>. Score any ticker, audit your own portfolio, or load a Master's signature stock &amp; mutual fund picks.</p>
+              <div class="route-breadcrumb">INVESTOR HUB / LIVE SEC EDGAR FORM 13F-HR &amp; QUANTITATIVE FACTOR DISCIPLINES</div>
+              <h2>Live Institutional SEC 13F Filings &amp; Factor Disciplines</h2>
+              <p>Zero hardcoded picks or static model portfolios: query <strong>any institutional investment manager, hedge fund, or CIK live on U.S. SEC EDGAR</strong> to parse its latest <strong>Form 13F-HR XML holdings</strong> and empirical factor fingerprint—or evaluate <strong id="masters-active-sym">—</strong> across 6 pure mathematical factor disciplines.</p>
             </div>
             <div class="hero-actions">
               <button type="button" class="btn-outline" id="btn-masters-pick-sym">
                 <svg class="icon-14"><use href="#ic-search"></use></svg>
-                <span>Evaluate Ticker: <strong id="masters-active-sym">SPY</strong></span>
+                <span>Change Active Ticker</span>
               </button>
               <button type="button" class="btn-primary" id="btn-masters-audit-portfolio">
                 <svg class="icon-15"><use href="#ic-pie"></use></svg>
@@ -748,16 +748,91 @@
             </div>
           </div>
 
-          <!-- Master Selector Tabs -->
+          <!-- LIVE SEC EDGAR FORM 13F-HR INSTITUTIONAL EXPLORER -->
+          <div class="surface-card">
+            <div class="card-header">
+              <div>
+                <div class="route-breadcrumb">U.S. SEC EDGAR LIVE 13F-HR XML FEED</div>
+                <h2 class="card-title">Live Institutional 13F Discovery &amp; Holdings Parser</h2>
+                <span class="card-subtitle">Searches live SEC EDGAR 13F-HR filers, parses raw informationTable XML, resolves live symbols, and computes empirical portfolio factors</span>
+              </div>
+              <div class="sec-13f-search-bar">
+                <input type="text" id="input-13f-search" class="text-input" placeholder="Search any SEC 13F institution or 10-digit CIK..." maxlength="80" />
+                <button type="button" class="btn-tonal compact" id="btn-13f-search">
+                  <svg class="icon-14"><use href="#ic-search"></use></svg>
+                  <span>Search SEC EDGAR</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="inst-pill-section">
+              <div class="field-label" id="inst-13f-list-label">RECENT LIVE SEC 13F-HR FILERS &amp; PINNED INSTITUTIONS</div>
+              <div class="inst-pill-list" id="inst-13f-pills">
+                <span class="card-subtitle">Discovering live SEC EDGAR Form 13F-HR filers...</span>
+              </div>
+            </div>
+
+            <div class="inst-filing-panel" id="inst-13f-detail-panel">
+              <div class="inst-filing-header">
+                <div>
+                  <div class="route-breadcrumb" id="inst-13f-meta-kicker">LIVE SEC EDGAR FILING</div>
+                  <h3 class="inst-filing-title" id="inst-13f-name">Select or search an institution above to parse its live Form 13F-HR XML</h3>
+                  <div class="card-subtitle" id="inst-13f-submeta">—</div>
+                </div>
+                <div class="inst-filing-actions">
+                  <button type="button" class="btn-outline compact" id="btn-pin-institution">
+                    <svg class="icon-13"><use href="#ic-pin"></use></svg>
+                    <span id="pin-inst-label">Pin Institution</span>
+                  </button>
+                  <a href="https://www.sec.gov/edgar/searchedgar/companysearch" target="_blank" rel="noopener noreferrer" class="btn-outline compact" id="link-sec-filing">
+                    <span>Official SEC Filing</span>
+                    <svg class="icon-13"><use href="#ic-external"></use></svg>
+                  </a>
+                  <button type="button" class="btn-primary compact" id="btn-load-13f-portfolio">
+                    <svg class="icon-14"><use href="#ic-pie"></use></svg>
+                    <span>Load Top 13F Holdings into Portfolio</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Empirical 13F Portfolio Factor Fingerprint -->
+              <div class="inst-fingerprint-grid" id="inst-13f-fingerprint"></div>
+
+              <!-- Top Reported 13F Equity Holdings Table -->
+              <div class="table-scroll">
+                <table class="quant-table interactive-rows">
+                  <thead>
+                    <tr>
+                      <th>Symbol</th>
+                      <th>Reported Issuer / Live Security</th>
+                      <th>CUSIP</th>
+                      <th class="num-col">13F Weight</th>
+                      <th class="num-col">Reported Value</th>
+                      <th class="num-col">Shares</th>
+                      <th class="num-col">Live Price</th>
+                      <th class="num-col">1D %</th>
+                      <th class="num-col">Fwd P/E</th>
+                      <th class="num-col">ROE %</th>
+                    </tr>
+                  </thead>
+                  <tbody id="inst-13f-tbody">
+                    <tr><td colspan="10" class="empty-cell">Querying live SEC EDGAR 13F-HR archive...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- 6 Pure Mathematical Factor Disciplines Selector Tabs -->
           <div class="masters-selector-grid" id="masters-selector-cards"></div>
 
-          <!-- Selected Master Spotlight: Ticker Checklist + Signature Stock/Fund Model Portfolio -->
+          <!-- Selected Factor Discipline Spotlight: Quantitative Checklist + Live Screened Market Matches -->
           <div class="grid-2col-balanced" id="master-spotlight-wrap">
             <div class="surface-card">
               <div class="card-header">
                 <div>
-                  <div class="route-breadcrumb" id="ms-firm-kicker">BERKSHIRE HATHAWAY</div>
-                  <h2 class="card-title" id="ms-title">Warren Buffett — Evaluation on SPY</h2>
+                  <div class="route-breadcrumb" id="ms-firm-kicker">QUANTITATIVE FACTOR DISCIPLINE</div>
+                  <h2 class="card-title" id="ms-title">Factor Evaluation</h2>
                   <span class="card-subtitle" id="ms-philosophy">—</span>
                 </div>
                 <div class="ms-score-badge">
@@ -767,7 +842,7 @@
               </div>
               <div class="ms-body-pad">
                 <div class="info-callout mb-12" id="ms-commentary">—</div>
-                <div class="field-label">FIRST-PRINCIPLES RUBRIC CHECKLIST</div>
+                <div class="field-label">QUANTITATIVE RUBRIC CHECKLIST</div>
                 <div class="ms-checklist" id="ms-checks-list"></div>
               </div>
             </div>
@@ -775,13 +850,13 @@
             <div class="surface-card">
               <div class="card-header">
                 <div>
-                  <div class="route-breadcrumb">RECOMMENDED STOCK &amp; FUND SLEEVE</div>
-                  <h2 class="card-title" id="ms-picks-title">Signature Model Portfolio Picks</h2>
-                  <span class="card-subtitle">Click any holding to open its full Ticker Dossier, or load the entire sleeve into your portfolio</span>
+                  <div class="route-breadcrumb">LIVE SCREENED UNIVERSE MATCHES</div>
+                  <h2 class="card-title" id="ms-picks-title">Live Ranked Securities Matching This Discipline</h2>
+                  <span class="card-subtitle">Computed dynamically from live market feeds (zero hardcoded picks) — click any row to inspect</span>
                 </div>
                 <button type="button" class="btn-primary compact" id="btn-ms-load-portfolio">
                   <svg class="icon-14"><use href="#ic-pie"></use></svg>
-                  <span>Load Picks into Portfolio</span>
+                  <span>Load Live Matches into Portfolio</span>
                 </button>
               </div>
               <div class="table-scroll">
@@ -789,9 +864,10 @@
                   <thead>
                     <tr>
                       <th>Symbol</th>
-                      <th>Security Name</th>
-                      <th class="num-col">Target Wt</th>
-                      <th>Master Rationale</th>
+                      <th>Live Security</th>
+                      <th class="num-col">Live Price</th>
+                      <th class="num-col">60D %</th>
+                      <th>Live Factor Signal</th>
                     </tr>
                   </thead>
                   <tbody id="ms-picks-tbody"></tbody>
@@ -800,12 +876,12 @@
             </div>
           </div>
 
-          <!-- Portfolio Council Audit Results (Evaluates User's Active Multi-Asset Basket across all 6 Masters) -->
+          <!-- Portfolio Factor Disciplines Audit Results -->
           <div class="surface-card" id="masters-portfolio-audit-card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">6-Master Audit of Your Active Portfolio Basket (<span id="masters-basket-label">VOO, QQQM, FXAIX, TLT, GLD</span>)</h2>
-                <span class="card-subtitle">How each legendary investor grades your multi-asset diversification, moat quality, growth inflection, and fee discipline</span>
+                <h2 class="card-title">6-Discipline Factor Audit of Your Active Portfolio Basket (<span id="masters-basket-label">Live Basket</span>)</h2>
+                <span class="card-subtitle">Evaluates multi-asset volatility, realized Sharpe, cash-flow quality, and cross-asset covariance diversification</span>
               </div>
               <button type="button" class="btn-tonal compact" id="btn-masters-open-studio">Customize Basket</button>
             </div>
@@ -813,18 +889,18 @@
           </div>
         </section>
 
-        <!-- ==================== HUB 3: /ideas (PLAIN-ENGLISH MARKET IDEAS & FUND SPOTLIGHT) ==================== -->
+        <!-- ==================== HUB 3: /ideas (LIVE MARKET OPPORTUNITIES) ==================== -->
         <section id="route-ideas" class="route-view">
           <div class="section-hero">
             <div>
-              <div class="route-breadcrumb">INVESTOR HUB / MARKET IDEAS</div>
-              <h2>Curated Market Opportunities, Mutual Funds &amp; Core ETFs</h2>
-              <p>Plain-English discovery across leading <strong>US Stocks, Fidelity / Franklin Templeton / Invesco / Vanguard Mutual Funds, and Passive Index ETFs</strong>—ranked by trend health, risk-adjusted momentum, and volatility discipline.</p>
+              <div class="route-breadcrumb">INVESTOR HUB / LIVE MARKET IDEAS</div>
+              <h2>Live Discovered Equities, Open-End Mutual Funds &amp; ETFs</h2>
+              <p>Dynamically discovered and ranked in real time from <strong>live SEC-listed equities, live open-end mutual funds, live exchange-traded funds, and 24/7 digital assets</strong> by trend alignment, risk-adjusted momentum, and volatility structure.</p>
             </div>
             <div class="hero-actions">
               <button type="button" class="btn-primary" id="btn-refresh-ideas">
                 <svg class="icon-15"><use href="#ic-compass"></use></svg>
-                <span>Refresh Market Ideas</span>
+                <span>Refresh Live Scan</span>
               </button>
             </div>
           </div>
@@ -833,8 +909,8 @@
             <div class="surface-card">
               <div class="card-header">
                 <div>
-                  <h2 class="card-title">Top Trend &amp; Momentum Stocks</h2>
-                  <span class="card-subtitle">Nasdaq-100 &amp; S&amp;P 500 leaders in constructive uptrends</span>
+                  <h2 class="card-title">Live Listed Equity Leaders</h2>
+                  <span class="card-subtitle">SEC-listed equities ranked by live multi-factor alpha</span>
                 </div>
               </div>
               <div class="ideas-card-list" id="ideas-stocks-list"></div>
@@ -843,8 +919,8 @@
             <div class="surface-card">
               <div class="card-header">
                 <div>
-                  <h2 class="card-title">Mutual Fund Spotlight</h2>
-                  <span class="card-subtitle">Fidelity, Franklin Templeton, Invesco &amp; Vanguard funds</span>
+                  <h2 class="card-title">Live Open-End Mutual Funds</h2>
+                  <span class="card-subtitle">Discovered mutual funds ranked by NAV trend &amp; volatility</span>
                 </div>
               </div>
               <div class="ideas-card-list" id="ideas-funds-list"></div>
@@ -853,8 +929,8 @@
             <div class="surface-card">
               <div class="card-header">
                 <div>
-                  <h2 class="card-title">Core Passive ETFs &amp; Hedges</h2>
-                  <span class="card-subtitle">Low-fee index anchors, dividend sleeves &amp; macro ballast</span>
+                  <h2 class="card-title">Live ETFs &amp; Digital Assets</h2>
+                  <span class="card-subtitle">High-liquidity index ETFs &amp; 24/7 spot leaders</span>
                 </div>
               </div>
               <div class="ideas-card-list" id="ideas-etfs-list"></div>
@@ -866,14 +942,14 @@
         <section id="route-screener" class="route-view">
           <div class="section-hero">
             <div>
-              <div class="route-breadcrumb">ADVANCED &amp; QUANT / FACTOR SCREENER</div>
-              <h2>Cross-Sectional Multi-Factor Screener</h2>
-              <p>Batch-evaluates 32 representative <strong>Nasdaq-100, S&amp;P 500, Fidelity / Franklin / Invesco / Vanguard Mutual Funds, Passive ETFs, and Digital Assets</strong> on risk-adjusted momentum, Wilder RSI/ADX, Bollinger Bandwidth Squeeze, and point-in-time regime conviction.</p>
+              <div class="route-breadcrumb">ADVANCED &amp; QUANT / LIVE FACTOR SCREENER</div>
+              <h2>Live Cross-Sectional Multi-Factor Screener</h2>
+              <p>Batch-scans live-discovered <strong>SEC-listed equities, open-end mutual funds, exchange-traded funds, and high-volume digital assets</strong> on risk-adjusted momentum, Wilder RSI/ADX, Bollinger Bandwidth Squeeze, and point-in-time regime conviction.</p>
             </div>
             <div class="hero-actions">
               <button type="button" class="btn-primary" id="btn-run-screener">
                 <svg class="icon-15"><use href="#ic-radar"></use></svg>
-                <span>Scan Market Universe</span>
+                <span>Scan Live Universe</span>
               </button>
             </div>
           </div>
@@ -904,11 +980,10 @@
           <div class="surface-card">
             <div class="card-header">
               <div class="seg-control compact" id="screener-univ-filter">
-                <button type="button" class="seg-item active" data-suniv="ALL">All Sectors</button>
-                <button type="button" class="seg-item" data-suniv="Passive ETFs">Passive ETFs</button>
+                <button type="button" class="seg-item active" data-suniv="ALL">All Live</button>
+                <button type="button" class="seg-item" data-suniv="EQUITIES">Listed Equities</button>
+                <button type="button" class="seg-item" data-suniv="Passive ETFs">ETFs</button>
                 <button type="button" class="seg-item" data-suniv="Mutual Funds">Mutual Funds</button>
-                <button type="button" class="seg-item" data-suniv="Nasdaq-100">Nasdaq-100</button>
-                <button type="button" class="seg-item" data-suniv="S&P 500">S&amp;P 500</button>
                 <button type="button" class="seg-item" data-suniv="Crypto Spot">Digital Assets</button>
               </div>
 
@@ -954,7 +1029,7 @@
                 <svg class="icon-13"><use href="#ic-sidebar"></use></svg>
                 <span id="toggle-rail-label">Hide Parameters</span>
               </button>
-              <strong id="strip-instrument-title">SPY — SPDR S&amp;P 500 ETF Trust</strong>
+              <strong id="strip-instrument-title">Live Market Series</strong>
               <span class="meta-sep"></span>
               <span>Execution: <code>T+1 Open</code></span>
               <span class="meta-sep"></span>
@@ -1289,12 +1364,12 @@
             <div>
               <div class="route-breadcrumb">ADVANCED &amp; QUANT / PORTFOLIO STUDIO</div>
               <h2>Multi-Asset Portfolio &amp; Markowitz Efficient Frontier Studio</h2>
-              <p>Optimize cross-sector allocations across <strong>Nasdaq-100, S&amp;P 500, Fidelity / Franklin / Invesco / Vanguard Mutual Funds, Passive ETFs, and Crypto</strong> using <strong>Markowitz Max-Sharpe, Global Minimum-Variance, and Risk-Parity</strong> solvers—or load a Legendary Master's picks.</p>
+              <p>Optimize cross-asset allocations across <strong>any live SEC-listed equities, open-end mutual funds, ETFs, digital assets, or live SEC 13F institutional sleeves</strong> using <strong>Markowitz Max-Sharpe, Global Minimum-Variance, and Risk-Parity</strong> solvers.</p>
             </div>
             <div class="hero-actions">
               <button type="button" class="btn-outline" id="btn-port-audit-masters">
                 <svg class="icon-14"><use href="#ic-award"></use></svg>
-                <span>6 Masters Audit</span>
+                <span>Factor Audit</span>
               </button>
               <button type="button" class="btn-tonal" id="btn-save-portfolio-cloud">
                 <svg class="icon-15"><use href="#ic-save"></use></svg>
@@ -1310,24 +1385,18 @@
           <div class="surface-card">
             <div class="portfolio-config-grid">
               <div>
-                <span class="field-label">Institutional &amp; Legendary Master Basket Presets</span>
-                <div class="preset-pills" id="portfolio-presets">
-                  <button type="button" class="preset-chip active" data-preset="VOO,QQQM,FXAIX,TLT,GLD">Core ETF &amp; Fidelity 60/40</button>
-                  <button type="button" class="preset-chip" data-preset="BRK.B,AAPL,AXP,KO,CVX,VOO">Buffett Moat &amp; Float</button>
-                  <button type="button" class="preset-chip" data-preset="NVDA,MSFT,LLY,AVGO,GLD,PANW">Druckenmiller Macro Growth</button>
-                  <button type="button" class="preset-chip" data-preset="FKDNX,FSELX,NVDA,NFLX,GE,ISRG">Mark Schmehl Inflection</button>
-                  <button type="button" class="preset-chip" data-preset="FXAIX,FCNTX,FKDNX,OPPAX,VFIAX">Fidelity + Franklin + Invesco + Vanguard</button>
-                </div>
+                <span class="field-label">Live Discovered &amp; SEC 13F Dynamic Basket Templates</span>
+                <div class="preset-pills" id="portfolio-presets"></div>
 
                 <div class="mt-12">
-                  <span class="field-label">Selected Portfolio Constituents (2 to 8 Securities)</span>
+                  <span class="field-label">Selected Portfolio Constituents (2 to 8 Live Securities)</span>
                   <div class="basket-tags" id="portfolio-basket-tags"></div>
                 </div>
 
                 <div class="basket-add-row mt-10">
-                  <input type="text" id="input-portfolio-add" class="text-input" placeholder="Add symbol (e.g. FKDNX, QQQM, JPM, AVGO)" maxlength="16" />
+                  <input type="text" id="input-portfolio-add" class="text-input" placeholder="Add any live symbol..." maxlength="16" />
                   <button type="button" class="btn-tonal" id="btn-portfolio-add-sym">Add Security</button>
-                  <button type="button" class="btn-outline" id="btn-portfolio-pick-catalog">Pick from 222 Catalog</button>
+                  <button type="button" class="btn-outline" id="btn-portfolio-pick-catalog">Search Live Universe</button>
                 </div>
 
                 <div class="mt-12">
@@ -1466,7 +1535,7 @@
             <div>
               <div class="route-breadcrumb">PURE QUANT LAB / WALK-FORWARD &amp; ALPHA</div>
               <h2>Walk-Forward Optimizer, Friction Attribution &amp; 5-Strategy Matrix</h2>
-              <p>Benchmark all five signal models head-to-head on <strong id="research-active-sym">SPY</strong>, optimize a <strong>54-combination hyperparameter grid strictly on 70% In-Sample bars</strong>, inspect <strong>Gross-to-Net execution friction drag</strong>, and verify unseen <strong>30% Out-of-Sample generalization</strong>.</p>
+              <p>Benchmark all five signal models head-to-head on <strong id="research-active-sym">—</strong>, optimize a <strong>54-combination hyperparameter grid strictly on 70% In-Sample bars</strong>, inspect <strong>Gross-to-Net execution friction drag</strong>, and verify unseen <strong>30% Out-of-Sample generalization</strong>.</p>
             </div>
             <div class="hero-actions">
               <button type="button" class="btn-outline" id="btn-research-change-sym">
@@ -1661,7 +1730,7 @@
               <span class="status-dot" id="live-orb"></span>
               <div>
                 <div class="live-title-line">
-                  <strong id="live-title-symbol">BTC-USD · 1h</strong>
+                  <strong id="live-title-symbol">Live Feed · 1h</strong>
                   <span class="status-chip" id="live-state-badge">PAUSED</span>
                   <span class="live-quote" id="live-spot-price">$—</span>
                 </div>
@@ -1823,7 +1892,7 @@
                   </div>
                   <div>
                     <label class="field-label" for="pref-default-symbol">Default Startup Symbol</label>
-                    <input type="text" id="pref-default-symbol" class="text-input" value="SPY" maxlength="16" />
+                    <input type="text" id="pref-default-symbol" class="text-input" value="" placeholder="Auto (Live Top Liquid)" maxlength="16" />
                   </div>
                 </div>
 
@@ -1870,8 +1939,8 @@
               </div>
               <div class="form-grid-pad">
                 <div class="basket-add-row">
-                  <input type="text" id="input-new-wl-name" class="text-input" placeholder="List name (e.g. Buffett Moat, Mutual Funds)" maxlength="60" />
-                  <input type="text" id="input-new-wl-syms" class="text-input" placeholder="Tickers (e.g. BRK.B,AAPL,FXAIX,FKDNX)" />
+                  <input type="text" id="input-new-wl-name" class="text-input" placeholder="List name (e.g. Growth Leaders, Core Funds)" maxlength="60" />
+                  <input type="text" id="input-new-wl-syms" class="text-input" placeholder="Comma-separated live symbols (leave blank to save current bar)" />
                   <button type="button" class="btn-tonal" id="btn-create-watchlist">Save List</button>
                 </div>
                 <div class="saved-list mt-12" id="saved-watchlists-container"></div>
@@ -2034,7 +2103,7 @@
 
                 <div class="auth-guest-footer">
                   <span>No account needed for live research:</span>
-                  <a href="/investor/SPY" class="text-action" data-route="investor">Continue in Guest Mode</a>
+                  <a href="/investor" class="text-action" data-route="investor">Continue in Guest Mode</a>
                 </div>
               </div>
             </div>
@@ -2045,12 +2114,12 @@
     </div>
   </div>
 
-  <!-- ==================== 222-SECURITY COMMAND PALETTE MODAL ==================== -->
+  <!-- ==================== LIVE GLOBAL MARKET SEARCH COMMAND PALETTE ==================== -->
   <div class="modal-backdrop" id="command-modal" aria-hidden="true">
     <div class="command-dialog" role="dialog" aria-modal="true">
       <div class="cmd-search-bar">
         <svg class="icon-18 muted-icon"><use href="#ic-search"></use></svg>
-        <input type="text" id="cmd-search-input" class="cmd-input" placeholder="Search 222 securities by ticker, company, fund family (Fidelity, Franklin, Invesco, Vanguard), or sector..." autocomplete="off" />
+        <input type="text" id="cmd-search-input" class="cmd-input" placeholder="Search 10,000+ live SEC equities, open-end mutual funds, ETFs, or 24/7 digital assets..." autocomplete="off" />
         <span class="cmd-mode-tag" id="cmd-target-label">Select Security</span>
         <button type="button" class="icon-btn compact" id="btn-close-command" aria-label="Close search">
           <svg class="icon-16"><use href="#ic-close"></use></svg>
@@ -2058,39 +2127,24 @@
       </div>
 
       <div class="cmd-filter-bar" id="cmd-universe-tabs">
-        <button type="button" class="filter-pill active" data-univ="ALL">All Securities</button>
+        <button type="button" class="filter-pill active" data-univ="ALL">All Live Securities</button>
         <button type="button" class="filter-pill" data-univ="WATCHLIST">Pinned Watchlist</button>
-        <button type="button" class="filter-pill" data-univ="ETF">Passive ETFs</button>
+        <button type="button" class="filter-pill" data-univ="EQUITIES">Listed Equities</button>
+        <button type="button" class="filter-pill" data-univ="ETF">Exchange-Traded Funds</button>
         <button type="button" class="filter-pill" data-univ="MF">Mutual Funds</button>
-        <button type="button" class="filter-pill" data-univ="Nasdaq-100">Nasdaq-100 (100)</button>
-        <button type="button" class="filter-pill" data-univ="S&P 500">S&amp;P 500 Leaders</button>
-        <button type="button" class="filter-pill" data-univ="Crypto Spot">Digital Assets</button>
-      </div>
-
-      <div class="cmd-subfilter-bar" id="cmd-issuer-filters">
-        <span class="subfilter-label">Issuer / Theme:</span>
-        <button type="button" class="sub-chip active" data-issuer="ALL">All</button>
-        <button type="button" class="sub-chip" data-issuer="Fidelity">Fidelity</button>
-        <button type="button" class="sub-chip" data-issuer="Franklin Templeton">Franklin Templeton</button>
-        <button type="button" class="sub-chip" data-issuer="Invesco">Invesco</button>
-        <button type="button" class="sub-chip" data-issuer="Vanguard">Vanguard</button>
-        <button type="button" class="sub-chip" data-issuer="iShares">iShares</button>
-        <button type="button" class="sub-chip" data-issuer="State Street">State Street SPDR</button>
-        <button type="button" class="sub-chip" data-issuer="Semiconductors">Semiconductors</button>
-        <button type="button" class="sub-chip" data-issuer="Software">Software &amp; Cloud</button>
-        <button type="button" class="sub-chip" data-issuer="Pharma">Healthcare &amp; Pharma</button>
+        <button type="button" class="filter-pill" data-univ="Crypto Spot">Digital Assets (24/7)</button>
       </div>
 
       <div class="cmd-results-meta">
-        <span id="cmd-results-count">Showing 222 securities</span>
-        <span>Click row to research · Click star icon to pin to Watchlist</span>
+        <span id="cmd-results-count">Querying live market registry...</span>
+        <span>Type any ticker or company name for live global search · Click star to pin</span>
       </div>
 
       <div class="cmd-results-list" id="cmd-results-list"></div>
 
       <div class="cmd-footer">
         <div class="cmd-custom-direct">
-          <span>Unlisted US stock, mutual fund, ETF, or crypto pair:</span>
+          <span>Direct live exchange lookup:</span>
           <button type="button" class="btn-tonal xs" id="btn-cmd-use-typed">Load Typed Symbol</button>
         </div>
         <span class="cmd-hint">ESC to close</span>
@@ -2105,8 +2159,8 @@
         <div class="modal-brand-head">
           <img src="./assets/logo-128.png" alt="OxideQuant Logo" class="modal-logo-img" width="42" height="42" />
           <div>
-            <h2>OxideQuant v4.0 — Progressive Investor Hubs &amp; Pure Quant Lab</h2>
-            <p class="card-subtitle">Three tailored workspaces powered by one deterministic Rust + WebAssembly engine and Supabase Postgres.</p>
+            <h2>OxideQuant v4.1 — Zero-Hardcoded Live Market &amp; SEC 13F Engine</h2>
+            <p class="card-subtitle">100% live market discovery, live SEC EDGAR Form 13F-HR XML holdings, and a causal Rust + WebAssembly quant workstation.</p>
           </div>
         </div>
         <button type="button" class="icon-btn" id="btn-close-guide" aria-label="Close modal">
@@ -2117,18 +2171,18 @@
       <div class="pipeline-steps">
         <div class="pipe-node">
           <span class="pipe-idx">01</span>
-          <strong>Investor Hub</strong>
-          <span>Seeking Alpha A+..F Factor Grades, Fundamentals &amp; News</span>
+          <strong>Live Discovery</strong>
+          <span>10,000+ Live SEC Equities, Live ETFs/Funds &amp; 24h Crypto</span>
         </div>
         <div class="pipe-node">
           <span class="pipe-idx">02</span>
-          <strong>6 Legendary Masters</strong>
-          <span>Buffett, Druckenmiller, Lynch, Schmehl, Danoff &amp; Bogle</span>
+          <strong>Live SEC 13F-HR</strong>
+          <span>Real-Time EDGAR XML Holdings &amp; Factor Fingerprint</span>
         </div>
         <div class="pipe-node">
           <span class="pipe-idx">03</span>
-          <strong>Advanced Mode</strong>
-          <span>Unlocks Multi-Factor Screener &amp; Markowitz Studio</span>
+          <strong>Investor Hub</strong>
+          <span>A+..F Factor Grades, Live Fundamentals &amp; News</span>
         </div>
         <div class="pipe-node">
           <span class="pipe-idx">04</span>
@@ -2138,22 +2192,22 @@
         <div class="pipe-node">
           <span class="pipe-idx">05</span>
           <strong>Supabase RLS</strong>
-          <span>Postgres Auth, Preferences, Watchlists &amp; Portfolios</span>
+          <span>Postgres Auth, Tracked 13F Institutions &amp; Portfolios</span>
         </div>
       </div>
 
       <div class="guide-grid">
         <div class="guide-box">
-          <h3>Progressive Experience Modes (Zero Clutter)</h3>
-          <p><strong>Investor Hub</strong> (default) keeps the workspace calm and jargon-free with plain-English theses, real fundamentals, live news catalysts, and Legendary Masters. Toggle <strong>Advanced</strong> ON to add cross-sectional screening and Markowitz optimization, or enter <strong>Pure Quant</strong> for systematic T+1 strategy engineering.</p>
+          <h3>Strictly Zero Hardcoded Domain Data</h3>
+          <p>OxideQuant stores zero static stock lists, investor names, model picks, or historical candle snapshots. Market universes stream live from SEC EDGAR's listed-company registry, CNBC live symbology &amp; quotes, and Binance 24h liquidity feeds via the <code>live-intel</code> Supabase Edge Function.</p>
         </div>
         <div class="guide-box">
-          <h3>Legendary Investors &amp; Mutual Fund Managers</h3>
-          <p>Codifies transparent quantitative rubrics inspired by Warren Buffett, Stanley Druckenmiller, Peter Lynch, Mark Schmehl (Fidelity Global Innovators), Will Danoff (Fidelity Contrafund), and John Bogle—evaluating both individual tickers and multi-asset baskets.</p>
+          <h3>Live SEC EDGAR Form 13F-HR Holdings</h3>
+          <p>Search any institutional filer or 10-digit CIK on <code>/masters</code> to download and aggregate its latest official Form 13F-HR <code>informationTable</code> XML directly from SEC EDGAR, enriched with live prices, forward P/E, ROE, and 1-click Portfolio Studio import.</p>
         </div>
         <div class="guide-box">
           <h3>Supabase Postgres + Row-Level Security</h3>
-          <p>User preferences (including default hub mode), named watchlists, strategy snapshots, multi-asset portfolios, and paper brokerage state persist in managed Postgres with per-operation <code>(select auth.uid()) = user_id</code> RLS policies.</p>
+          <p>User preferences, tracked SEC 13F institutions, named watchlists, strategy snapshots, multi-asset portfolios, and paper brokerage state persist in managed Postgres with per-operation <code>(select auth.uid()) = user_id</code> RLS policies.</p>
         </div>
         <div class="guide-box">
           <h3>Open-Source Licenses &amp; Attribution</h3>

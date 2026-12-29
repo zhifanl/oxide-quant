@@ -1,67 +1,70 @@
-# OxideQuant v4.0
+# OxideQuant v4.1
 
 <p align="left">
   <img src="./web/assets/logo-128.png" alt="OxideQuant Brand Logo" width="76" height="76" />
 </p>
 
-**Progressive Rust + WebAssembly investment research & quantitative trading platform: Seeking Alpha & Moomoo-style ticker dossiers, Legendary Investors & Mutual Fund Managers Council, and an institutional Pure Quant Lab backed by Supabase Postgres.**
+**100% live, zero-hardcoded Rust + WebAssembly investment research & quantitative trading platform: live 10,000+ SEC EDGAR & exchange security discovery, live SEC Form 13F-HR institutional holdings XML parser, live fundamental & news dossiers, and a causal T+1 Pure Quant Lab backed by Supabase Postgres.**
 
 [![Rust Quant CI](https://github.com/zhifanl/oxide-quant/actions/workflows/ci.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/ci.yml)
 [![Deploy WASM Terminal](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml)
 [![Live Demo](https://img.shields.io/badge/Live_Platform-Rust_%2B_WebAssembly-2563eb?style=flat&logo=webassembly)](https://zhifanl.github.io/oxide-quant/)
-[![Database](https://img.shields.io/badge/Cloud_DB-Supabase_Postgres_%2B_RLS-16a34a?style=flat)](./supabase/migrations/20261228234500_oxidequant_v3_schema.sql)
+[![Database](https://img.shields.io/badge/Cloud_DB-Supabase_Postgres_%2B_RLS-16a34a?style=flat)](./supabase/migrations/20261229013800_user_tracked_institutions.sql)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 > ### **[Launch the Live Multi-Hub Rust + WebAssembly Platform](https://zhifanl.github.io/oxide-quant/)**
-> *Executes the compiled `oxide-core` Rust quantitative engine directly in your browser via WebAssembly across **222 curated securities** — covering **all 100 Nasdaq-100 companies**, **60+ S&P 500 sector leaders**, **Mutual Funds** (Fidelity, Franklin Templeton, Invesco, Vanguard), **Passive ETFs**, and **24/7 Digital Assets**, backed by **Supabase Auth & Managed Postgres with Row-Level Security**.*
+> *Strictly zero hardcoded stock catalogs, investor names, model picks, or bundled historical candle snapshots. Every symbol universe, search result, OHLCV bar series, fundamental ratio, headline catalyst, and institutional SEC Form 13F-HR portfolio streams live on demand—identical across both the Native Axum Rust Server and Static Browser WebAssembly.*
 
 ---
 
-## Progressive Experience Modes (Zero Clutter Architecture)
+## Zero-Hardcoded Live Data & Institutional Architecture
 
-Instead of crowding everyday investors and systematic quants onto one overloaded screen, OxideQuant v4.0 separates workflows into three progressive experience modes controlled directly from the top header (and persisted in `user_preferences`):
+- **Live Market Universe & Global Symbol Search (`supabase/functions/live-intel`)**:
+  - Indexes **10,127+ live SEC-listed equities** directly from `www.sec.gov/files/company_tickers_exchange.json`.
+  - Discovers and liquidity-ranks live **Exchange-Traded Funds (`ETF`)** and **Open-End Mutual Funds (`FUND`)** via live symbology and quote telemetry (`symlookup.cnbc.com` + `quote.cnbc.com`).
+  - Discovers live top-volume **24/7 Digital Asset pairs** from `data-api.binance.vision/api/v3/ticker/24hr`.
+- **Live U.S. SEC EDGAR Form 13F-HR Institutional Holdings Parser (`/masters`)**:
+  - Searches any active institutional investment manager, hedge fund, family office, conglomerate, or 10-digit SEC CIK live via SEC EDGAR full-text & submissions indices (`efts.sec.gov` + `data.sec.gov/submissions`).
+  - Downloads and aggregates the filer's latest official **Form 13F-HR `informationTable` XML** from `www.sec.gov/Archives/edgar/data/...`, resolves CUSIPs/issuers to live trading symbols, enriches positions with live quotes and forward P/E & ROE ratios, computes an **Empirical 13F Portfolio Factor Fingerprint**, and supports 1-click import into **Portfolio Studio** plus cloud pinning in `public.user_tracked_institutions`.
+- **Live Split/Dividend-Adjusted OHLCV, Fundamentals & News Catalysts**:
+  - Streams live adjusted equity/ETF/mutual-fund bars (`ts-api.cnbc.com`, optional Twelve Data BYOK), live 24/7 crypto bars (`data-api.binance.vision`, `api.exchange.coinbase.com`), live fundamental valuation/margin/ROE/calendar snapshots (`quote.cnbc.com`), and live news feeds (`api.queryly.com` + `api.rss2json.com`).
+
+---
+
+## Progressive Experience Modes (Zero Clutter)
+
+OxideQuant separates workflows into three progressive experience modes controlled from the top header and persisted in `public.user_preferences`:
 
 ### 1. Investor Hub (Default Mode — Everyday Investors)
-Calm, plain-English research experience with zero intimidating hyperparameter sliders or microstructure jargon:
-- **`/investor/:symbol` — Ticker Research Dossier (`investor_hub.rs`)**: Combines live valuation & profitability fundamentals (Market Cap, Trailing & Forward P/E, Implied Forward EPS Growth %, Peter Lynch PEG Ratio, Gross/Net Margin, ROE, Debt/Equity, Dividend Yield, Beta, 52-Week range bar, Next Earnings Date), primary 50D/120D technical trend structure, ATR-calibrated **Actionable Price Zones** (Accumulation Band, Support, Resistance, Protective Stop), and **Live News & Catalyst Sentiment** into **5 Seeking Alpha-style Letter Grades (`A+` to `F`)** and an overall conviction thesis (`STRONG BUY` to `AVOID`).
-- **`/masters` — Legendary Investors & Mutual Fund Managers Council (`skills/legendary-investors/SKILL.md`)**: Evaluates any stock/fund (`0–100` score + passed/failed rubric checklist) AND audits your active portfolio basket through six codified frameworks, complete with 1-click loading of each Master's signature stock & mutual fund picks:
-  1. **Warren Buffett** (*Berkshire Hathaway* — Economic Moat, ROE, Low Leverage & Margin of Safety)
-  2. **Stanley Druckenmiller** (*Duquesne Family Office* — Earnings Inflection + Primary Macro Trend)
-  3. **Peter Lynch** (*Fidelity Magellan Legacy* — GARP PEG Discipline & Category Compounders)
-  4. **Mark Schmehl** (*Fidelity Global Innovators / Special Situations* — Rate-of-Change Inflection: *"Good Getting Better & Bad Getting Less Bad"*)
-  5. **Will Danoff** (*Fidelity Contrafund `FCNTX`* — Best-of-Breed Scalable Gross-Margin Compounders)
-  6. **John Bogle** (*Vanguard Legacy* — Low-Fee Core Index & Fixed-Income Ballast)
-- **`/ideas` — Market Ideas & Fund Spotlight**: Plain-English opportunity cards across Top Momentum Equities, Fidelity/Franklin/Invesco/Vanguard Mutual Funds, and Core Passive ETFs.
-- **`/workspace` & `/auth` — Watchlists, Saved Portfolios & Supabase Cloud Account**.
+- **`/investor/:symbol` — Live Ticker Research Dossier (`investor_hub.rs`)**: Synthesizes live fundamentals (Market Cap, Trailing & Forward P/E, Implied Forward EPS Growth %, GARP PEG Ratio, Gross/Net Margin, ROE, Debt/Equity, Dividend Yield, Beta, 52-Week range bar, Next Earnings Date), 50D/120D primary trend lines, ATR-calibrated **Actionable Price Zones**, and **Live News & Catalyst Sentiment** into **5 Letter Grades (`A+` to `F`)** and an overall conviction rating.
+- **`/masters` — Live Institutional SEC 13F Filings & 6 Factor Disciplines (`skills/live-sec-13f-factors/SKILL.md`)**: Combines the live SEC EDGAR Form 13F-HR XML explorer with **6 pure mathematical factor disciplines** (*Quality Moat & Capital Efficiency*, *Macro Trend & Earnings Acceleration*, *GARP Valuation*, *Rate-of-Change Momentum Inflection*, *Operating-Margin Compounding*, and *Correlation & Volatility Diversification*) and live-screened market matches.
+- **`/ideas` — Live Discovered Market Opportunities**: Real-time ranked cards across Live Listed Equities, Live Open-End Mutual Funds, and Live ETFs & Digital Assets.
+- **`/workspace` & `/auth` — Watchlists, Tracked 13F Institutions, Saved Portfolios & Supabase Cloud Account**.
 
 ### 2. Advanced Mode (1-Click Header Toggle ON)
-Activating the **Advanced** switch keeps the Investor Hub tabs and unlocks intermediate analytical hubs:
-- **`/screener` — Cross-Sectional Factor Screener (`screener.rs`)**: Batch-ranks 32 cross-sector securities on risk-adjusted momentum, Wilder RSI/ADX, Bollinger Bandwidth Squeeze coils, and regime conviction.
-- **`/portfolio` — Multi-Asset Portfolio & Markowitz Studio (`portfolio.rs`)**: Regularized **Markowitz Max-Sharpe (Tangency)**, **Global Minimum-Variance**, and **Risk-Parity** solvers with rebalancing turnover friction and Pearson correlation matrix.
-- Unlocks extended technical oscillators & revenue/EPS multiples directly inside `/investor/:symbol`.
+- **`/screener` — Live Cross-Sectional Multi-Factor Screener (`screener.rs`)**: Batch-scans live-discovered securities on risk-adjusted momentum, Wilder RSI/ADX, Bollinger Bandwidth Squeeze coils, and regime conviction.
+- **`/portfolio` — Multi-Asset Portfolio & Markowitz Studio (`portfolio.rs`)**: Regularized **Markowitz Max-Sharpe (Tangency)**, **Global Minimum-Variance**, and **Risk-Parity** solvers with rebalancing turnover friction and Pearson correlation matrix across any live symbols or imported SEC 13F sleeves.
 
 ### 3. Pure Quant Lab (Dedicated Systematic Workstation)
-Switches cleanly to the full quantitative engineering workstation:
-- **`/terminal/:symbol` — T+1 Backtest Workstation**: Strict `Bar[T+1].open` execution, collapsible parameter rail, ATR Parity / Volatility-Target / Half-Kelly sizing, natural rubber-band drag-to-zoom, synchronized multi-pane charts, monthly returns heatmap, and interactive trade blotter.
-- **`/research` — Walk-Forward Optimizer, Friction Attribution & Alpha Lab (`optimizer.rs`)**: 5-Strategy Matrix, 54-grid **70% In-Sample -> 30% Unseen Out-of-Sample** optimizer, **Gross-to-Net Execution Friction & Break-Even Capacity Attribution**, **Empirical Trade Return Distribution Histogram & Expectancy Profile**, 3x3 parameter sensitivity plateau, and 250-path bootstrapped Monte Carlo fan.
-- **`/broker` — Forward Paper Execution Desk (`broker.rs`)**: Rehearsal tick stream and live spot quote polling with Supabase Postgres ledger persistence.
+- **`/terminal/:symbol` — Causal T+1 Backtest Workstation**: Strict `Bar[T+1].open` execution, collapsible parameter rail, ATR Parity / Volatility-Target / Half-Kelly sizing, rubber-band drag-to-zoom, synchronized multi-pane charts, monthly returns heatmap, and interactive trade blotter.
+- **`/research` — Walk-Forward Optimizer, Friction Attribution & Alpha Lab (`optimizer.rs`)**: 5-Strategy Matrix, 54-grid **70% In-Sample -> 30% Unseen Out-of-Sample** optimizer, **Gross-to-Net Execution Friction & Break-Even Capacity Attribution**, **Empirical Trade Return Distribution Histogram**, 3x3 parameter sensitivity plateau, and 250-path bootstrapped Monte Carlo fan.
+- **`/broker` — Forward Paper Execution Desk (`broker.rs`)**: Rehearsal tick stream and live exchange spot quote polling with Supabase Postgres ledger persistence.
 - **`/audit` — 8-Check Mathematical & Microstructure Invariant Suite (`validation.rs`)**.
 
 ---
 
 ## Quick Start
 
-### 1. Native Rust Server + Multi-Hub Web Application
+### 1. Native Rust Server + Live Multi-Hub Web Application
 ```bash
 cargo run -p oxide-server --release
 ```
 Open **http://127.0.0.1:3030**.
 
-### 2. Headless CLI Benchmark & 8-Check Invariant Audit
+### 2. Headless CLI Live Benchmark & 8-Check Invariant Audit
 ```bash
-cargo run -p oxide-server --release -- --cli --symbol SPY --timeframe 1d --limit 400
-cargo run -p oxide-server --release -- --cli --symbol FXAIX --timeframe 1d --limit 400
-cargo run -p oxide-server --release -- --cli --symbol NVDA --timeframe 1d --limit 400
+# Omit --symbol to auto-discover the top live market symbol, or pass any live ticker:
+cargo run -p oxide-server --release -- --cli --timeframe 1d --limit 400
 ```
 
 ### 3. Build Static Rust + WebAssembly Bundle (`./dist`)
@@ -85,4 +88,4 @@ cargo test --workspace
 - Financial time-series charts use **Lightweight Charts™ by TradingView** (v5.4.0), licensed under the [Apache License, Version 2.0](./web/vendor/LIGHTWEIGHT-CHARTS-LICENSE) (`Copyright © TradingView, Inc.`, https://www.tradingview.com/).
 - Cloud authentication and Postgres Data API client use **@supabase/supabase-js** (v2.121.0), licensed under the [MIT License](./web/vendor/SUPABASE-JS-LICENSE).
 
-*Disclaimer: OxideQuant is a quantitative research, portfolio analysis, and paper-trading platform for educational and engineering purposes. Legendary Master profiles represent transparent rule-based interpretations of public investment philosophies and are not affiliated with or endorsed by the named individuals or firms. Nothing herein constitutes investment advice.*
+*Disclaimer: OxideQuant is a live market research, portfolio analysis, and paper-trading platform for educational and quantitative engineering purposes. Live SEC Form 13F-HR data reflects quarterly institutional equity disclosures filed with the U.S. Securities and Exchange Commission and may not reflect current positions. Nothing herein constitutes investment advice.*

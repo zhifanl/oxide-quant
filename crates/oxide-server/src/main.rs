@@ -8,15 +8,16 @@ use axum::{
     Json, Router,
 };
 use market_provider::{
-    fetch_fundamental_snapshot, fetch_live_spot_price, fetch_ticker_news, load_market_candles,
+    fetch_fundamental_snapshot, fetch_live_spot_price, fetch_live_universe, fetch_ticker_news,
+    load_market_candles,
 };
 use oxide_core::{
     backtest::{compare_all_strategies, run_backtest},
     broker::{LiveBotSnapshot, PaperBroker},
     catalog::default_catalog,
     investor_hub::{
-        build_investor_dossier_with_source, evaluate_portfolio_with_masters,
-        legendary_masters_catalog, GuruEvaluation, InvestorDossierReport, PortfolioGuruVerdict,
+        build_investor_dossier_with_source, evaluate_portfolio_disciplines, InvestorDossierReport,
+        PortfolioDisciplineVerdict,
     },
     optimizer::{
         run_walk_forward_optimization, OptimizationObjective, WalkForwardOptimizationReport,
@@ -25,7 +26,7 @@ use oxide_core::{
         run_multi_asset_portfolio_with_options, AssetSeriesInput, PortfolioAllocationMode,
         PortfolioBacktestReport, RebalanceCadence,
     },
-    screener::{default_screener_symbols, run_multi_factor_screener, ScreenerReport},
+    screener::{run_multi_factor_screener, ScreenerReport},
     stress_scenarios::default_seed_for,
     types::{
         BacktestResult, Candle, CatalogResponse, EngineValidationReport, ExecutionRiskConfig,
@@ -49,7 +50,6 @@ const APP_JS_EMBED: &str = include_str!("../../../web/app.js");
 const LWC_JS_EMBED: &str =
     include_str!("../../../web/vendor/lightweight-charts.standalone.production.js");
 const SUPABASE_JS_EMBED: &str = include_str!("../../../web/vendor/supabase.min.js");
-const SNAPSHOTS_JSON_EMBED: &str = include_str!("../../../web/data/real_snapshots.json");
 const MANIFEST_JSON_EMBED: &str = include_str!("../../../web/site.webmanifest");
 const FAVICON_PNG_EMBED: &[u8] = include_bytes!("../../../web/favicon.png");
 const APPLE_ICON_PNG_EMBED: &[u8] = include_bytes!("../../../web/apple-touch-icon.png");
@@ -72,7 +72,7 @@ struct HealthResponse {
 
 #[derive(Deserialize)]
 struct BacktestRequest {
-    #[serde(default = "default_symbol")]
+    #[serde(default)]
     symbol: String,
     #[serde(default = "default_timeframe")]
     timeframe: String,
@@ -92,7 +92,7 @@ struct BacktestRequest {
 
 #[derive(Deserialize)]
 struct CompareRequest {
-    #[serde(default = "default_symbol")]
+    #[serde(default)]
     symbol: String,
     #[serde(default = "default_timeframe")]
     timeframe: String,
@@ -110,7 +110,7 @@ struct CompareRequest {
 
 #[derive(Deserialize)]
 struct OptimizeRequest {
-    #[serde(default = "default_symbol")]
+    #[serde(default)]
     symbol: String,
     #[serde(default = "default_timeframe")]
     timeframe: String,
@@ -161,7 +161,7 @@ struct ScreenerRequest {
 
 #[derive(Deserialize)]
 struct InvestorDossierRequest {
-    #[serde(default = "default_symbol")]
+    #[serde(default)]
     symbol: String,
     #[serde(default = "default_limit")]
     limit: usize,
@@ -171,7 +171,7 @@ struct InvestorDossierRequest {
 }
 
 #[derive(Deserialize)]
-struct PortfolioMastersRequest {
+struct PortfolioDisciplinesRequest {
     symbols: Vec<String>,
     #[serde(default)]
     portfolio_vol_pct: f64,
@@ -197,9 +197,6 @@ struct LiveControlRequest {
     cloud_trades: Option<Vec<TradeRecord>>,
 }
 
-fn default_symbol() -> String {
-    "SPY".to_string()
-}
 fn default_timeframe() -> String {
     "1d".to_string()
 }
@@ -216,11 +213,25 @@ fn default_alloc_mode() -> PortfolioAllocationMode {
     PortfolioAllocationMode::InverseVolatility
 }
 
+async fn resolve_symbol_or_live_default(client: &reqwest::Client, requested: &str) -> String {
+    let trimmed = requested.trim().to_uppercase();
+    if !trimmed.is_empty() {
+        return trimmed;
+    }
+    let universe = fetch_live_universe(client).await;
+    universe
+        .default_watchlist
+        .first()
+        .cloned()
+        .or_else(|| universe.instruments.first().map(|i| i.symbol.clone()))
+        .unwrap_or_else(|| "STRESS-REGIME".to_string())
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
     let http_client = reqwest::Client::builder()
-        .user_agent("OxideQuant-Rust-Engine/3.0")
+        .user_agent("OxideQuant-Rust-Engine/4.1")
         .build()
         .expect("Failed to build HTTP client");
 
@@ -244,7 +255,16 @@ async fn main() {
         audit.total_checks
     );
 
-    let init_ds = load_market_candles(&http_client, "BTC-USD", "1h", 200, None, None).await;
+    let live_universe = fetch_live_universe(&http_client).await;
+    let init_symbol = live_universe
+        .instruments
+        .iter()
+        .find(|i| i.symbol.ends_with("-USD"))
+        .or_else(|| live_universe.instruments.first())
+        .map(|i| i.symbol.clone())
+        .unwrap_or_else(|| "STRESS-REGIME".to_string());
+
+    let init_ds = load_market_candles(&http_client, &init_symbol, "1h", 200, None, None).await;
     let broker = PaperBroker::new(
         init_ds.symbol,
         init_ds.timeframe,
@@ -253,7 +273,7 @@ async fn main() {
         StrategyId::RegimeEnsemble,
         StrategyParameters::default(),
         ExecutionRiskConfig::default(),
-        default_seed_for("BTC-USD", "1h"),
+        default_seed_for(&init_symbol, "1h"),
     );
     let live_bot = Arc::new(RwLock::new(broker));
     spawn_live_worker(Arc::clone(&live_bot), http_client.clone());
@@ -264,11 +284,12 @@ async fn main() {
     };
 
     let app = Router::new()
-        // Multi-Page SPA Routes (Investor Hub, Advanced Mode & Pure Quant Lab)
+        // Multi-Page SPA Routes (Investor Hub, Live Institutional 13F Hub, Advanced Mode & Pure Quant Lab)
         .route("/", get(serve_index))
         .route("/investor", get(serve_index))
         .route("/investor/{symbol}", get(serve_index))
         .route("/masters", get(serve_index))
+        .route("/institutions", get(serve_index))
         .route("/ideas", get(serve_index))
         .route("/screener", get(serve_index))
         .route("/terminal", get(serve_index))
@@ -294,12 +315,14 @@ async fn main() {
             get(serve_lwc_js),
         )
         .route("/vendor/supabase.min.js", get(serve_supabase_js))
-        .route("/data/real_snapshots.json", get(serve_snapshots_json))
-        // Investor Hub & Quantitative JSON APIs
+        // Live Quantitative & Dossier JSON APIs (Zero Hardcoded Securities or Institutions)
         .route("/api/health", get(api_health))
         .route("/api/catalog", get(api_catalog))
-        .route("/api/masters", get(api_masters))
-        .route("/api/masters/portfolio", post(api_masters_portfolio))
+        .route(
+            "/api/disciplines/portfolio",
+            post(api_portfolio_disciplines),
+        )
+        .route("/api/masters/portfolio", post(api_portfolio_disciplines))
         .route("/api/investor/dossier", post(api_investor_dossier))
         .route("/api/validate", get(api_validate))
         .route("/api/backtest", post(api_backtest))
@@ -324,7 +347,7 @@ async fn main() {
     };
     let addr = SocketAddr::from((bind_ip, port));
 
-    tracing::info!("OxideQuant Terminal running at http://{}", addr);
+    tracing::info!("OxideQuant Live Terminal running at http://{}", addr);
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("Failed to bind TCP listener");
@@ -332,7 +355,8 @@ async fn main() {
 }
 
 async fn run_headless_cli(client: &reqwest::Client, args: &[String]) {
-    let symbol = flag_value(args, "--symbol").unwrap_or_else(|| "SPY".to_string());
+    let raw_sym = flag_value(args, "--symbol").unwrap_or_default();
+    let symbol = resolve_symbol_or_live_default(client, &raw_sym).await;
     let timeframe = flag_value(args, "--timeframe").unwrap_or_else(|| "1d".to_string());
     let limit: usize = flag_value(args, "--limit")
         .and_then(|v| v.parse().ok())
@@ -353,7 +377,7 @@ async fn run_headless_cli(client: &reqwest::Client, args: &[String]) {
 
     println!("==================================================================================================");
     println!(
-        " OXIDEQUANT v{} — INSTITUTIONAL QUANTITATIVE RESEARCH REPORT",
+        " OXIDEQUANT v{} — LIVE QUANTITATIVE RESEARCH REPORT",
         env!("CARGO_PKG_VERSION")
     );
     println!(
@@ -361,9 +385,8 @@ async fn run_headless_cli(client: &reqwest::Client, args: &[String]) {
         audit.passed_count, audit.total_checks
     );
     println!(
-        " Market: {} — {} ({}) | Bars: {} | Source: {}",
+        " Market: {} ({}) | Bars: {} | Source: {}",
         cmp.symbol,
-        cmp.instrument_name,
         cmp.timeframe,
         ds.candles.len(),
         cmp.data_source
@@ -459,7 +482,6 @@ async fn serve_index() -> Html<String> {
     let raw = tokio::fs::read_to_string("web/index.html")
         .await
         .unwrap_or_else(|_| INDEX_HTML_EMBED.to_string());
-    // Inject <base href="/" /> when serving nested routes like /terminal/NVDA directly
     let html = if raw.contains("<base ") {
         raw
     } else {
@@ -517,17 +539,6 @@ async fn serve_supabase_js() -> Response {
         .into_response()
 }
 
-async fn serve_snapshots_json() -> Response {
-    let json = tokio::fs::read_to_string("web/data/real_snapshots.json")
-        .await
-        .unwrap_or_else(|_| SNAPSHOTS_JSON_EMBED.to_string());
-    (
-        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-        json,
-    )
-        .into_response()
-}
-
 async fn serve_manifest_json() -> Response {
     let json = tokio::fs::read_to_string("web/site.webmanifest")
         .await
@@ -577,18 +588,17 @@ async fn api_health() -> Json<HealthResponse> {
     })
 }
 
-async fn api_catalog() -> Json<CatalogResponse> {
-    Json(default_catalog())
+async fn api_catalog(State(state): State<AppState>) -> Json<CatalogResponse> {
+    let mut cat = default_catalog();
+    let live_universe = fetch_live_universe(&state.http_client).await;
+    cat.instruments = live_universe.instruments;
+    Json(cat)
 }
 
-async fn api_masters() -> Json<Vec<GuruEvaluation>> {
-    Json(legendary_masters_catalog())
-}
-
-async fn api_masters_portfolio(
-    Json(req): Json<PortfolioMastersRequest>,
-) -> Json<Vec<PortfolioGuruVerdict>> {
-    Json(evaluate_portfolio_with_masters(
+async fn api_portfolio_disciplines(
+    Json(req): Json<PortfolioDisciplinesRequest>,
+) -> Json<Vec<PortfolioDisciplineVerdict>> {
+    Json(evaluate_portfolio_disciplines(
         &req.symbols,
         req.portfolio_vol_pct,
         req.portfolio_sharpe,
@@ -600,14 +610,12 @@ async fn api_investor_dossier(
     State(state): State<AppState>,
     Json(req): Json<InvestorDossierRequest>,
 ) -> Json<InvestorDossierReport> {
-    let sym = req.symbol.trim().to_uppercase();
+    let sym = resolve_symbol_or_live_default(&state.http_client, &req.symbol).await;
     let lim = req.limit.clamp(160, 650);
 
     if let Some(candles) = req.custom_candles.filter(|c| c.len() >= 30) {
-        let (fund, news) = tokio::join!(
-            fetch_fundamental_snapshot(&state.http_client, &sym),
-            fetch_ticker_news(&state.http_client, &sym),
-        );
+        let fund = fetch_fundamental_snapshot(&state.http_client, &sym).await;
+        let news = fetch_ticker_news(&state.http_client, &sym, fund.name.as_deref()).await;
         let src = req
             .custom_source
             .unwrap_or_else(|| "Imported OHLCV CSV".to_string());
@@ -616,7 +624,7 @@ async fn api_investor_dossier(
         ));
     }
 
-    let (dataset, fund, news) = tokio::join!(
+    let (dataset, fund) = tokio::join!(
         load_market_candles(
             &state.http_client,
             &sym,
@@ -626,8 +634,8 @@ async fn api_investor_dossier(
             req.twelve_data_key.as_deref()
         ),
         fetch_fundamental_snapshot(&state.http_client, &sym),
-        fetch_ticker_news(&state.http_client, &sym),
     );
+    let news = fetch_ticker_news(&state.http_client, &sym, fund.name.as_deref()).await;
 
     Json(build_investor_dossier_with_source(
         &dataset.symbol,
@@ -646,12 +654,14 @@ async fn api_backtest(
     State(state): State<AppState>,
     Json(req): Json<BacktestRequest>,
 ) -> Json<BacktestResult> {
+    let sym = resolve_symbol_or_live_default(&state.http_client, &req.symbol).await;
+
     if let Some(candles) = req.custom_candles.filter(|c| c.len() >= 30) {
         let src = req
             .custom_source
             .unwrap_or_else(|| "Imported OHLCV CSV".to_string());
         return Json(run_backtest(
-            &req.symbol,
+            &sym,
             &req.timeframe,
             &src,
             &candles,
@@ -663,7 +673,7 @@ async fn api_backtest(
 
     let dataset = load_market_candles(
         &state.http_client,
-        &req.symbol,
+        &sym,
         &req.timeframe,
         req.limit,
         req.seed,
@@ -686,12 +696,14 @@ async fn api_compare(
     State(state): State<AppState>,
     Json(req): Json<CompareRequest>,
 ) -> Json<StrategyComparisonResult> {
+    let sym = resolve_symbol_or_live_default(&state.http_client, &req.symbol).await;
+
     if let Some(candles) = req.custom_candles.filter(|c| c.len() >= 30) {
         let src = req
             .custom_source
             .unwrap_or_else(|| "Imported OHLCV CSV".to_string());
         return Json(compare_all_strategies(
-            &req.symbol,
+            &sym,
             &req.timeframe,
             &src,
             &candles,
@@ -702,7 +714,7 @@ async fn api_compare(
 
     let dataset = load_market_candles(
         &state.http_client,
-        &req.symbol,
+        &sym,
         &req.timeframe,
         req.limit,
         req.seed,
@@ -724,12 +736,14 @@ async fn api_optimize(
     State(state): State<AppState>,
     Json(req): Json<OptimizeRequest>,
 ) -> Json<WalkForwardOptimizationReport> {
+    let sym = resolve_symbol_or_live_default(&state.http_client, &req.symbol).await;
+
     let candles = if let Some(c) = req.custom_candles.filter(|c| c.len() >= 50) {
         c
     } else {
         load_market_candles(
             &state.http_client,
-            &req.symbol,
+            &sym,
             &req.timeframe,
             req.limit,
             None,
@@ -740,7 +754,7 @@ async fn api_optimize(
     };
 
     Json(run_walk_forward_optimization(
-        &req.symbol,
+        &sym,
         &candles,
         req.strategy_id,
         &req.params,
@@ -770,15 +784,33 @@ async fn api_portfolio(
         ));
     }
 
+    let live_universe = fetch_live_universe(&state.http_client).await;
+    let meta_map: HashMap<String, (String, String, String)> = live_universe
+        .instruments
+        .into_iter()
+        .map(|i| (i.symbol, (i.name, i.universe, i.issuer_or_industry)))
+        .collect();
+
     let mut set = JoinSet::new();
     for sym in unique_syms {
         let client = state.http_client.clone();
         let td_key = req.twelve_data_key.clone();
         let lim = req.limit.clamp(120, 750);
+        let meta = meta_map.get(&sym).cloned();
         set.spawn(async move {
             let ds = load_market_candles(&client, &sym, "1d", lim, None, td_key.as_deref()).await;
+            let (name, universe, issuer_or_industry) = match meta {
+                Some((n, u, iss)) => (Some(n), Some(u), Some(iss)),
+                None => {
+                    let f = fetch_fundamental_snapshot(&client, &sym).await;
+                    (f.name, f.exchange, f.security_subtype)
+                }
+            };
             AssetSeriesInput {
                 symbol: ds.symbol,
+                name,
+                universe,
+                issuer_or_industry,
                 candles: ds.candles,
             }
         });
@@ -788,7 +820,6 @@ async fn api_portfolio(
     while let Some(Ok(item)) = set.join_next().await {
         assets.push(item);
     }
-    // Preserve user-requested symbol ordering
     assets.sort_by_key(|a| {
         req.symbols
             .iter()
@@ -814,6 +845,7 @@ async fn api_screener(
     State(state): State<AppState>,
     Json(req): Json<ScreenerRequest>,
 ) -> Json<ScreenerReport> {
+    let live_universe = fetch_live_universe(&state.http_client).await;
     let syms: Vec<String> = match req.symbols {
         Some(list) if !list.is_empty() => list
             .into_iter()
@@ -821,20 +853,36 @@ async fn api_screener(
             .filter(|s| !s.is_empty())
             .take(36)
             .collect(),
-        _ => default_screener_symbols()
+        _ => live_universe
+            .screener_symbols
             .iter()
-            .map(|s| (*s).to_string())
+            .take(32)
+            .cloned()
             .collect(),
     };
+
+    let meta_map: HashMap<String, (String, String, String)> = live_universe
+        .instruments
+        .into_iter()
+        .map(|i| (i.symbol, (i.name, i.universe, i.issuer_or_industry)))
+        .collect();
 
     let mut set = JoinSet::new();
     for sym in syms {
         let client = state.http_client.clone();
         let td_key = req.twelve_data_key.clone();
+        let meta = meta_map.get(&sym).cloned();
         set.spawn(async move {
             let ds = load_market_candles(&client, &sym, "1d", 160, None, td_key.as_deref()).await;
+            let (name, universe, issuer_or_industry) = match meta {
+                Some((n, u, iss)) => (Some(n), Some(u), Some(iss)),
+                None => (None, None, None),
+            };
             AssetSeriesInput {
                 symbol: ds.symbol,
+                name,
+                universe,
+                issuer_or_industry,
                 candles: ds.candles,
             }
         });

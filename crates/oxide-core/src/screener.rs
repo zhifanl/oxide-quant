@@ -1,4 +1,4 @@
-use crate::catalog::market_instruments;
+use crate::catalog::infer_sector_for_symbol;
 use crate::indicators::build_indicators;
 use crate::portfolio::AssetSeriesInput;
 use crate::strategies::evaluate_signal;
@@ -38,25 +38,15 @@ pub struct ScreenerReport {
     pub rows: Vec<ScreenerRow>,
 }
 
-/// Default representative cross-asset universe for the Market Pulse & Factor Screener.
-pub fn default_screener_symbols() -> &'static [&'static str] {
-    &[
-        "SPY", "QQQM", "VOO", "SCHD", "SOXX", "XLK", "XLV", "XLF", "TLT", "GLD", "FXAIX", "FCNTX",
-        "FKDNX", "FKIQX", "OPPAX", "VFIAX", "NVDA", "MSFT", "AAPL", "AVGO", "COST", "NFLX", "PANW",
-        "LLY", "UNH", "JPM", "BRK.B", "CAT", "XOM", "BTC-USD", "ETH-USD", "SOL-USD",
-    ]
-}
-
 /// Cross-Sectional Multi-Factor & Regime Screener:
 /// Computes point-in-time momentum (1D/20D/60D), annualized volatility, Wilder RSI & ADX,
-/// Bollinger Bandwidth Squeeze state, Z-score, and active signal conviction across a basket of securities.
+/// Bollinger Bandwidth Squeeze state, Z-score, and active signal conviction across any live-discovered basket.
 pub fn run_multi_factor_screener(
     assets: &[AssetSeriesInput],
     strategy_id: StrategyId,
     params: &StrategyParameters,
     risk: &ExecutionRiskConfig,
 ) -> ScreenerReport {
-    let catalog = market_instruments();
     let mut rows = Vec::with_capacity(assets.len());
     let mut bull_regime_count = 0_usize;
     let mut squeeze_count = 0_usize;
@@ -69,28 +59,24 @@ pub fn run_multi_factor_screener(
         }
         let n = candles.len();
         let sym = asset.symbol.trim().to_uppercase();
+        let sector = infer_sector_for_symbol(&sym);
+        let ann_days = sector.trading_days_per_year();
 
-        let (name, universe, issuer, ann_days) =
-            if let Some(inst) = catalog.iter().find(|i| i.symbol == sym) {
-                (
-                    inst.name.to_string(),
-                    inst.universe.to_string(),
-                    inst.issuer_or_industry.to_string(),
-                    inst.trading_days_per_year,
-                )
-            } else {
-                let days = if sym.ends_with("-USD") || sym.ends_with("USDT") {
-                    365.25
-                } else {
-                    252.0
-                };
-                (
-                    format!("{sym} (Custom Security)"),
-                    "Custom".to_string(),
-                    "Live Market Feed".to_string(),
-                    days,
-                )
-            };
+        let name = asset
+            .name
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| sym.clone());
+        let universe = asset
+            .universe
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| sector.label().to_string());
+        let issuer = asset
+            .issuer_or_industry
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Live Market Feed".to_string());
 
         let indicators = build_indicators(candles, params, risk);
         let last_c = &candles[n - 1];
@@ -104,7 +90,6 @@ pub fn run_multi_factor_screener(
         let ret_20d = ((last_c.close / prev_20) - 1.0) * 100.0;
         let ret_60d = ((last_c.close / prev_60) - 1.0) * 100.0;
 
-        // Trailing 30-bar annualized volatility
         let start_v = n.saturating_sub(31);
         let mut rets = Vec::with_capacity(30);
         for i in (start_v + 1)..n {
@@ -158,7 +143,6 @@ pub fn run_multi_factor_screener(
             }
         };
 
-        // Risk-adjusted composite factor score (-100 .. +100)
         let vol_norm = ann_vol.max(8.0);
         let mom_factor = ((0.55 * ret_20d + 0.45 * ret_60d) / vol_norm) * 28.0;
         let trend_bonus = match last_ind.regime {
@@ -231,7 +215,10 @@ mod tests {
     fn test_multi_factor_screener_ranks_assets() {
         let inputs = vec![
             AssetSeriesInput {
-                symbol: "NVDA".to_string(),
+                symbol: "SERIES_1".to_string(),
+                name: None,
+                universe: None,
+                issuer_or_industry: None,
                 candles: generate_stress_scenario_candles(
                     "STRESS-REGIME",
                     "1d",
@@ -241,7 +228,10 @@ mod tests {
                 ),
             },
             AssetSeriesInput {
-                symbol: "FXAIX".to_string(),
+                symbol: "SERIES_2".to_string(),
+                name: None,
+                universe: None,
+                issuer_or_industry: None,
                 candles: generate_stress_scenario_candles(
                     "STRESS-CHOP",
                     "1d",

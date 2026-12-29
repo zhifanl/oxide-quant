@@ -3,25 +3,13 @@
 
   const SUPABASE_URL = "https://ocelzaeagahhwmreothi.supabase.co";
   const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_TKJzWZz4-zj-gJlORJLEcA_nPpWbArB";
+  const LIVE_INTEL_URL = `${SUPABASE_URL}/functions/v1/live-intel`;
 
   const IS_GH_PAGES =
     window.location.pathname === "/oxide-quant" ||
     window.location.pathname.startsWith("/oxide-quant/");
   const APP_BASE = IS_GH_PAGES ? "/oxide-quant" : "";
   const ASSET_PREFIX = IS_GH_PAGES ? "/oxide-quant/" : "./";
-
-  const DEFAULT_WATCHLIST = [
-    "SPY",
-    "NVDA",
-    "MSFT",
-    "BRK.B",
-    "COST",
-    "LLY",
-    "FXAIX",
-    "FKDNX",
-    "VOO",
-    "BTC-USD",
-  ];
 
   const DEFAULT_PANELS = {
     kpis: true,
@@ -59,7 +47,7 @@
     }
   }
 
-  const savedWatchlist = loadJsonStorage("oxide_watchlist_v3", DEFAULT_WATCHLIST);
+  const savedWatchlist = loadJsonStorage("oxide_watchlist_v4_live", []);
   const savedExpMode = localStorage.getItem("oxide_exp_mode_v4");
 
   const state = {
@@ -69,9 +57,19 @@
     wasmCandleCache: new Map(),
     wasmFundCache: new Map(),
     wasmNewsCache: new Map(),
-    bundledSnapshots: null,
     wasmLiveLoopTimer: null,
     serverPollTimer: null,
+
+    // Live market universe & SEC 13F state (zero hardcoded securities or institutions)
+    liveUniverse: null,
+    remoteSearchResults: [],
+    remoteSearchLoading: false,
+    searchDebounceTimer: null,
+    discoveredInstitutions: [],
+    trackedInstitutions: loadJsonStorage("oxide_tracked_13f_v4", []),
+    selectedInstitutionCik: "",
+    active13fReport: null,
+    loading13f: false,
 
     // Progressive Experience Mode: "investor" (default) | "advanced" | "quant"
     experienceMode:
@@ -84,20 +82,7 @@
     otpSentToEmail: "",
     pendingSignup: null, // { email, password, lastAutoCheckAt }
     authUrlNotice: null, // { message, kind }
-    savedWatchlists: loadJsonStorage("oxide_named_watchlists_v3", [
-      {
-        id: "local-core",
-        name: "Core Multi-Sector",
-        symbols: [...DEFAULT_WATCHLIST],
-        is_active: true,
-      },
-      {
-        id: "local-funds",
-        name: "Fidelity, Franklin & Invesco Funds",
-        symbols: ["FXAIX", "FCNTX", "FKDNX", "FKIQX", "OPPAX", "VFIAX", "VOO", "QQQM"],
-        is_active: false,
-      },
-    ]),
+    savedWatchlists: loadJsonStorage("oxide_named_watchlists_v4_live", []),
     savedStrategies: loadJsonStorage("oxide_saved_strategies_v3", []),
     savedPortfolios: loadJsonStorage("oxide_saved_portfolios_v3", []),
 
@@ -112,7 +97,7 @@
     catalog: null,
     instrumentMap: new Map(),
 
-    symbol: "SPY",
+    symbol: "",
     timeframe: "1d",
     limit: 400,
     seed: null,
@@ -124,19 +109,15 @@
     targetVolatilityPct: 15.0,
     tradeFilter: "all",
 
-    // Investor Hub & Masters State
+    // Investor Hub & Factor Disciplines State
     investorDossier: null,
     investorShowTrends: true,
     investorChartRange: "1Y",
-    selectedMasterId: "warren_buffett",
-    mastersCatalog: [],
-    portfolioMasterVerdicts: null,
+    selectedDisciplineId: "quality_moat",
+    portfolioDisciplineVerdicts: null,
 
-    watchlist:
-      Array.isArray(savedWatchlist) && savedWatchlist.length > 0
-        ? savedWatchlist
-        : [...DEFAULT_WATCHLIST],
-    activeWatchlistName: "WATCHLIST",
+    watchlist: Array.isArray(savedWatchlist) ? savedWatchlist : [],
+    activeWatchlistName: "LIVE WATCHLIST",
 
     visiblePanels: {
       ...DEFAULT_PANELS,
@@ -155,7 +136,6 @@
     // Command modal state
     commandTarget: "primary",
     cmdUniverseFilter: "ALL",
-    cmdIssuerFilter: "ALL",
     cmdSearchQuery: "",
 
     // Screener state
@@ -163,8 +143,8 @@
     screenerUniverseFilter: "ALL",
     screenerSignalFilter: "ALL",
 
-    // Portfolio state
-    portfolioSymbols: ["VOO", "QQQM", "FXAIX", "TLT", "GLD"],
+    // Portfolio state (populated dynamically from live market universe)
+    portfolioSymbols: [],
     portfolioMode: "inverse_volatility",
     portfolioCadence: "monthly",
     portfolioReport: null,
@@ -373,9 +353,13 @@
   }
 
   function buildRouteHref(route, symbolOverride = null) {
-    const sym = encodeURIComponent((symbolOverride || state.symbol || "SPY").toUpperCase());
-    if (route === "investor") return `${APP_BASE}/investor/${sym}`;
-    if (route === "terminal") return `${APP_BASE}/terminal/${sym}`;
+    const rawSym = (symbolOverride || state.symbol || "").trim().toUpperCase();
+    if (route === "investor") {
+      return rawSym ? `${APP_BASE}/investor/${encodeURIComponent(rawSym)}` : `${APP_BASE}/investor`;
+    }
+    if (route === "terminal") {
+      return rawSym ? `${APP_BASE}/terminal/${encodeURIComponent(rawSym)}` : `${APP_BASE}/terminal`;
+    }
     return `${APP_BASE}/${route}`;
   }
 
@@ -408,6 +392,9 @@
     if (head === "investor" || head === "terminal") {
       const sym = parts[1] ? decodeURIComponent(parts[1]).toUpperCase() : null;
       return { route: head, symbol: sym, explicitUrl: true };
+    }
+    if (head === "institutions") {
+      return { route: "masters", symbol: null, explicitUrl: true };
     }
 
     const valid = [
@@ -490,8 +477,16 @@
       if (symbolChanged || !state.investorDossier || state.investorDossier.symbol !== state.symbol) {
         await runInvestorDossier();
       }
+      if (!state.screenerReport) {
+        runMarketScreener();
+      }
       renderMastersCouncilUI();
-      if (!state.portfolioMasterVerdicts) await runPortfolioMastersAudit();
+      if (state.discoveredInstitutions.length === 0) {
+        await discoverLiveInstitutions("");
+      } else {
+        renderInstitutionPills();
+      }
+      if (!state.portfolioDisciplineVerdicts) await runPortfolioMastersAudit();
     } else if (route === "ideas") {
       if (!state.screenerReport) await runMarketScreener();
       renderMarketIdeasUI();
@@ -561,6 +556,12 @@
       .trim();
   }
 
+  function normalizeCnbcEquitySymbol(sym) {
+    const upper = String(sym || "").trim().toUpperCase();
+    if (isCryptoSymbol(upper) || upper.startsWith("STRESS-")) return upper;
+    return upper.replace(/-/g, ".");
+  }
+
   async function fetchWasmFundamentals(symbol) {
     const upper = symbol.trim().toUpperCase();
     if (upper.startsWith("STRESS-") || isCryptoSymbol(upper)) {
@@ -570,8 +571,9 @@
     if (cached && Date.now() - cached.ts < 120_000) return cached.data;
 
     try {
+      const cnbcSym = normalizeCnbcEquitySymbol(upper);
       const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
-        upper
+        cnbcSym
       )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1`;
       const resp = await fetch(url);
       if (resp.ok) {
@@ -583,6 +585,7 @@
             symbol: upper,
             name: parseCleanString(q.name),
             security_subtype: parseCleanString(q.subType),
+            exchange: parseCleanString(q.exchange),
             market_cap_view: parseCleanString(q.mktcapView) || parseCleanString(q.mktcap),
             trailing_pe: parseCleanFloat(q.pe),
             forward_pe: parseCleanFloat(q.fpe),
@@ -824,7 +827,10 @@
     $("inv-zone-stop").textContent = fmtPrice(pz.protective_stop);
 
     // Fundamentals & Key Ratios Grid (10 clean cards adapted to asset type)
-    const isFund = d.security_kind === "Mutual Fund" || d.security_kind === "Passive ETF";
+    const isFund =
+      d.security_kind === "Mutual Fund" ||
+      d.security_kind === "Exchange-Traded Fund" ||
+      d.security_kind === "Passive ETF";
     const isCrypto = d.security_kind === "Digital Asset";
     const fundItems = isCrypto
       ? [
@@ -926,11 +932,11 @@
       .map((item) => `<li>${escapeHtml(item)}</li>`)
       .join("");
 
-    // 6 Legendary Masters Mini-Consensus Strip
+    // 6 Pure Mathematical Factor Disciplines Mini-Consensus Strip
     $("inv-guru-sym").textContent = d.symbol;
     const guruWrap = $("inv-guru-mini-grid");
     guruWrap.innerHTML = "";
-    for (const g of d.guru_council || []) {
+    for (const g of d.factor_disciplines || []) {
       const bCls =
         g.conviction_score >= 75
           ? "badge-pass"
@@ -942,14 +948,14 @@
       btn.className = "guru-mini-card";
       btn.innerHTML = `
         <div class="gmc-top">
-          <span class="gmc-name">${escapeHtml(g.name)}</span>
+          <span class="gmc-name">${escapeHtml(g.title)}</span>
           <span class="gmc-score">${g.conviction_score.toFixed(0)}</span>
         </div>
-        <span class="gmc-style">${escapeHtml(g.firm_or_fund)}</span>
+        <span class="gmc-style">${escapeHtml(g.category)}</span>
         <span class="badge ${bCls}">${escapeHtml(g.verdict)}</span>
       `;
       btn.addEventListener("click", async () => {
-        state.selectedMasterId = g.id;
+        state.selectedDisciplineId = g.id;
         await navigateTo("masters");
       });
       guruWrap.appendChild(btn);
@@ -1100,21 +1106,340 @@
     });
   }
 
-  /* =================== HUB 2: LEGENDARY MASTERS COUNCIL (/masters) =================== */
+  /* =================== HUB 2: LIVE SEC EDGAR 13F FILINGS & FACTOR DISCIPLINES (/masters) =================== */
+
+  function fmtCompactUsd(val) {
+    if (val == null || !Number.isFinite(val)) return "—";
+    if (val >= 1e12) return `$${(val / 1e12).toFixed(2)}T`;
+    if (val >= 1e9) return `$${(val / 1e9).toFixed(2)}B`;
+    if (val >= 1e6) return `$${(val / 1e6).toFixed(1)}M`;
+    if (val >= 1e3) return `$${(val / 1e3).toFixed(0)}K`;
+    return `$${val.toFixed(0)}`;
+  }
+
+  async function discoverLiveInstitutions(query = "") {
+    const pillsEl = $("inst-13f-pills");
+    const labelEl = $("inst-13f-list-label");
+    if (pillsEl && query) {
+      pillsEl.innerHTML = `<span class="card-subtitle">Searching live SEC EDGAR 13F-HR filings for "${escapeHtml(
+        query
+      )}"...</span>`;
+    }
+    try {
+      const resp = await fetch(
+        `${LIVE_INTEL_URL}?action=discover_institutions&q=${encodeURIComponent(query)}`
+      );
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const json = await resp.json();
+      state.discoveredInstitutions = Array.isArray(json.institutions) ? json.institutions : [];
+      if (labelEl) {
+        labelEl.textContent = query
+          ? `LIVE SEC EDGAR 13F SEARCH RESULTS FOR "${query.toUpperCase()}"`
+          : "RECENT LIVE SEC 13F-HR FILERS & PINNED INSTITUTIONS";
+      }
+      renderInstitutionPills();
+
+      if (state.discoveredInstitutions.length > 0) {
+        const firstCik = query
+          ? state.discoveredInstitutions[0].cik
+          : state.selectedInstitutionCik ||
+            state.trackedInstitutions[0]?.cik ||
+            state.discoveredInstitutions[0].cik;
+        if (!state.active13fReport || state.active13fReport.cik !== firstCik) {
+          await loadLiveInstitution13F(firstCik);
+        }
+      }
+    } catch (err) {
+      if (pillsEl) {
+        pillsEl.innerHTML = `<span class="card-subtitle">SEC EDGAR search error: ${escapeHtml(
+          err.message || err
+        )}</span>`;
+      }
+    }
+  }
+
+  function renderInstitutionPills() {
+    const pillsEl = $("inst-13f-pills");
+    if (!pillsEl) return;
+
+    const merged = [];
+    const seen = new Set();
+    for (const pinned of state.trackedInstitutions) {
+      if (!seen.has(pinned.cik)) {
+        seen.add(pinned.cik);
+        merged.push({ ...pinned, isPinned: true });
+      }
+    }
+    for (const disc of state.discoveredInstitutions) {
+      if (!seen.has(disc.cik)) {
+        seen.add(disc.cik);
+        merged.push({
+          cik: disc.cik,
+          name: disc.name,
+          latest_filing_date: disc.latest_filing_date,
+          isPinned: false,
+        });
+      }
+    }
+
+    if (merged.length === 0) {
+      pillsEl.innerHTML = `<span class="card-subtitle">No SEC Form 13F-HR filers matched that query. Try another institution name or 10-digit SEC CIK.</span>`;
+      return;
+    }
+
+    pillsEl.innerHTML = "";
+    for (const item of merged.slice(0, 14)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `inst-13f-pill ${item.cik === state.selectedInstitutionCik ? "active" : ""}`;
+      btn.innerHTML = `
+        ${item.isPinned ? `<svg class="icon-13"><use href="#ic-pin"></use></svg>` : ""}
+        <span>${escapeHtml(item.name)}</span>
+        <small>${escapeHtml(item.latest_filing_date || `CIK ${item.cik}`)}</small>
+      `;
+      btn.addEventListener("click", () => loadLiveInstitution13F(item.cik));
+      pillsEl.appendChild(btn);
+    }
+  }
+
+  async function loadLiveInstitution13F(cik) {
+    if (!cik) return;
+    state.selectedInstitutionCik = cik;
+    state.loading13f = true;
+    renderInstitutionPills();
+
+    const tbody = $("inst-13f-tbody");
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="10" class="empty-cell">Downloading &amp; aggregating latest SEC EDGAR Form 13F-HR XML for CIK ${escapeHtml(
+        cik
+      )}...</td></tr>`;
+    }
+
+    try {
+      const resp = await fetch(
+        `${LIVE_INTEL_URL}?action=institution_13f&cik=${encodeURIComponent(cik)}`
+      );
+      const data = await resp.json();
+      if (!resp.ok || data.error) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+      state.active13fReport = data;
+
+      // Register live 13F holdings in instrumentMap so search & badges know their live names
+      for (const h of data.holdings || []) {
+        if (h.symbol && /^[A-Z.\-]{1,6}$/.test(h.symbol) && !state.instrumentMap.has(h.symbol)) {
+          state.instrumentMap.set(h.symbol, {
+            symbol: h.symbol,
+            name: h.name || h.symbol,
+            universe: "SEC 13F Holding",
+            issuer_or_industry: `CUSIP ${h.cusip || "—"}`,
+            sector: "listed_equity",
+            sector_label: "SEC 13F Equity",
+            trading_days_per_year: 252,
+          });
+        }
+      }
+
+      renderActive13fFiling(data);
+      renderDynamicPortfolioPresets();
+    } catch (err) {
+      if (tbody) {
+        tbody.innerHTML = `<tr><td colspan="10" class="empty-cell">SEC 13F load error: ${escapeHtml(
+          err.message || err
+        )}</td></tr>`;
+      }
+    } finally {
+      state.loading13f = false;
+    }
+  }
+
+  function renderActive13fFiling(rep) {
+    if (!rep) return;
+    $("inst-13f-meta-kicker").textContent = `SEC CIK ${rep.cik} · FORM ${rep.form_type} · ACCESSION ${rep.accession_number}`;
+    $("inst-13f-name").textContent = rep.institution_name;
+    $("inst-13f-submeta").textContent = `Filing Date: ${rep.filing_date} · Report Period: ${
+      rep.report_period || "Latest Quarter"
+    } · Total 13F Equity Value: ${fmtCompactUsd(rep.total_reported_value_usd)} across ${
+      rep.total_positions_count
+    } reported positions`;
+
+    const secLink = $("link-sec-filing");
+    if (secLink && rep.sec_filing_url) {
+      secLink.href = rep.sec_filing_url;
+    }
+
+    const isPinned = state.trackedInstitutions.some((x) => x.cik === rep.cik);
+    if ($("pin-inst-label")) {
+      $("pin-inst-label").textContent = isPinned ? "Pinned Institution" : "Pin Institution";
+    }
+
+    const fp = rep.empirical_factor_profile || {};
+    const holdings = rep.holdings || [];
+    const activeSymNorm = normalizeCnbcEquitySymbol(state.symbol);
+    const heldMatch = holdings.find(
+      (h) => normalizeCnbcEquitySymbol(h.symbol) === activeSymNorm || h.symbol === state.symbol
+    );
+
+    const fpEl = $("inst-13f-fingerprint");
+    if (fpEl) {
+      fpEl.innerHTML = `
+        <div class="fp-stat"><span>13F Reported Value</span><strong>${fmtCompactUsd(
+          rep.total_reported_value_usd
+        )}</strong></div>
+        <div class="fp-stat"><span>Weighted ROE</span><strong>${
+          fp.weighted_roe_pct != null ? `${fp.weighted_roe_pct.toFixed(1)}%` : "—"
+        }</strong></div>
+        <div class="fp-stat"><span>Weighted Fwd P/E</span><strong>${
+          fp.weighted_forward_pe != null ? `${fp.weighted_forward_pe.toFixed(1)}x` : "—"
+        }</strong></div>
+        <div class="fp-stat"><span>Weighted Gross / Net Mgn</span><strong>${
+          fp.weighted_gross_margin_pct != null ? `${fp.weighted_gross_margin_pct.toFixed(1)}%` : "—"
+        } / ${
+        fp.weighted_net_margin_pct != null ? `${fp.weighted_net_margin_pct.toFixed(1)}%` : "—"
+      }</strong></div>
+        <div class="fp-stat"><span>Weighted Beta</span><strong>${
+          fp.weighted_beta != null ? fp.weighted_beta.toFixed(2) : "—"
+        }</strong></div>
+        <div class="fp-stat"><span>Active Ticker (${escapeHtml(state.symbol || "—")})</span><strong class="${
+        heldMatch ? "positive" : ""
+      }">${
+        heldMatch ? `Top-10 Holding (${heldMatch.weight_pct.toFixed(1)}%)` : "Not in Top 10"
+      }</strong></div>
+      `;
+    }
+
+    const tbody = $("inst-13f-tbody");
+    if (!tbody) return;
+    if (holdings.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="10" class="empty-cell">No common equity positions found in this Form 13F-HR XML table.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = "";
+    for (const h of holdings) {
+      const chgCls = (h.day_change_pct || 0) >= 0 ? "positive" : "negative";
+      const tradeable = /^[A-Z.\-]{1,6}$/.test(h.symbol);
+      const tr = document.createElement("tr");
+      tr.title = tradeable ? `Click to open live Ticker Dossier for ${h.symbol}` : h.name;
+      tr.innerHTML = `
+        <td class="mono-val" style="font-weight:700">${escapeHtml(h.symbol)}</td>
+        <td style="font-weight:500">${escapeHtml(h.name)}</td>
+        <td class="mono-val" style="font-size:11px;color:var(--text-muted)">${escapeHtml(
+          h.cusip || "—"
+        )}</td>
+        <td class="num-col" style="font-weight:600">${h.weight_pct.toFixed(2)}%</td>
+        <td class="num-col">${fmtCompactUsd(h.reported_value_usd)}</td>
+        <td class="num-col">${Number(h.shares || 0).toLocaleString("en-US")}</td>
+        <td class="num-col">${h.live_price != null ? fmtPrice(h.live_price) : "—"}</td>
+        <td class="num-col ${chgCls}">${
+        h.day_change_pct != null ? fmtPct(h.day_change_pct) : "—"
+      }</td>
+        <td class="num-col">${h.forward_pe != null ? `${h.forward_pe.toFixed(1)}x` : "—"}</td>
+        <td class="num-col">${h.roe_pct != null ? `${h.roe_pct.toFixed(1)}%` : "—"}</td>
+      `;
+      if (tradeable) {
+        tr.addEventListener("click", async () => {
+          await navigateTo("investor", { symbol: h.symbol });
+        });
+      }
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function togglePinActiveInstitution() {
+    const rep = state.active13fReport;
+    if (!rep) return;
+    const exists = state.trackedInstitutions.find((x) => x.cik === rep.cik);
+    if (exists) {
+      state.trackedInstitutions = state.trackedInstitutions.filter((x) => x.cik !== rep.cik);
+      if (state.sb && state.user) {
+        await state.sb
+          .from("user_tracked_institutions")
+          .delete()
+          .eq("user_id", state.user.id)
+          .eq("cik", rep.cik);
+      }
+      showToast(`Unpinned ${rep.institution_name}`);
+    } else {
+      const entry = {
+        cik: rep.cik,
+        name: rep.institution_name,
+        latest_filing_date: rep.filing_date,
+      };
+      state.trackedInstitutions.unshift(entry);
+      if (state.sb && state.user) {
+        await state.sb.from("user_tracked_institutions").upsert(
+          {
+            user_id: state.user.id,
+            cik: rep.cik,
+            institution_name: rep.institution_name,
+            notes: `Form ${rep.form_type} (${rep.filing_date})`,
+          },
+          { onConflict: "user_id,cik" }
+        );
+      }
+      showToast(
+        state.user
+          ? `Pinned ${rep.institution_name} to Supabase Postgres`
+          : `Pinned ${rep.institution_name} locally`
+      );
+    }
+    localStorage.setItem("oxide_tracked_13f_v4", JSON.stringify(state.trackedInstitutions));
+    renderInstitutionPills();
+    renderActive13fFiling(rep);
+  }
+
+  function getLiveDisciplineScreenerMatches(disciplineId) {
+    const rows = state.screenerReport?.rows || [];
+    if (rows.length === 0) return [];
+    const copy = [...rows];
+    if (disciplineId === "low_vol_diversification") {
+      return copy
+        .filter((r) => r.universe !== "Crypto Spot")
+        .sort((a, b) => a.annualized_volatility_pct - b.annualized_volatility_pct)
+        .slice(0, 6);
+    }
+    if (disciplineId === "macro_trend_acceleration") {
+      return copy.sort((a, b) => b.return_60d_pct - a.return_60d_pct).slice(0, 6);
+    }
+    if (disciplineId === "roc_inflection") {
+      return copy
+        .sort(
+          (a, b) =>
+            b.return_20d_pct - a.return_20d_pct + (b.is_squeeze ? 8 : 0) - (a.is_squeeze ? 8 : 0)
+        )
+        .slice(0, 6);
+    }
+    if (disciplineId === "garp_valuation") {
+      return copy
+        .filter((r) => r.rsi_14 < 73 && r.universe !== "Crypto Spot")
+        .sort((a, b) => b.composite_alpha_score - a.composite_alpha_score)
+        .slice(0, 6);
+    }
+    return copy
+      .filter((r) => r.universe !== "Crypto Spot")
+      .sort(
+        (a, b) =>
+          b.composite_alpha_score -
+          b.annualized_volatility_pct * 0.25 -
+          (a.composite_alpha_score - a.annualized_volatility_pct * 0.25)
+      )
+      .slice(0, 6);
+  }
 
   function renderMastersCouncilUI() {
-    const council = state.investorDossier?.guru_council || state.mastersCatalog || [];
+    const council = state.investorDossier?.factor_disciplines || [];
     if (council.length === 0) return;
 
     $("masters-active-sym").textContent = state.symbol;
     const cardsWrap = $("masters-selector-cards");
     cardsWrap.innerHTML = "";
 
-    let activeMaster = council.find((m) => m.id === state.selectedMasterId) || council[0];
-    state.selectedMasterId = activeMaster.id;
+    const activeDisc = council.find((m) => m.id === state.selectedDisciplineId) || council[0];
+    state.selectedDisciplineId = activeDisc.id;
 
     for (const m of council) {
-      const isAct = m.id === activeMaster.id;
+      const isAct = m.id === activeDisc.id;
       const bCls =
         m.conviction_score >= 75
           ? "badge-pass"
@@ -1125,29 +1450,29 @@
       btn.type = "button";
       btn.className = `master-tab-card ${isAct ? "active" : ""}`;
       btn.innerHTML = `
-        <span class="mtc-name">${escapeHtml(m.name)}</span>
-        <span class="mtc-firm">${escapeHtml(m.firm_or_fund)}</span>
+        <span class="mtc-name">${escapeHtml(m.title)}</span>
+        <span class="mtc-firm">${escapeHtml(m.category)}</span>
         <div class="mtc-bottom">
           <span class="badge ${bCls}">${escapeHtml(m.verdict)}</span>
           <strong class="mono-val">${m.conviction_score.toFixed(0)}/100</strong>
         </div>
       `;
       btn.addEventListener("click", () => {
-        state.selectedMasterId = m.id;
+        state.selectedDisciplineId = m.id;
         renderMastersCouncilUI();
       });
       cardsWrap.appendChild(btn);
     }
 
-    // Populate Left Rubric Evaluation Card
-    $("ms-firm-kicker").textContent = `${activeMaster.firm_or_fund.toUpperCase()} · ${activeMaster.style_tag.toUpperCase()}`;
-    $("ms-title").textContent = `${activeMaster.name} — Thesis on ${state.symbol}`;
-    $("ms-philosophy").textContent = activeMaster.philosophy;
-    $("ms-score").textContent = `${activeMaster.conviction_score.toFixed(0)} / 100`;
-    $("ms-verdict").textContent = activeMaster.verdict;
-    $("ms-commentary").textContent = activeMaster.commentary;
+    // Populate Left Quantitative Discipline Checklist
+    $("ms-firm-kicker").textContent = activeDisc.category.toUpperCase();
+    $("ms-title").textContent = `${activeDisc.title} — Evaluation on ${state.symbol}`;
+    $("ms-philosophy").textContent = activeDisc.methodology;
+    $("ms-score").textContent = `${activeDisc.conviction_score.toFixed(0)} / 100`;
+    $("ms-verdict").textContent = activeDisc.verdict;
+    $("ms-commentary").textContent = activeDisc.commentary;
 
-    $("ms-checks-list").innerHTML = (activeMaster.checks || [])
+    $("ms-checks-list").innerHTML = (activeDisc.checks || [])
       .map(
         (chk) => `
         <div class="ms-check-row">
@@ -1165,27 +1490,37 @@
       )
       .join("");
 
-    // Populate Right Signature Model Portfolio Picks
-    $("ms-picks-title").textContent = `${activeMaster.name} — Signature Stock & Fund Picks`;
+    // Populate Right Live Screened Universe Matches (zero hardcoded picks)
+    $("ms-picks-title").textContent = `Live Screened Matches — ${activeDisc.title}`;
     const picksTbody = $("ms-picks-tbody");
-    picksTbody.innerHTML = "";
-    for (const p of activeMaster.signature_picks || []) {
-      const tr = document.createElement("tr");
-      tr.title = `Click to open ${p.symbol} Ticker Dossier`;
-      tr.innerHTML = `
-        <td class="mono-val" style="font-weight:700">${escapeHtml(p.symbol)}</td>
-        <td style="font-weight:500">${escapeHtml(p.name)}</td>
-        <td class="num-col" style="font-weight:600">${p.weight_pct.toFixed(0)}%</td>
-        <td style="font-size:11.5px;color:var(--text-secondary)">${escapeHtml(p.rationale)}</td>
-      `;
-      tr.addEventListener("click", async () => {
-        await navigateTo("investor", { symbol: p.symbol });
-      });
-      picksTbody.appendChild(tr);
+    const liveMatches = getLiveDisciplineScreenerMatches(activeDisc.id);
+    if (liveMatches.length === 0) {
+      picksTbody.innerHTML = `<tr><td colspan="5" class="empty-cell">Scanning live market universe for top factor matches...</td></tr>`;
+    } else {
+      picksTbody.innerHTML = "";
+      for (const r of liveMatches) {
+        const sig = plainSignalLabel(r);
+        const cls60 = r.return_60d_pct >= 0 ? "positive" : "negative";
+        const tr = document.createElement("tr");
+        tr.title = `Click to open ${r.symbol} live Ticker Dossier`;
+        tr.innerHTML = `
+          <td class="mono-val" style="font-weight:700">${escapeHtml(r.symbol)}</td>
+          <td style="font-weight:500">${escapeHtml(r.name)}</td>
+          <td class="num-col">${fmtPrice(r.last_price)}</td>
+          <td class="num-col ${cls60}">${fmtPct(r.return_60d_pct)}</td>
+          <td><span class="badge ${sig.cls}">${escapeHtml(sig.text)}</span></td>
+        `;
+        tr.addEventListener("click", async () => {
+          await navigateTo("investor", { symbol: r.symbol });
+        });
+        picksTbody.appendChild(tr);
+      }
     }
 
     $("btn-ms-load-portfolio").onclick = async () => {
-      state.portfolioSymbols = (activeMaster.signature_picks || []).map((p) => p.symbol);
+      const syms = liveMatches.map((m) => m.symbol).slice(0, 6);
+      if (syms.length < 2) return;
+      state.portfolioSymbols = syms;
       renderPortfolioBasketTags();
       document
         .querySelectorAll("#portfolio-presets .preset-chip")
@@ -1193,10 +1528,10 @@
       if (state.experienceMode === "investor") {
         await setExperienceMode("advanced", {
           navigateIfHidden: false,
-          toast: `Loaded ${activeMaster.name}'s portfolio sleeve & unlocked Portfolio Studio`,
+          toast: `Loaded live ${activeDisc.title} matches into Portfolio Studio`,
         });
       } else {
-        showToast(`Loaded ${activeMaster.name}'s model picks into Portfolio Studio`);
+        showToast(`Loaded live ${activeDisc.title} matches into Portfolio Studio`);
       }
       await navigateTo("portfolio");
       await runPortfolioEngine();
@@ -1204,6 +1539,7 @@
   }
 
   async function runPortfolioMastersAudit() {
+    if (!state.portfolioSymbols || state.portfolioSymbols.length === 0) return;
     $("masters-basket-label").textContent = state.portfolioSymbols.join(", ");
     const vol = state.portfolioReport?.metrics?.annualized_volatility_pct ?? 16.5;
     const sharpe = state.portfolioReport?.metrics?.sharpe_ratio ?? 0.95;
@@ -1212,7 +1548,7 @@
     let verdicts = [];
     try {
       if (state.runtimeMode === "server") {
-        const resp = await fetch(`${ASSET_PREFIX}api/masters/portfolio`, {
+        const resp = await fetch(`${ASSET_PREFIX}api/disciplines/portfolio`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1225,7 +1561,7 @@
         verdicts = await resp.json();
       } else {
         verdicts = JSON.parse(
-          state.wasm.wasm_evaluate_portfolio_masters_json(
+          state.wasm.wasm_evaluate_portfolio_disciplines_json(
             JSON.stringify({
               symbols: state.portfolioSymbols,
               portfolio_vol_pct: vol,
@@ -1235,7 +1571,7 @@
           )
         );
       }
-      state.portfolioMasterVerdicts = verdicts;
+      state.portfolioDisciplineVerdicts = verdicts;
       $("masters-portfolio-verdicts").innerHTML = verdicts
         .map((v) => {
           const bCls =
@@ -1247,16 +1583,13 @@
           return `
             <div class="pc-verdict-card">
               <div class="pc-head">
-                <strong>${escapeHtml(v.name)}</strong>
+                <strong>${escapeHtml(v.title)}</strong>
                 <span class="badge ${bCls}">${v.alignment_score.toFixed(0)} · ${escapeHtml(
             v.verdict
           )}</span>
               </div>
-              <div style="font-size:10.5px;color:var(--text-muted)">${escapeHtml(v.style_tag)}</div>
+              <div style="font-size:10.5px;color:var(--text-muted)">${escapeHtml(v.category)}</div>
               <div class="pc-feedback">${escapeHtml(v.feedback)}</div>
-              <div class="pc-suggest">Complement idea: <strong>${escapeHtml(
-                v.suggested_addition
-              )}</strong></div>
             </div>
           `;
         })
@@ -1264,7 +1597,7 @@
     } catch (_) {}
   }
 
-  /* =================== HUB 3: PLAIN-ENGLISH MARKET IDEAS (/ideas) =================== */
+  /* =================== HUB 3: LIVE DISCOVERED MARKET IDEAS (/ideas) =================== */
 
   function plainSignalLabel(row) {
     if (row.signal_badge === "ENTRY_SIGNAL" || row.signal_badge === "TREND_LEADER") {
@@ -1285,7 +1618,7 @@
     const wrap = $(containerId);
     if (!wrap) return;
     if (!rows || rows.length === 0) {
-      wrap.innerHTML = `<div class="empty-cell">Loading live market ideas...</div>`;
+      wrap.innerHTML = `<div class="empty-cell">Scanning live market feeds...</div>`;
       return;
     }
     wrap.innerHTML = "";
@@ -1298,7 +1631,7 @@
         <div>
           <div class="idea-sym">${escapeHtml(r.symbol)}</div>
           <div class="idea-name">${escapeHtml(r.name)}</div>
-          <div class="idea-sub">${escapeHtml(r.issuer_or_industry)} · Vol ${r.annualized_volatility_pct.toFixed(
+          <div class="idea-sub">${escapeHtml(r.universe)} · Vol ${r.annualized_volatility_pct.toFixed(
         1
       )}%</div>
         </div>
@@ -1318,10 +1651,17 @@
   function renderMarketIdeasUI() {
     const rows = state.screenerReport?.rows || [];
     const stocks = rows
-      .filter((r) => r.universe === "Nasdaq-100" || r.universe === "S&P 500")
+      .filter(
+        (r) =>
+          r.universe !== "Mutual Funds" &&
+          r.universe !== "Passive ETFs" &&
+          r.universe !== "Crypto Spot"
+      )
       .slice(0, 7);
     const funds = rows.filter((r) => r.universe === "Mutual Funds").slice(0, 7);
-    const etfs = rows.filter((r) => r.universe === "Passive ETFs").slice(0, 7);
+    const etfs = rows
+      .filter((r) => r.universe === "Passive ETFs" || r.universe === "Crypto Spot")
+      .slice(0, 7);
 
     renderIdeaCardsInto("ideas-stocks-list", stocks);
     renderIdeaCardsInto("ideas-funds-list", funds);
@@ -1662,18 +2002,22 @@
   async function syncFromSupabaseCloud() {
     if (!state.sb || !state.user) return;
     try {
-      const [prefRes, wlRes, stratRes, portRes, brokerRes] = await Promise.all([
+      const [prefRes, wlRes, stratRes, portRes, brokerRes, trackedRes] = await Promise.all([
         state.sb.from("user_preferences").select("*").maybeSingle(),
         state.sb.from("user_watchlists").select("*").order("created_at", { ascending: false }),
         state.sb.from("saved_strategies").select("*").order("created_at", { ascending: false }),
         state.sb.from("saved_portfolios").select("*").order("created_at", { ascending: false }),
         state.sb.from("paper_broker_accounts").select("*").maybeSingle(),
+        state.sb
+          .from("user_tracked_institutions")
+          .select("*")
+          .order("created_at", { ascending: false }),
       ]);
 
       if (prefRes.data) {
         const p = prefRes.data;
         $("pref-display-name").value = p.display_name || "";
-        $("pref-default-symbol").value = p.default_symbol || "SPY";
+        $("pref-default-symbol").value = p.default_symbol || state.symbol || "";
         $("pref-capital").value = Number(p.initial_capital || 10000);
         $("pref-risk-pct").value = Number(p.risk_per_trade_pct || 2.0);
         $("pref-fee-bps").value = Number(p.commission_bps || 4);
@@ -1703,6 +2047,15 @@
 
       if (Array.isArray(stratRes.data)) state.savedStrategies = stratRes.data;
       if (Array.isArray(portRes.data)) state.savedPortfolios = portRes.data;
+      if (Array.isArray(trackedRes.data) && trackedRes.data.length > 0) {
+        state.trackedInstitutions = trackedRes.data.map((r) => ({
+          cik: r.cik,
+          name: r.institution_name,
+          latest_filing_date: r.notes || "",
+        }));
+        localStorage.setItem("oxide_tracked_13f_v4", JSON.stringify(state.trackedInstitutions));
+        renderInstitutionPills();
+      }
 
       if (brokerRes.data) {
         const b = brokerRes.data;
@@ -1727,7 +2080,7 @@
       display_name: $("pref-display-name").value.trim(),
       theme: state.theme,
       colorblind_safe: state.colorblindSafe,
-      default_symbol: ($("pref-default-symbol").value.trim() || "SPY").toUpperCase(),
+      default_symbol: ($("pref-default-symbol").value.trim() || state.symbol || "").toUpperCase(),
       default_timeframe: state.timeframe,
       default_strategy: state.strategyId,
       initial_capital: Number($("pref-capital").value) || 10000,
@@ -1881,7 +2234,7 @@
         is_active: true,
       };
       state.savedWatchlists.unshift(item);
-      localStorage.setItem("oxide_named_watchlists_v3", JSON.stringify(state.savedWatchlists));
+      localStorage.setItem("oxide_named_watchlists_v4_live", JSON.stringify(state.savedWatchlists));
       showToast(`Watchlist "${rawName}" saved locally`);
     }
 
@@ -1889,7 +2242,7 @@
     $("input-new-wl-syms").value = "";
     state.watchlist = symbols;
     state.activeWatchlistName = rawName.toUpperCase();
-    localStorage.setItem("oxide_watchlist_v3", JSON.stringify(state.watchlist));
+    localStorage.setItem("oxide_watchlist_v4_live", JSON.stringify(state.watchlist));
     renderWatchlistBar();
     renderWorkspaceLibraryUI();
   }
@@ -1950,9 +2303,9 @@
             </div>
           `;
           row.querySelector(".btn-act-wl").addEventListener("click", () => {
-            state.watchlist = [...(wl.symbols || DEFAULT_WATCHLIST)];
+            state.watchlist = [...(wl.symbols || state.liveUniverse?.default_watchlist || [])];
             state.activeWatchlistName = wl.name.toUpperCase();
-            localStorage.setItem("oxide_watchlist_v3", JSON.stringify(state.watchlist));
+            localStorage.setItem("oxide_watchlist_v4_live", JSON.stringify(state.watchlist));
             renderWatchlistBar();
             showToast(`Activated watchlist: ${wl.name}`);
           });
@@ -1961,7 +2314,7 @@
               await state.sb.from("user_watchlists").delete().eq("id", wl.id);
             }
             state.savedWatchlists = state.savedWatchlists.filter((x) => x.id !== wl.id);
-            localStorage.setItem("oxide_named_watchlists_v3", JSON.stringify(state.savedWatchlists));
+            localStorage.setItem("oxide_named_watchlists_v4_live", JSON.stringify(state.savedWatchlists));
             renderWorkspaceLibraryUI();
           });
           wlWrap.appendChild(row);
@@ -2035,7 +2388,7 @@
     const portTbody = $("saved-portfolios-tbody");
     if (portTbody) {
       if (state.savedPortfolios.length === 0) {
-        portTbody.innerHTML = `<tr><td colspan="7" class="empty-cell">No saved portfolios yet. Load a Legendary Master's sleeve on /masters or build one in Portfolio Studio.</td></tr>`;
+        portTbody.innerHTML = `<tr><td colspan="7" class="empty-cell">No saved portfolios yet. Load live SEC 13F institutional holdings on /masters or build one in Portfolio Studio.</td></tr>`;
       } else {
         portTbody.innerHTML = "";
         for (const p of state.savedPortfolios) {
@@ -2063,7 +2416,7 @@
             </td>
           `;
           tr.querySelector(".btn-load-port").addEventListener("click", async () => {
-            state.portfolioSymbols = [...(p.symbols || ["VOO", "TLT"])];
+            state.portfolioSymbols = [...(p.symbols || state.liveUniverse?.default_portfolio || [])];
             state.portfolioMode = p.allocation_mode || "inverse_volatility";
             state.portfolioCadence = p.rebalance_cadence || "monthly";
             renderPortfolioBasketTags();
@@ -2196,9 +2549,131 @@
     }
   }
 
-  /* =================== DUAL RUNTIME & ZERO-PIPELINE DATA =================== */
+  /* =================== DUAL RUNTIME & 100% LIVE DISCOVERY =================== */
+
+  async function fetchLiveMarketUniverse() {
+    try {
+      const resp = await fetch(`${LIVE_INTEL_URL}?action=universe`);
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data && Array.isArray(data.instruments) && data.instruments.length > 0) {
+          return data;
+        }
+      }
+    } catch (_) {}
+    return {
+      fetched_at: new Date().toISOString(),
+      total_sec_equities_indexed: 0,
+      instruments: [],
+      default_watchlist: [],
+      default_portfolio: [],
+      screener_symbols: [],
+    };
+  }
+
+  function hydrateStateFromLiveUniverse(liveUni) {
+    state.liveUniverse = liveUni;
+    if (state.catalog) {
+      const merged = new Map();
+      for (const inst of state.catalog.instruments || []) {
+        merged.set(inst.symbol.toUpperCase(), inst);
+      }
+      for (const inst of liveUni.instruments || []) {
+        merged.set(inst.symbol.toUpperCase(), inst);
+      }
+      state.catalog.instruments = Array.from(merged.values());
+    }
+    indexCatalogInstruments();
+
+    if (!state.watchlist || state.watchlist.length === 0) {
+      state.watchlist = [...(liveUni.default_watchlist || [])];
+    }
+    if (!state.symbol) {
+      state.symbol =
+        state.watchlist[0] ||
+        liveUni.default_watchlist?.[0] ||
+        state.catalog?.instruments?.[0]?.symbol ||
+        "STRESS-REGIME";
+    }
+    if ($("pref-default-symbol") && !$("pref-default-symbol").value) {
+      $("pref-default-symbol").value = state.symbol;
+    }
+    if (!state.portfolioSymbols || state.portfolioSymbols.length < 2) {
+      state.portfolioSymbols = [...(liveUni.default_portfolio || state.watchlist.slice(0, 5))];
+    }
+    renderDynamicPortfolioPresets();
+    renderPortfolioBasketTags();
+  }
+
+  function renderDynamicPortfolioPresets() {
+    const wrap = $("portfolio-presets");
+    if (!wrap) return;
+    const insts = state.catalog?.instruments || [];
+    const etfs = insts.filter((i) => i.sector === "passive_etf").map((i) => i.symbol);
+    const funds = insts.filter((i) => i.sector === "mutual_fund").map((i) => i.symbol);
+    const equities = insts.filter((i) => i.sector === "listed_equity").map((i) => i.symbol);
+    const cryptos = insts.filter((i) => i.sector === "crypto_spot").map((i) => i.symbol);
+
+    const presets = [];
+    if (state.liveUniverse?.default_portfolio?.length >= 2) {
+      presets.push({
+        label: "Live Core ETFs & Funds",
+        syms: state.liveUniverse.default_portfolio.slice(0, 6),
+      });
+    }
+    if (equities.length >= 4) {
+      presets.push({
+        label: "Live Top SEC Equities",
+        syms: equities.slice(0, 6),
+      });
+    }
+    if (funds.length >= 2) {
+      presets.push({
+        label: "Live Open-End Mutual Funds",
+        syms: [...funds.slice(0, 4), ...etfs.slice(0, 2)].slice(0, 6),
+      });
+    }
+    if (etfs.length >= 2 && cryptos.length >= 1) {
+      presets.push({
+        label: "Live Multi-Asset + Crypto",
+        syms: [...etfs.slice(0, 2), ...equities.slice(0, 2), ...cryptos.slice(0, 2)].slice(0, 6),
+      });
+    }
+    if (state.active13fReport?.holdings?.length >= 2) {
+      const hSyms = state.active13fReport.holdings
+        .map((h) => h.symbol)
+        .filter((s) => /^[A-Z.\-]{1,6}$/.test(s))
+        .slice(0, 6);
+      if (hSyms.length >= 2) {
+        presets.push({
+          label: `Live 13F: ${state.active13fReport.institution_name.slice(0, 24)}`,
+          syms: hSyms,
+        });
+      }
+    }
+
+    const curKey = state.portfolioSymbols.join(",");
+    wrap.innerHTML = "";
+    for (const p of presets) {
+      const key = p.syms.join(",");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `preset-chip ${curKey === key ? "active" : ""}`;
+      btn.textContent = p.label;
+      btn.title = p.syms.join(", ");
+      btn.addEventListener("click", () => {
+        state.portfolioSymbols = [...p.syms];
+        renderDynamicPortfolioPresets();
+        renderPortfolioBasketTags();
+        runPortfolioEngine();
+      });
+      wrap.appendChild(btn);
+    }
+  }
 
   async function initRuntimeEngine() {
+    const liveUniPromise = fetchLiveMarketUniverse();
+
     try {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 1400);
@@ -2211,21 +2686,23 @@
           const badge = $("runtime-badge");
           badge.textContent = "NATIVE RUST";
           badge.classList.remove("wasm");
-          const [catRes, valRes, masRes] = await Promise.all([
+          const [catRes, valRes, liveUni] = await Promise.all([
             fetch(`${ASSET_PREFIX}api/catalog`),
             fetch(`${ASSET_PREFIX}api/validate`),
-            fetch(`${ASSET_PREFIX}api/masters`),
+            liveUniPromise,
           ]);
           state.catalog = await catRes.json();
           state.validationReport = await valRes.json();
-          state.mastersCatalog = await masRes.json();
-          indexCatalogInstruments();
+          hydrateStateFromLiveUniverse(liveUni);
           return;
         }
       }
     } catch (_) {}
 
-    const wasmMod = await import(`${ASSET_PREFIX}pkg/oxide_wasm.js`);
+    const [wasmMod, liveUni] = await Promise.all([
+      import(`${ASSET_PREFIX}pkg/oxide_wasm.js`),
+      liveUniPromise,
+    ]);
     await wasmMod.default();
     state.wasm = wasmMod;
     state.runtimeMode = "wasm";
@@ -2236,10 +2713,13 @@
 
     state.catalog = JSON.parse(wasmMod.wasm_catalog_json());
     state.validationReport = JSON.parse(wasmMod.wasm_run_validation_suite_json());
-    state.mastersCatalog = JSON.parse(wasmMod.wasm_legendary_masters_json());
-    indexCatalogInstruments();
+    hydrateStateFromLiveUniverse(liveUni);
 
-    const liveInitDs = await loadWasmMarketDataset("BTC-USD", "1h", 200);
+    const brokerInitSym =
+      state.catalog.instruments.find((i) => isCryptoSymbol(i.symbol))?.symbol ||
+      state.symbol ||
+      "STRESS-REGIME";
+    const liveInitDs = await loadWasmMarketDataset(brokerInitSym, "1h", 200);
     state.wasmBroker = new wasmMod.WasmPaperBroker(
       JSON.stringify({
         symbol: liveInitDs.symbol,
@@ -2270,31 +2750,17 @@
     const isMf = upper.length === 5 && upper.endsWith("X");
     return {
       symbol: upper,
-      name: `${upper} (Custom Security)`,
-      universe: isCrypto ? "Crypto Spot" : isMf ? "Mutual Funds" : "Custom Equity / ETF",
+      name: `${upper} (Live Exchange Security)`,
+      universe: isCrypto ? "Crypto Spot" : isMf ? "Mutual Funds" : "Listed Equities",
       issuer_or_industry: isCrypto
         ? "Digital Asset"
         : isMf
-        ? "Open-End Fund NAV"
+        ? "Open-End Mutual Fund"
         : "Live Market Series",
-      sector: isCrypto ? "crypto_spot" : isMf ? "mutual_fund" : "passive_etf",
-      sector_label: isCrypto ? "Digital Assets (24/7)" : isMf ? "Mutual Funds" : "Equities & ETFs",
+      sector: isCrypto ? "crypto_spot" : isMf ? "mutual_fund" : "listed_equity",
+      sector_label: isCrypto ? "Digital Assets (24/7)" : isMf ? "Mutual Funds" : "Listed Equities",
       trading_days_per_year: isCrypto ? 365.25 : 252,
     };
-  }
-
-  async function getBundledSnapshots() {
-    if (state.bundledSnapshots) return state.bundledSnapshots;
-    try {
-      const res = await fetch(`${ASSET_PREFIX}data/real_snapshots.json`);
-      if (res.ok) {
-        const data = await res.json();
-        state.bundledSnapshots = data.symbols || {};
-        return state.bundledSnapshots;
-      }
-    } catch (_) {}
-    state.bundledSnapshots = {};
-    return state.bundledSnapshots;
   }
 
   function isCryptoSymbol(sym) {
@@ -2359,6 +2825,7 @@
       } catch (_) {}
     } else {
       try {
+        const cnbcSym = normalizeCnbcEquitySymbol(upper);
         const isMutualFund =
           (upper.length === 5 && upper.endsWith("X")) ||
           getInstrumentMeta(upper).sector === "mutual_fund";
@@ -2375,7 +2842,7 @@
         const endStr = `${fmtStamp(new Date(Date.now() + 86400_000))}235959`;
         const resp = await fetch(
           `https://ts-api.cnbc.com/harmony/app/bars/${encodeURIComponent(
-            upper
+            cnbcSym
           )}/${iv}/${startStr}/${endStr}/adjusted/EST5EDT.json`
         );
         if (resp.ok) {
@@ -2395,7 +2862,7 @@
               .filter((c) => Number.isFinite(c.close) && c.close > 0 && Number.isFinite(c.timestamp))
           ).slice(-limit);
 
-          if (candles.length >= 45) {
+          if (candles.length >= 40) {
             const name = bd.companyName ? `${bd.companyName} · ` : "";
             const ds = {
               symbol: upper,
@@ -2410,31 +2877,13 @@
       } catch (_) {}
     }
 
-    const snaps = await getBundledSnapshots();
-    if (snaps[upper] && snaps[upper].length >= 45) {
-      const candles = snaps[upper].slice(-limit).map((r) => ({
-        timestamp: Math.floor(r[0]),
-        open: r[1],
-        high: r[2],
-        low: r[3],
-        close: r[4],
-        volume: r[5],
-      }));
-      return {
-        symbol: upper,
-        timeframe: "1d",
-        source: "Bundled Verified Historical Snapshot (Adjusted Daily)",
-        candles,
-      };
-    }
-
     const fallback = JSON.parse(
       state.wasm.wasm_generate_stress_candles_json(upper, timeframe, limit, 0, nowSec)
     );
     return {
       symbol: upper,
       timeframe,
-      source: "Offline Fallback Series",
+      source: "Offline Fallback Series (Upstream Unreachable)",
       candles: fallback,
     };
   }
@@ -2551,7 +3000,11 @@
     }
     const countLabel = document.querySelector("#btn-watchlist-manage span");
     if (countLabel) {
-      countLabel.textContent = `Browse ${state.catalog.instruments.length} Securities`;
+      const secCount = state.liveUniverse?.total_sec_equities_indexed || 0;
+      countLabel.textContent =
+        secCount > 1000
+          ? `Search ${secCount.toLocaleString("en-US")}+ Live Securities`
+          : `Search Live Universe`;
     }
   }
 
@@ -2582,7 +3035,7 @@
     } else {
       state.watchlist.push(upper);
     }
-    localStorage.setItem("oxide_watchlist_v3", JSON.stringify(state.watchlist));
+    localStorage.setItem("oxide_watchlist_v4_live", JSON.stringify(state.watchlist));
     renderWatchlistBar();
     renderCommandResults();
     if (state.investorDossier && state.investorDossier.symbol === upper) {
@@ -2644,14 +3097,23 @@
         });
         report = await resp.json();
       } else {
-        const syms = JSON.parse(state.wasm.wasm_default_screener_symbols_json());
+        const syms =
+          state.liveUniverse?.screener_symbols?.length > 0
+            ? state.liveUniverse.screener_symbols.slice(0, 32)
+            : (state.catalog?.instruments || []).slice(0, 28).map((i) => i.symbol);
         const datasets = await Promise.all(
           syms.map((sym) => loadWasmMarketDataset(sym, "1d", 160))
         );
-        const assets = datasets.map((ds) => ({
-          symbol: ds.symbol,
-          candles: ds.candles,
-        }));
+        const assets = datasets.map((ds) => {
+          const meta = getInstrumentMeta(ds.symbol);
+          return {
+            symbol: ds.symbol,
+            name: meta.name,
+            universe: meta.universe,
+            issuer_or_industry: meta.issuer_or_industry,
+            candles: ds.candles,
+          };
+        });
         report = JSON.parse(
           state.wasm.wasm_run_screener_json(
             JSON.stringify({
@@ -2667,6 +3129,7 @@
       state.screenerReport = report;
       renderScreenerReport();
       renderMarketIdeasUI();
+      if (state.activeRoute === "masters") renderMastersCouncilUI();
     } catch (err) {
       $("screener-tbody").innerHTML = `<tr><td colspan="14" class="empty-cell">Screener error: ${escapeHtml(
         err.message || err
@@ -2687,7 +3150,18 @@
 
     const tbody = $("screener-tbody");
     const filtered = rep.rows.filter((r) => {
-      if (state.screenerUniverseFilter !== "ALL" && r.universe !== state.screenerUniverseFilter) {
+      if (state.screenerUniverseFilter === "EQUITIES") {
+        if (
+          r.universe === "Mutual Funds" ||
+          r.universe === "Passive ETFs" ||
+          r.universe === "Crypto Spot"
+        ) {
+          return false;
+        }
+      } else if (
+        state.screenerUniverseFilter !== "ALL" &&
+        r.universe !== state.screenerUniverseFilter
+      ) {
         return false;
       }
       if (state.screenerSignalFilter === "ACTIONABLE" && r.signal_badge === "NEUTRAL") {
@@ -2756,12 +3230,12 @@
     });
   }
 
-  /* =================== 222-SECURITY COMMAND PALETTE =================== */
+  /* =================== LIVE GLOBAL SECURITY SEARCH COMMAND PALETTE =================== */
 
   function openCommandModal(target = "primary") {
     state.commandTarget = target;
     $("cmd-target-label").textContent =
-      target === "portfolio" ? "Add to Portfolio Basket" : "Research Security";
+      target === "portfolio" ? "Add to Portfolio Basket" : "Research Live Security";
     $("command-modal").classList.add("open");
     $("command-modal").setAttribute("aria-hidden", "false");
     renderCommandResults();
@@ -2773,31 +3247,62 @@
     $("command-modal").setAttribute("aria-hidden", "true");
   }
 
+  function scheduleRemoteSymbolSearch(rawQuery) {
+    if (state.searchDebounceTimer) clearTimeout(state.searchDebounceTimer);
+    const q = rawQuery.trim();
+    if (q.length < 1) {
+      state.remoteSearchResults = [];
+      state.remoteSearchLoading = false;
+      renderCommandResults();
+      return;
+    }
+    state.remoteSearchLoading = true;
+    renderCommandResults();
+    state.searchDebounceTimer = setTimeout(async () => {
+      try {
+        const resp = await fetch(
+          `${LIVE_INTEL_URL}?action=search&q=${encodeURIComponent(q)}`
+        );
+        if (resp.ok) {
+          const json = await resp.json();
+          const results = Array.isArray(json.results) ? json.results : [];
+          for (const item of results) {
+            if (item.symbol) state.instrumentMap.set(item.symbol.toUpperCase(), item);
+          }
+          if (state.cmdSearchQuery.trim() === q) {
+            state.remoteSearchResults = results;
+          }
+        }
+      } catch (_) {
+      } finally {
+        if (state.cmdSearchQuery.trim() === q) {
+          state.remoteSearchLoading = false;
+          renderCommandResults();
+        }
+      }
+    }, 220);
+  }
+
   function renderCommandResults() {
     if (!state.catalog) return;
     const listEl = $("cmd-results-list");
     const q = state.cmdSearchQuery.trim().toLowerCase();
     const univ = state.cmdUniverseFilter;
-    const issuer = state.cmdIssuerFilter;
 
-    const filtered = state.catalog.instruments.filter((inst) => {
+    const poolMap = new Map();
+    for (const inst of state.remoteSearchResults || []) {
+      poolMap.set(inst.symbol, inst);
+    }
+    for (const inst of state.catalog.instruments || []) {
+      if (!poolMap.has(inst.symbol)) poolMap.set(inst.symbol, inst);
+    }
+
+    const filtered = Array.from(poolMap.values()).filter((inst) => {
       if (univ === "WATCHLIST" && !state.watchlist.includes(inst.symbol)) return false;
       if (univ === "ETF" && inst.sector !== "passive_etf") return false;
       if (univ === "MF" && inst.sector !== "mutual_fund") return false;
-      if (
-        univ !== "ALL" &&
-        univ !== "WATCHLIST" &&
-        univ !== "ETF" &&
-        univ !== "MF" &&
-        inst.universe !== univ
-      ) {
-        return false;
-      }
-
-      if (issuer !== "ALL") {
-        const hay = `${inst.issuer_or_industry} ${inst.name} ${inst.sector_label}`.toLowerCase();
-        if (!hay.includes(issuer.toLowerCase())) return false;
-      }
+      if (univ === "EQUITIES" && inst.sector !== "listed_equity") return false;
+      if (univ === "Crypto Spot" && inst.sector !== "crypto_spot") return false;
 
       if (q) {
         const hay = `${inst.symbol} ${inst.name} ${inst.universe} ${inst.issuer_or_industry} ${inst.sector_label}`.toLowerCase();
@@ -2806,12 +3311,19 @@
       return true;
     });
 
-    $("cmd-results-count").textContent = `Showing ${filtered.length} of ${state.catalog.instruments.length} curated securities`;
+    const secTotal = state.liveUniverse?.total_sec_equities_indexed || poolMap.size;
+    $("cmd-results-count").textContent = state.remoteSearchLoading
+      ? `Searching ${secTotal.toLocaleString("en-US")}+ live SEC & exchange securities...`
+      : `Showing ${filtered.length} live matches (${secTotal.toLocaleString("en-US")}+ SEC equities indexed live)`;
 
     if (filtered.length === 0) {
-      listEl.innerHTML = `<div class="empty-cell">No curated matches for "${escapeHtml(
-        state.cmdSearchQuery
-      )}". Click "Load Typed Symbol" below to query any US equity, mutual fund, ETF, or crypto pair directly.</div>`;
+      listEl.innerHTML = `<div class="empty-cell">${
+        state.remoteSearchLoading
+          ? "Querying live SEC EDGAR & exchange symbology..."
+          : `No live matches for "${escapeHtml(
+              state.cmdSearchQuery
+            )}". Click "Load Typed Symbol" below to query any US equity, mutual fund, ETF, or crypto pair directly.`
+      }</div>`;
       return;
     }
 
@@ -4161,7 +4673,16 @@
         report = JSON.parse(
           state.wasm.wasm_run_portfolio_json(
             JSON.stringify({
-              assets: datasets.map((ds) => ({ symbol: ds.symbol, candles: ds.candles })),
+              assets: datasets.map((ds) => {
+                const meta = getInstrumentMeta(ds.symbol);
+                return {
+                  symbol: ds.symbol,
+                  name: meta.name,
+                  universe: meta.universe,
+                  issuer_or_industry: meta.issuer_or_industry,
+                  candles: ds.candles,
+                };
+              }),
               allocation_mode: state.portfolioMode,
               rebalance_cadence: state.portfolioCadence,
               strategy_id: state.strategyId,
@@ -4993,12 +5514,49 @@
       btn.addEventListener("click", () => applyInvestorChartRange(btn.dataset.irange));
     });
 
-    // Legendary Masters & Market Ideas Controls
+    // Live SEC 13F & Factor Disciplines Controls
     $("btn-masters-pick-sym").addEventListener("click", () => openCommandModal("primary"));
     $("btn-masters-audit-portfolio").addEventListener("click", async () => {
       await runPortfolioMastersAudit();
       $("masters-portfolio-audit-card")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      showToast("Evaluated your active portfolio across all 6 Legendary Masters");
+      showToast("Evaluated your active portfolio across all 6 Quantitative Factor Disciplines");
+    });
+    $("btn-13f-search")?.addEventListener("click", () => {
+      const q = $("input-13f-search").value.trim();
+      discoverLiveInstitutions(q);
+    });
+    $("input-13f-search")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        discoverLiveInstitutions($("input-13f-search").value.trim());
+      }
+    });
+    $("btn-pin-institution")?.addEventListener("click", togglePinActiveInstitution);
+    $("btn-load-13f-portfolio")?.addEventListener("click", async () => {
+      const holdings = state.active13fReport?.holdings || [];
+      const syms = holdings
+        .map((h) => h.symbol)
+        .filter((s) => /^[A-Z.\-]{1,6}$/.test(s))
+        .slice(0, 6);
+      if (syms.length < 2) {
+        showToast("Select a Form 13F-HR filing with at least 2 resolved equity symbols first");
+        return;
+      }
+      state.portfolioSymbols = syms;
+      renderDynamicPortfolioPresets();
+      renderPortfolioBasketTags();
+      if (state.experienceMode === "investor") {
+        await setExperienceMode("advanced", {
+          navigateIfHidden: false,
+          toast: `Loaded ${state.active13fReport.institution_name} live 13F holdings into Portfolio Studio`,
+        });
+      } else {
+        showToast(
+          `Loaded ${state.active13fReport.institution_name} live 13F holdings into Portfolio Studio`
+        );
+      }
+      await navigateTo("portfolio");
+      await runPortfolioEngine();
     });
     $("btn-masters-open-studio").addEventListener("click", async () => {
       if (state.experienceMode === "investor") {
@@ -5050,7 +5608,7 @@
 
     $("cmd-search-input").addEventListener("input", (e) => {
       state.cmdSearchQuery = e.target.value;
-      renderCommandResults();
+      scheduleRemoteSymbolSearch(state.cmdSearchQuery);
     });
     $("cmd-search-input").addEventListener("keydown", async (e) => {
       if (e.key === "Enter") {
@@ -5073,14 +5631,6 @@
       pill.addEventListener("click", () => {
         state.cmdUniverseFilter = pill.dataset.univ;
         document.querySelectorAll("#cmd-universe-tabs .filter-pill").forEach((p) => p.classList.toggle("active", p === pill));
-        renderCommandResults();
-      });
-    });
-
-    document.querySelectorAll("#cmd-issuer-filters .sub-chip").forEach((chip) => {
-      chip.addEventListener("click", () => {
-        state.cmdIssuerFilter = chip.dataset.issuer;
-        document.querySelectorAll("#cmd-issuer-filters .sub-chip").forEach((c) => c.classList.toggle("active", c === chip));
         renderCommandResults();
       });
     });
@@ -5347,15 +5897,6 @@
     });
 
     // Portfolio Studio Controls
-    document.querySelectorAll("#portfolio-presets .preset-chip").forEach((chip) => {
-      chip.addEventListener("click", () => {
-        state.portfolioSymbols = chip.dataset.preset.split(",");
-        document.querySelectorAll("#portfolio-presets .preset-chip").forEach((c) => c.classList.toggle("active", c === chip));
-        renderPortfolioBasketTags();
-        runPortfolioEngine();
-      });
-    });
-
     $("btn-portfolio-add-sym").addEventListener("click", () => {
       const v = $("input-portfolio-add").value.trim().toUpperCase();
       if (v) {

@@ -179,7 +179,7 @@ mod tests {
         let candles =
             generate_stress_scenario_candles("STRESS-REGIME", "1d", 320, 42, 1_750_000_000);
         let report = run_walk_forward_optimization(
-            "SPY",
+            "SYNTH_EQUITY",
             &candles,
             StrategyId::EmaRegime,
             &StrategyParameters::default(),

@@ -3,15 +3,15 @@ use oxide_core::{
     broker::PaperBroker,
     catalog::default_catalog,
     investor_hub::{
-        build_investor_dossier_with_source, evaluate_portfolio_with_masters,
-        legendary_masters_catalog, FundamentalSnapshot, NewsArticleInput,
+        build_investor_dossier_with_source, evaluate_portfolio_disciplines, FundamentalSnapshot,
+        NewsArticleInput,
     },
     optimizer::{run_walk_forward_optimization, OptimizationObjective},
     portfolio::{
         run_multi_asset_portfolio_with_options, AssetSeriesInput, PortfolioAllocationMode,
         RebalanceCadence,
     },
-    screener::{default_screener_symbols, run_multi_factor_screener},
+    screener::run_multi_factor_screener,
     stress_scenarios::{default_seed_for, generate_stress_scenario_candles},
     types::{
         Candle, ExecutionRiskConfig, LiveFeedMode, OpenPosition, StrategyId, StrategyParameters,
@@ -101,7 +101,7 @@ struct WasmDossierInput {
 }
 
 #[derive(Deserialize)]
-struct WasmPortfolioMastersInput {
+struct WasmPortfolioDisciplinesInput {
     symbols: Vec<String>,
     #[serde(default)]
     portfolio_vol_pct: f64,
@@ -156,11 +156,6 @@ fn default_alloc_mode() -> PortfolioAllocationMode {
 #[wasm_bindgen]
 pub fn wasm_catalog_json() -> String {
     serde_json::to_string(&default_catalog()).unwrap_or_else(|_| "{}".to_string())
-}
-
-#[wasm_bindgen]
-pub fn wasm_default_screener_symbols_json() -> String {
-    serde_json::to_string(&default_screener_symbols()).unwrap_or_else(|_| "[]".to_string())
 }
 
 #[wasm_bindgen]
@@ -268,11 +263,6 @@ pub fn wasm_run_screener_json(request_json: &str) -> Result<String, JsValue> {
 }
 
 #[wasm_bindgen]
-pub fn wasm_legendary_masters_json() -> String {
-    serde_json::to_string(&legendary_masters_catalog()).unwrap_or_else(|_| "[]".to_string())
-}
-
-#[wasm_bindgen]
 pub fn wasm_build_investor_dossier_json(request_json: &str) -> Result<String, JsValue> {
     let req: WasmDossierInput = serde_json::from_str(request_json)
         .map_err(|e| JsValue::from_str(&format!("Invalid dossier payload: {e}")))?;
@@ -292,10 +282,10 @@ pub fn wasm_build_investor_dossier_json(request_json: &str) -> Result<String, Js
 }
 
 #[wasm_bindgen]
-pub fn wasm_evaluate_portfolio_masters_json(request_json: &str) -> Result<String, JsValue> {
-    let req: WasmPortfolioMastersInput = serde_json::from_str(request_json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid portfolio council payload: {e}")))?;
-    let verdicts = evaluate_portfolio_with_masters(
+pub fn wasm_evaluate_portfolio_disciplines_json(request_json: &str) -> Result<String, JsValue> {
+    let req: WasmPortfolioDisciplinesInput = serde_json::from_str(request_json)
+        .map_err(|e| JsValue::from_str(&format!("Invalid portfolio disciplines payload: {e}")))?;
+    let verdicts = evaluate_portfolio_disciplines(
         &req.symbols,
         req.portfolio_vol_pct,
         req.portfolio_sharpe,

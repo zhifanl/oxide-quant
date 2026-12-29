@@ -1,15 +1,15 @@
 use chrono::{Duration, Utc};
 use oxide_core::{
-    catalog::{infer_sector_for_symbol, market_instruments},
+    catalog::infer_sector_for_symbol,
     investor_hub::{FundamentalSnapshot, NewsArticleInput},
     stress_scenarios::{default_seed_for, generate_stress_scenario_candles, timeframe_to_seconds},
-    types::{AssetSector, Candle},
+    types::{AssetSector, Candle, MarketInstrument},
 };
-use serde::Deserialize;
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
 use std::time::Duration as StdDuration;
 
-const REAL_SNAPSHOTS_EMBED: &str = include_str!("../../../web/data/real_snapshots.json");
+const DEFAULT_LIVE_INTEL_URL: &str =
+    "https://ocelzaeagahhwmreothi.supabase.co/functions/v1/live-intel";
 
 #[derive(Debug, Clone)]
 pub struct MarketDataset {
@@ -19,11 +19,123 @@ pub struct MarketDataset {
     pub candles: Vec<Candle>,
 }
 
-/// Multi-provider zero-pipeline real market data loader:
-/// 1. Controlled stress scenarios (`STRESS-*`) -> deterministic stress generator.
-/// 2. Digital Assets (`BTC-USD`, `ETH-USD`, `SOL-USD`, `*-USD`) -> Binance Vision Global CDN -> Coinbase Exchange -> Real Snapshot.
-/// 3. US Equities & Sector ETFs (`SPY`, `MSFT`, `NVDA`, `LLY`, `UNH`, `COST`, or any custom ticker) ->
-///    Optional Twelve Data BYOK -> CNBC Harmony Split/Dividend-Adjusted Feed -> Real Snapshot.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LiveUniversePayload {
+    pub fetched_at: String,
+    pub total_sec_equities_indexed: usize,
+    pub instruments: Vec<MarketInstrument>,
+    pub default_watchlist: Vec<String>,
+    pub default_portfolio: Vec<String>,
+    pub screener_symbols: Vec<String>,
+}
+
+fn live_intel_base_url() -> String {
+    std::env::var("OXIDE_LIVE_INTEL_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_LIVE_INTEL_URL.to_string())
+}
+
+/// Discovers the live market universe dynamically from SEC EDGAR, CNBC live symbology,
+/// and Binance 24h market volume via the live-intel Edge Function (with direct SEC fallback).
+/// Contains strictly zero hardcoded tickers, institutions, or investors.
+pub async fn fetch_live_universe(client: &reqwest::Client) -> LiveUniversePayload {
+    let url = format!("{}?action=universe", live_intel_base_url());
+    if let Ok(resp) = client
+        .get(&url)
+        .timeout(StdDuration::from_secs(9))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(payload) = resp.json::<LiveUniversePayload>().await {
+                if !payload.instruments.is_empty() {
+                    return payload;
+                }
+            }
+        }
+    }
+
+    // Direct live SEC EDGAR fallback if Edge Function is unreachable
+    if let Ok(resp) = client
+        .get("https://www.sec.gov/files/company_tickers_exchange.json")
+        .header(
+            "User-Agent",
+            "OxideQuantLiveResearch/4.1 (live-edgar-client@oxidequant.org)",
+        )
+        .timeout(StdDuration::from_secs(8))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(json) = resp.json::<serde_json::Value>().await {
+                if let Some(rows) = json.get("data").and_then(|d| d.as_array()) {
+                    let mut instruments = Vec::new();
+                    for r in rows.iter().take(60) {
+                        let cik = r.get(0).and_then(|v| v.as_i64()).unwrap_or(0);
+                        let name = r
+                            .get(1)
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let sym = r
+                            .get(2)
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_uppercase();
+                        let exch = r
+                            .get(3)
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("US Listed")
+                            .trim()
+                            .to_string();
+                        if sym.is_empty() || name.is_empty() || sym.len() > 6 || sym.contains('/') {
+                            continue;
+                        }
+                        instruments.push(MarketInstrument {
+                            symbol: sym,
+                            name,
+                            universe: exch.clone(),
+                            issuer_or_industry: format!("{exch} · CIK {cik:010}"),
+                            sector: AssetSector::ListedEquity,
+                            sector_label: exch,
+                            provider: "SEC EDGAR Live Registry".to_string(),
+                            trading_days_per_year: 252.0,
+                        });
+                    }
+                    let syms: Vec<String> = instruments.iter().map(|i| i.symbol.clone()).collect();
+                    return LiveUniversePayload {
+                        fetched_at: Utc::now().to_rfc3339(),
+                        total_sec_equities_indexed: rows.len(),
+                        default_watchlist: syms.iter().take(8).cloned().collect(),
+                        default_portfolio: syms.iter().take(5).cloned().collect(),
+                        screener_symbols: syms.iter().take(24).cloned().collect(),
+                        instruments,
+                    };
+                }
+            }
+        }
+    }
+
+    LiveUniversePayload::default()
+}
+
+fn normalize_cnbc_equity_symbol(symbol: &str) -> String {
+    let upper = symbol.trim().to_uppercase();
+    if upper.ends_with("-USD") || upper.starts_with("STRESS-") {
+        upper
+    } else {
+        upper.replace('-', ".")
+    }
+}
+
+/// Multi-provider zero-hardcoded live market data loader:
+/// 1. Controlled mathematical stress scenarios (`STRESS-*`) -> deterministic stress generator.
+/// 2. Digital Assets (`*-USD`) -> Binance Vision Global CDN -> Coinbase Exchange live public feeds.
+/// 3. Listed Equities, ETFs & Mutual Funds -> Optional Twelve Data BYOK -> CNBC Harmony Live Split/Dividend-Adjusted Feed.
 pub async fn load_market_candles(
     client: &reqwest::Client,
     symbol: &str,
@@ -95,11 +207,11 @@ pub async fn load_market_candles(
         if let Ok((company, candles)) =
             fetch_cnbc_adjusted_equity_candles(client, &upper, timeframe, limit).await
         {
-            if candles.len() >= 60 {
+            if candles.len() >= 40 {
                 let label = if company.is_empty() {
-                    "Live Split/Dividend-Adjusted Equities Feed".to_string()
+                    "Live Split/Dividend-Adjusted Market Feed".to_string()
                 } else {
-                    format!("{company} · Live Adjusted Equities Feed")
+                    format!("{company} · Live Adjusted Market Feed")
                 };
                 return MarketDataset {
                     symbol: upper,
@@ -111,23 +223,13 @@ pub async fn load_market_candles(
         }
     }
 
-    // Fallback to genuine bundled real historical snapshot (never fake data for real symbols)
-    if let Some(candles) = load_bundled_real_snapshot(&upper, limit) {
-        return MarketDataset {
-            symbol: upper,
-            timeframe: "1d".to_string(),
-            source: "Bundled Verified Historical Market Snapshot (Adjusted Daily)".to_string(),
-            candles,
-        };
-    }
-
-    // Last-resort fallback only for unknown custom tickers when offline
+    // Last-resort synthetic fallback only when upstream network is offline
     let actual_seed = seed.unwrap_or_else(|| default_seed_for(&upper, timeframe));
     let candles = generate_stress_scenario_candles(&upper, timeframe, limit, actual_seed, now_ts);
     MarketDataset {
         symbol: upper,
         timeframe: timeframe.to_string(),
-        source: "Offline Fallback Stress Series (Ticker Unreachable)".to_string(),
+        source: "Offline Fallback Stress Series (Network Unreachable)".to_string(),
         candles,
     }
 }
@@ -163,6 +265,7 @@ async fn fetch_cnbc_adjusted_equity_candles(
     timeframe: &str,
     limit: usize,
 ) -> Result<(String, Vec<Candle>), String> {
+    let cnbc_sym = normalize_cnbc_equity_symbol(symbol);
     let now = Utc::now();
     let (interval, lookback_days) = match timeframe {
         "15m" => ("15M", 35_i64),
@@ -173,7 +276,7 @@ async fn fetch_cnbc_adjusted_equity_candles(
     let end = (now + Duration::days(1)).format("%Y%m%d235959");
 
     let url = format!(
-        "https://ts-api.cnbc.com/harmony/app/bars/{symbol}/{interval}/{start}/{end}/adjusted/EST5EDT.json"
+        "https://ts-api.cnbc.com/harmony/app/bars/{cnbc_sym}/{interval}/{start}/{end}/adjusted/EST5EDT.json"
     );
 
     let resp = client
@@ -322,7 +425,7 @@ async fn fetch_coinbase_candles(
 
         let resp = client
             .get(&url)
-            .header("User-Agent", "OxideQuant-Rust-Engine/1.0")
+            .header("User-Agent", "OxideQuant-Rust-Engine/4.1")
             .timeout(StdDuration::from_secs(6))
             .send()
             .await
@@ -384,8 +487,9 @@ async fn fetch_twelve_data_candles(
         "4h" | "6h" => "4h",
         _ => "1day",
     };
+    let clean_sym = normalize_cnbc_equity_symbol(symbol);
     let url = format!(
-        "https://api.twelvedata.com/time_series?symbol={symbol}&interval={interval}&outputsize={limit}&apikey={api_key}"
+        "https://api.twelvedata.com/time_series?symbol={clean_sym}&interval={interval}&outputsize={limit}&apikey={api_key}"
     );
     let resp = client
         .get(&url)
@@ -429,33 +533,6 @@ fn parse_twelve_datetime(s: &str) -> Option<i64> {
 }
 
 #[derive(Deserialize)]
-struct SnapshotBundle {
-    symbols: HashMap<String, Vec<[f64; 6]>>,
-}
-
-pub fn load_bundled_real_snapshot(symbol: &str, limit: usize) -> Option<Vec<Candle>> {
-    let raw = std::fs::read_to_string("web/data/real_snapshots.json")
-        .unwrap_or_else(|_| REAL_SNAPSHOTS_EMBED.to_string());
-    let bundle: SnapshotBundle = serde_json::from_str(&raw).ok()?;
-    let rows = bundle.symbols.get(symbol)?;
-    let mut candles: Vec<Candle> = rows
-        .iter()
-        .map(|r| Candle {
-            timestamp: r[0] as i64,
-            open: r[1],
-            high: r[2],
-            low: r[3],
-            close: r[4],
-            volume: r[5],
-        })
-        .collect();
-    if candles.len() > limit {
-        candles = candles.split_off(candles.len() - limit);
-    }
-    Some(candles)
-}
-
-#[derive(Deserialize)]
 struct BinancePriceTicker {
     price: String,
 }
@@ -490,7 +567,7 @@ pub async fn fetch_live_spot_price(client: &reqwest::Client, symbol: &str) -> Re
         let cb_url = format!("https://api.exchange.coinbase.com/products/{upper}/ticker");
         let resp = client
             .get(&cb_url)
-            .header("User-Agent", "OxideQuant-Rust-Engine/1.0")
+            .header("User-Agent", "OxideQuant-Rust-Engine/4.1")
             .timeout(StdDuration::from_secs(4))
             .send()
             .await
@@ -502,7 +579,6 @@ pub async fn fetch_live_spot_price(client: &reqwest::Client, symbol: &str) -> Re
         return Err("Crypto live ticker unavailable".to_string());
     }
 
-    // Live intraday quote for US Equities & Sector ETFs
     let (_, bars) = fetch_cnbc_adjusted_equity_candles(client, &upper, "15m", 5).await?;
     bars.last()
         .map(|b| b.close)
@@ -556,8 +632,8 @@ fn strip_html_tags(raw: &str) -> String {
         .join(" ")
 }
 
-/// Fetches real-time fundamental valuation, margin, ROE, leverage, 52W range, and earnings/dividend
-/// calendar snapshot from CNBC's public REST quote service (zero API key required).
+/// Fetches real-time fundamental valuation, margin, ROE, leverage, 52W range, exchange, and
+/// earnings/dividend calendar snapshot from CNBC's public REST quote service.
 pub async fn fetch_fundamental_snapshot(
     client: &reqwest::Client,
     symbol: &str,
@@ -570,8 +646,9 @@ pub async fn fetch_fundamental_snapshot(
         };
     }
 
+    let cnbc_sym = normalize_cnbc_equity_symbol(&upper);
     let url = format!(
-        "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols={upper}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1"
+        "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols={cnbc_sym}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1"
     );
 
     let resp = match client
@@ -625,6 +702,7 @@ pub async fn fetch_fundamental_snapshot(
         symbol: upper,
         name: parse_clean_str(quote.get("name")),
         security_subtype: parse_clean_str(quote.get("subType")),
+        exchange: parse_clean_str(quote.get("exchange")),
         market_cap_view: parse_clean_str(quote.get("mktcapView"))
             .or_else(|| parse_clean_str(quote.get("mktcap"))),
         trailing_pe: parse_clean_f64(quote.get("pe")),
@@ -647,29 +725,33 @@ pub async fn fetch_fundamental_snapshot(
     }
 }
 
-/// Fetches recent financial headlines & news catalysts for a symbol using CNBC Queryly JSON
-/// with automatic fallback to Yahoo Finance RSS2JSON.
-pub async fn fetch_ticker_news(client: &reqwest::Client, symbol: &str) -> Vec<NewsArticleInput> {
+/// Fetches recent live financial headlines & news catalysts for any symbol using live company name
+/// resolution + CNBC Queryly JSON with automatic fallback to Yahoo Finance RSS2JSON.
+pub async fn fetch_ticker_news(
+    client: &reqwest::Client,
+    symbol: &str,
+    live_company_name: Option<&str>,
+) -> Vec<NewsArticleInput> {
     let upper = symbol.trim().to_uppercase();
     if upper.starts_with("STRESS-") {
         return Vec::new();
     }
 
-    let catalog = market_instruments();
-    let search_term = if let Some(inst) = catalog.iter().find(|i| i.symbol == upper) {
-        let first_word = inst
-            .name
+    let search_term = if upper.ends_with("-USD") {
+        upper.replace("-USD", " crypto")
+    } else if let Some(name) = live_company_name.filter(|n| !n.trim().is_empty()) {
+        let first_words = name
             .split_whitespace()
             .take(2)
             .collect::<Vec<_>>()
             .join(" ");
         if upper.len() <= 2 || (upper.len() == 5 && upper.ends_with('X')) {
-            format!("{upper} {first_word}")
+            format!("{upper} {first_words}")
         } else {
             upper.clone()
         }
     } else {
-        upper.replace("-USD", " crypto")
+        upper.clone()
     };
 
     let mut articles: Vec<NewsArticleInput> = Vec::new();
@@ -804,6 +886,5 @@ pub async fn fetch_ticker_news(client: &reqwest::Client, symbol: &str) -> Vec<Ne
         }
     }
 
-    articles.truncate(6);
     articles
 }

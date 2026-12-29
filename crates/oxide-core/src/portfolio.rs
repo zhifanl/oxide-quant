@@ -32,6 +32,12 @@ pub enum RebalanceCadence {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssetSeriesInput {
     pub symbol: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub universe: Option<String>,
+    #[serde(default)]
+    pub issuer_or_industry: Option<String>,
     pub candles: Vec<Candle>,
 }
 
@@ -304,7 +310,7 @@ pub fn run_multi_asset_portfolio_with_options(
     }
 
     let metrics = compute_performance_metrics(
-        "SPY",
+        "PORTFOLIO",
         initial_capital,
         risk.risk_free_rate_pct,
         &aligned_candles[0],
@@ -332,7 +338,17 @@ pub fn run_multi_asset_portfolio_with_options(
     let attributions: Vec<AssetAttributionRow> = (0..m_assets)
         .map(|i| {
             let sym = assets[i].symbol.to_uppercase();
-            let (name, sector_label, _) = lookup_instrument_meta(&sym);
+            let (fallback_name, fallback_sector, _) = lookup_instrument_meta(&sym);
+            let name = assets[i]
+                .name
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(fallback_name);
+            let sector_label = assets[i]
+                .universe
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(fallback_sector);
             let w_pct = target_weights[i] * 100.0;
             AssetAttributionRow {
                 symbol: sym,
@@ -588,15 +604,24 @@ mod tests {
 
         let inputs = vec![
             AssetSeriesInput {
-                symbol: "SPY".to_string(),
+                symbol: "SERIES_A".to_string(),
+                name: None,
+                universe: None,
+                issuer_or_industry: None,
                 candles: a1,
             },
             AssetSeriesInput {
-                symbol: "FXAIX".to_string(),
+                symbol: "SERIES_B".to_string(),
+                name: None,
+                universe: None,
+                issuer_or_industry: None,
                 candles: a2,
             },
             AssetSeriesInput {
-                symbol: "TLT".to_string(),
+                symbol: "SERIES_C".to_string(),
+                name: None,
+                universe: None,
+                issuer_or_industry: None,
                 candles: a3,
             },
         ];

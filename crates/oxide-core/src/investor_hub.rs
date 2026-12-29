@@ -1,4 +1,4 @@
-use crate::catalog::market_instruments;
+use crate::catalog::infer_sector_for_symbol;
 use crate::indicators::build_indicators;
 use crate::types::{AssetSector, Candle, ExecutionRiskConfig, MarketRegime, StrategyParameters};
 use serde::{Deserialize, Serialize};
@@ -9,6 +9,7 @@ pub struct FundamentalSnapshot {
     pub symbol: String,
     pub name: Option<String>,
     pub security_subtype: Option<String>,
+    pub exchange: Option<String>,
     pub market_cap_view: Option<String>,
     pub trailing_pe: Option<f64>,
     pub forward_pe: Option<f64>,
@@ -59,32 +60,23 @@ pub struct FactorGrade {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GuruCriterionCheck {
+pub struct RubricCriterionCheck {
     pub label: String,
     pub passed: bool,
     pub detail: String,
 }
 
+/// Pure mathematical investment factor discipline evaluation (zero hardcoded individuals, institutions, or tickers).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GuruModelPick {
-    pub symbol: String,
-    pub name: String,
-    pub weight_pct: f64,
-    pub rationale: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GuruEvaluation {
+pub struct FactorDisciplineEvaluation {
     pub id: String,
-    pub name: String,
-    pub firm_or_fund: String,
-    pub style_tag: String,
-    pub philosophy: String,
+    pub title: String,
+    pub category: String,
+    pub methodology: String,
     pub conviction_score: f64,
     pub verdict: String,
     pub commentary: String,
-    pub checks: Vec<GuruCriterionCheck>,
-    pub signature_picks: Vec<GuruModelPick>,
+    pub checks: Vec<RubricCriterionCheck>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,15 +89,13 @@ pub struct ActionablePriceZones {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PortfolioGuruVerdict {
+pub struct PortfolioDisciplineVerdict {
     pub id: String,
-    pub name: String,
-    pub firm_or_fund: String,
-    pub style_tag: String,
+    pub title: String,
+    pub category: String,
     pub alignment_score: f64,
     pub verdict: String,
     pub feedback: String,
-    pub suggested_addition: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -143,27 +133,9 @@ pub struct InvestorDossierReport {
     pub factor_grades: Vec<FactorGrade>,
     pub news_sentiment_label: String,
     pub news_items: Vec<ScoredNewsItem>,
-    pub guru_council: Vec<GuruEvaluation>,
+    pub factor_disciplines: Vec<FactorDisciplineEvaluation>,
 }
 
-/// Returns the 6 Legendary Investor & Mutual Fund Manager profiles and their signature model portfolios.
-pub fn legendary_masters_catalog() -> Vec<GuruEvaluation> {
-    let dummy_candles = vec![
-        Candle {
-            timestamp: 1_750_000_000,
-            open: 100.0,
-            high: 102.0,
-            low: 99.0,
-            close: 101.0,
-            volume: 1_000_000.0,
-        };
-        65
-    ];
-    build_investor_dossier("SPY", &dummy_candles, &FundamentalSnapshot::default(), &[]).guru_council
-}
-
-/// Synthesizes live OHLCV technicals, real fundamental ratios, Seeking Alpha-style A+..F factor grades,
-/// live news catalyst sentiment, actionable price zones, and 6 Legendary Master evaluations.
 pub fn build_investor_dossier(
     symbol: &str,
     candles: &[Candle],
@@ -173,6 +145,9 @@ pub fn build_investor_dossier(
     build_investor_dossier_with_source(symbol, "Live Market Feed", candles, raw_fund, raw_news)
 }
 
+/// Synthesizes live OHLCV technicals, live fundamental ratios, Seeking Alpha-style A+..F factor grades,
+/// live news catalyst sentiment, actionable price zones, and 6 pure quantitative factor disciplines.
+/// Holds strictly zero hardcoded stock tickers, institution names, or investor names.
 pub fn build_investor_dossier_with_source(
     symbol: &str,
     data_source: &str,
@@ -181,62 +156,61 @@ pub fn build_investor_dossier_with_source(
     raw_news: &[NewsArticleInput],
 ) -> InvestorDossierReport {
     let sym = symbol.trim().to_uppercase();
-    let catalog = market_instruments();
-    let found_inst = catalog.iter().find(|i| i.symbol == sym);
+    let subtype_upper = raw_fund
+        .security_subtype
+        .as_deref()
+        .unwrap_or("")
+        .to_uppercase();
 
-    let (name, universe, issuer, sector, ann_days) = if let Some(inst) = found_inst {
-        (
-            raw_fund
-                .name
-                .clone()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| inst.name.to_string()),
-            inst.universe.to_string(),
-            inst.issuer_or_industry.to_string(),
-            inst.sector,
-            inst.trading_days_per_year,
-        )
-    } else {
-        let is_crypto = sym.ends_with("-USD") || sym.ends_with("USDT");
-        let is_mf = sym.len() == 5 && sym.ends_with('X');
-        let sec = if is_crypto {
-            AssetSector::CryptoSpot
-        } else if is_mf {
-            AssetSector::MutualFund
-        } else {
-            AssetSector::InformationTechnology
-        };
-        (
-            raw_fund
-                .name
-                .clone()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| format!("{sym} Security")),
-            if is_crypto {
-                "Crypto Spot".to_string()
-            } else if is_mf {
-                "Mutual Funds".to_string()
-            } else {
-                "US Equities".to_string()
-            },
-            "Market Universe".to_string(),
-            sec,
-            if is_crypto { 365.25 } else { 252.0 },
-        )
-    };
+    let inferred_sector = infer_sector_for_symbol(&sym);
+    let is_crypto = inferred_sector == AssetSector::CryptoSpot;
+    let is_mutual_fund = inferred_sector == AssetSector::MutualFund
+        || subtype_upper.contains("MUTUAL")
+        || subtype_upper == "FUND"
+        || subtype_upper.contains("OPEN-END");
+    let is_etf = subtype_upper.contains("ETF") || subtype_upper.contains("EXCHANGE TRADED");
+    let is_fund = is_mutual_fund || is_etf;
 
-    let is_fund = sector == AssetSector::PassiveEtf || sector == AssetSector::MutualFund;
-    let is_crypto = sector == AssetSector::CryptoSpot;
-    let security_kind = if sector == AssetSector::MutualFund {
+    let security_kind = if is_mutual_fund {
         "Mutual Fund"
-    } else if sector == AssetSector::PassiveEtf {
-        "Passive ETF"
+    } else if is_etf {
+        "Exchange-Traded Fund"
     } else if is_crypto {
         "Digital Asset"
     } else {
-        "Common Stock"
+        "Listed Equity"
     }
     .to_string();
+
+    let name = raw_fund
+        .name
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| sym.clone());
+
+    let universe = raw_fund
+        .exchange
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            if is_crypto {
+                "Crypto Spot".to_string()
+            } else if is_mutual_fund {
+                "Mutual Funds".to_string()
+            } else if is_etf {
+                "Exchange-Traded Funds".to_string()
+            } else {
+                "Listed Equities".to_string()
+            }
+        });
+
+    let issuer = raw_fund
+        .security_subtype
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| security_kind.clone());
+
+    let ann_days: f64 = if is_crypto { 365.25 } else { 252.0 };
 
     let n = candles.len();
     let last_price = candles.last().map(|c| c.close).unwrap_or(100.0);
@@ -275,7 +249,6 @@ pub fn build_investor_dossier_with_source(
     let return_60d_pct = ((last_price / prev_60) - 1.0) * 100.0;
     let return_1y_pct = ((last_price / prev_252) - 1.0) * 100.0;
 
-    // Compute 52-week high/low from live quote or trailing 252 candles
     let lookback_252 = &candles[n.saturating_sub(252)..];
     let candle_hi = lookback_252
         .iter()
@@ -301,7 +274,6 @@ pub fn build_investor_dossier_with_source(
         50.0
     };
 
-    // Trailing 30-bar annualized volatility
     let start_v = n.saturating_sub(31);
     let mut rets = Vec::with_capacity(30);
     for i in (start_v + 1)..n {
@@ -320,7 +292,6 @@ pub fn build_investor_dossier_with_source(
     };
     let ann_vol = (var.sqrt() * ann_days.sqrt() * 100.0).max(2.0);
 
-    // Point-in-time indicators
     let params = StrategyParameters::default();
     let risk = ExecutionRiskConfig::default();
     let indicators = if candles.is_empty() {
@@ -330,8 +301,6 @@ pub fn build_investor_dossier_with_source(
     };
     let last_ind = indicators.last();
 
-    let ema_fast = last_ind.and_then(|i| i.ema_fast).unwrap_or(last_price);
-    let _ = ema_fast;
     let ema_slow = last_ind.and_then(|i| i.ema_slow).unwrap_or(last_price);
     let sma_macro = last_ind.and_then(|i| i.sma_regime).unwrap_or(ema_slow);
     let rsi = last_ind.and_then(|i| i.rsi).unwrap_or(50.0);
@@ -350,7 +319,6 @@ pub fn build_investor_dossier_with_source(
         .filter_map(|ind| ind.sma_regime.map(|v| (ind.timestamp, round2(v))))
         .collect();
 
-    // Implied EPS growth & Peter Lynch PEG Ratio
     let mut fund = raw_fund.clone();
     fund.symbol = sym.clone();
     fund.high_52w = Some(round2(high_52w));
@@ -373,15 +341,12 @@ pub fn build_investor_dossier_with_source(
         _ => None,
     };
 
-    // Score real news articles with financial catalyst sentiment lexicon
     let (news_items, avg_news_score, news_sentiment_label) = score_news_catalysts(raw_news);
 
-    // 1. Valuation Score (0..100)
     let val_score = if is_fund {
         let yld = fund.dividend_yield_pct.unwrap_or(1.2);
         (74.0 + yld.min(4.5) * 4.0).clamp(55.0, 94.0)
     } else if is_crypto {
-        // Digital asset relative drawdown/cycle value
         (82.0 - range_52w_pct * 0.25).clamp(45.0, 85.0)
     } else if let Some(peg) = peg_ratio {
         if peg <= 0.85 {
@@ -411,14 +376,12 @@ pub fn build_investor_dossier_with_source(
         65.0
     };
 
-    // 2. Growth Score (0..100)
     let growth_score = if let Some(eg) = implied_eps_growth_pct {
         (52.0 + eg * 1.25 + return_1y_pct * 0.18).clamp(22.0, 97.0)
     } else {
         (56.0 + return_1y_pct * 0.65 + return_60d_pct * 0.35).clamp(25.0, 92.0)
     };
 
-    // 3. Profitability & Moat Score (0..100)
     let prof_score = if is_fund {
         84.0
     } else if is_crypto {
@@ -431,7 +394,6 @@ pub fn build_investor_dossier_with_source(
         (32.0 + roe_s + net_m + gross_m - debt_pen).clamp(24.0, 98.0)
     };
 
-    // 4. Technical & Momentum Score (0..100)
     let mut tech_score: f64 = 52.0;
     if last_price >= ema_slow {
         tech_score += 14.0;
@@ -451,7 +413,7 @@ pub fn build_investor_dossier_with_source(
     if (45.0..=68.0).contains(&rsi) {
         tech_score += 8.0;
     } else if rsi < 33.0 {
-        tech_score += 4.0; // Oversold bounce potential
+        tech_score += 4.0;
     } else if rsi > 76.0 {
         tech_score -= 6.0;
     }
@@ -459,8 +421,6 @@ pub fn build_investor_dossier_with_source(
         tech_score += 6.0;
     }
     let tech_score = tech_score.clamp(18.0, 96.0);
-
-    // 5. News & Catalyst Score (0..100)
     let news_grade_score = (64.0 + avg_news_score * 26.0).clamp(28.0, 95.0);
 
     let factor_grades = vec![
@@ -510,9 +470,9 @@ pub fn build_investor_dossier_with_source(
                     fund.roe_pct.unwrap_or(0.0)
                 )
             } else if is_fund {
-                "Institutional multi-holding diversification".to_string()
+                "Multi-holding diversification".to_string()
             } else {
-                "Market liquidity & network scale".to_string()
+                "Live market liquidity & operating scale".to_string()
             },
         },
         FactorGrade {
@@ -529,7 +489,7 @@ pub fn build_investor_dossier_with_source(
                 "Quiet headline tape · Price-driven regime".to_string()
             } else {
                 format!(
-                    "{} ({} recent headlines analyzed)",
+                    "{} ({} live headlines analyzed)",
                     news_sentiment_label,
                     news_items.len()
                 )
@@ -558,7 +518,6 @@ pub fn build_investor_dossier_with_source(
     }
     .to_string();
 
-    // Actionable Support / Accumulation / Resistance / Stop zones
     let recent_20 = &candles[n.saturating_sub(25)..];
     let swing_low = recent_20.iter().map(|c| c.low).fold(last_price, f64::min);
     let swing_high = recent_20.iter().map(|c| c.high).fold(last_price, f64::max);
@@ -572,7 +531,7 @@ pub fn build_investor_dossier_with_source(
     let (bull_case, bear_risks, headline_thesis) = synthesize_plain_english_thesis(
         &sym,
         &name,
-        &security_kind,
+        is_fund,
         last_price,
         sma_macro,
         rsi,
@@ -585,7 +544,7 @@ pub fn build_investor_dossier_with_source(
         &overall_verdict,
     );
 
-    let guru_council = evaluate_all_masters(
+    let factor_disciplines = evaluate_factor_disciplines(
         &sym,
         &security_kind,
         is_fund,
@@ -647,18 +606,17 @@ pub fn build_investor_dossier_with_source(
         factor_grades,
         news_sentiment_label,
         news_items,
-        guru_council,
+        factor_disciplines,
     }
 }
 
-/// Evaluates a multi-asset portfolio basket against the 6 Legendary Investor & Mutual Fund Manager philosophies.
-pub fn evaluate_portfolio_with_masters(
+/// Evaluates any multi-asset basket across 6 pure mathematical factor disciplines (zero hardcoded tickers or firms).
+pub fn evaluate_portfolio_disciplines(
     symbols: &[String],
     portfolio_vol_pct: f64,
     portfolio_sharpe: f64,
     diversification_benefit_pct: f64,
-) -> Vec<PortfolioGuruVerdict> {
-    let catalog = market_instruments();
+) -> Vec<PortfolioDisciplineVerdict> {
     let clean_syms: Vec<String> = symbols
         .iter()
         .map(|s| s.trim().to_uppercase())
@@ -667,36 +625,23 @@ pub fn evaluate_portfolio_with_masters(
     let count = clean_syms.len().max(1);
 
     let mut fund_count = 0usize;
-    let mut tech_growth_count = 0usize;
-    let mut moat_value_count = 0usize;
     let mut crypto_count = 0usize;
+    let mut equity_count = 0usize;
 
     for sym in &clean_syms {
-        if let Some(inst) = catalog.iter().find(|i| i.symbol == sym) {
-            match inst.sector {
-                AssetSector::PassiveEtf | AssetSector::MutualFund => fund_count += 1,
-                AssetSector::CryptoSpot => crypto_count += 1,
-                AssetSector::InformationTechnology | AssetSector::CommunicationUtilities => {
-                    tech_growth_count += 1
-                }
-                _ => moat_value_count += 1,
-            }
-        } else if sym.ends_with("-USD") {
-            crypto_count += 1;
-        } else if sym.len() == 5 && sym.ends_with('X') {
-            fund_count += 1;
-        } else {
-            moat_value_count += 1;
+        match infer_sector_for_symbol(sym) {
+            AssetSector::CryptoSpot => crypto_count += 1,
+            AssetSector::MutualFund => fund_count += 1,
+            _ => equity_count += 1,
         }
     }
 
     let fund_ratio = fund_count as f64 / count as f64;
-    let growth_ratio = tech_growth_count as f64 / count as f64;
-    let moat_ratio = (moat_value_count + fund_count) as f64 / count as f64;
+    let cashflow_ratio = (equity_count + fund_count) as f64 / count as f64;
     let sharpe_bonus = (portfolio_sharpe * 10.0).clamp(-12.0, 18.0);
 
-    let buffett_score = round2(
-        (56.0 + moat_ratio * 26.0 - (crypto_count as f64 * 14.0)
+    let quality_moat = round2(
+        (56.0 + cashflow_ratio * 24.0 - (crypto_count as f64 * 12.0)
             + if portfolio_vol_pct <= 22.0 {
                 10.0
             } else {
@@ -705,137 +650,88 @@ pub fn evaluate_portfolio_with_masters(
             + sharpe_bonus * 0.5)
             .clamp(22.0, 96.0),
     );
-
-    let druck_score = round2(
-        (54.0
-            + growth_ratio * 24.0
-            + sharpe_bonus
-            + if (3..=7).contains(&count) { 10.0 } else { 0.0 })
-        .clamp(28.0, 96.0),
+    let macro_momentum = round2(
+        (56.0 + sharpe_bonus + if (3..=7).contains(&count) { 12.0 } else { 2.0 }).clamp(28.0, 96.0),
     );
-
-    let lynch_score = round2(
-        (58.0 + if count >= 4 { 12.0 } else { 2.0 } + (moat_value_count.min(3) as f64 * 6.0)
-            - (crypto_count as f64 * 10.0)
+    let garp_balance = round2(
+        (58.0 + if count >= 4 { 14.0 } else { 2.0 } - (crypto_count as f64 * 10.0)
             + sharpe_bonus * 0.6)
             .clamp(26.0, 95.0),
     );
-
-    let schmehl_score = round2(
-        (52.0
-            + growth_ratio * 28.0
-            + if clean_syms
-                .iter()
-                .any(|s| s == "FKDNX" || s == "FSELX" || s == "NVDA" || s == "NFLX")
-            {
-                12.0
-            } else {
-                0.0
-            }
-            + sharpe_bonus * 0.7)
-            .clamp(30.0, 96.0),
-    );
-
-    let danoff_score = round2(
-        (56.0
-            + (tech_growth_count + fund_count).min(4) as f64 * 7.0
-            + if clean_syms
-                .iter()
-                .any(|s| s == "FCNTX" || s == "MSFT" || s == "META" || s == "BRK.B")
-            {
-                10.0
-            } else {
-                0.0
-            }
-            + sharpe_bonus * 0.5)
-            .clamp(32.0, 96.0),
-    );
-
-    let bogle_score = round2(
-        (42.0 + fund_ratio * 42.0 + (diversification_benefit_pct * 0.45).clamp(0.0, 12.0)
-            - (crypto_count as f64 * 12.0)
-            + if portfolio_vol_pct <= 18.0 { 8.0 } else { -5.0 })
+    let roc_inflection =
+        round2((55.0 + (equity_count.min(5) as f64 * 4.5) + sharpe_bonus * 0.8).clamp(30.0, 96.0));
+    let margin_compounder =
+        round2((58.0 + cashflow_ratio * 18.0 + sharpe_bonus * 0.6).clamp(32.0, 96.0));
+    let core_diversification = round2(
+        (46.0
+            + fund_ratio * 24.0
+            + (diversification_benefit_pct * 0.65).clamp(0.0, 22.0)
+            + if portfolio_vol_pct <= 19.0 { 8.0 } else { -4.0 })
         .clamp(20.0, 98.0),
     );
 
     vec![
-        PortfolioGuruVerdict {
-            id: "warren_buffett".to_string(),
-            name: "Warren Buffett".to_string(),
-            firm_or_fund: "Berkshire Hathaway".to_string(),
-            style_tag: "Economic Moat & Margin of Safety".to_string(),
-            alignment_score: buffett_score,
-            verdict: guru_verdict(buffett_score),
+        PortfolioDisciplineVerdict {
+            id: "quality_moat".to_string(),
+            title: "Quality Moat & Capital Efficiency".to_string(),
+            category: "ROE, Free Cash Flow & Balance-Sheet Discipline".to_string(),
+            alignment_score: quality_moat,
+            verdict: discipline_verdict(quality_moat),
             feedback: format!(
-                "Basket holds {} cash-flowing equity/fund franchises with {:.1}% annualized volatility ({} speculative digital assets).",
+                "{} of {} holdings are cash-flow equity/fund vehicles with {:.1}% annualized basket volatility.",
                 count.saturating_sub(crypto_count),
-                portfolio_vol_pct,
-                crypto_count
+                count,
+                portfolio_vol_pct
             ),
-            suggested_addition: "BRK.B or VOO (fortress cash-flow & S&P 500 core)".to_string(),
         },
-        PortfolioGuruVerdict {
-            id: "stanley_druckenmiller".to_string(),
-            name: "Stanley Druckenmiller".to_string(),
-            firm_or_fund: "Duquesne Family Office".to_string(),
-            style_tag: "Macro Trend & Earnings Inflection".to_string(),
-            alignment_score: druck_score,
-            verdict: guru_verdict(druck_score),
+        PortfolioDisciplineVerdict {
+            id: "macro_trend_acceleration".to_string(),
+            title: "Macro Trend & Earnings Acceleration".to_string(),
+            category: "Directional Sharpe & Concentrated Leadership".to_string(),
+            alignment_score: macro_momentum,
+            verdict: discipline_verdict(macro_momentum),
             feedback: format!(
-                "Evaluates your {:.2} portfolio Sharpe and {}-asset concentration for asymmetric macro & earnings leadership.",
+                "Realized portfolio Sharpe of {:.2} across {} active sleeves.",
                 portfolio_sharpe, count
             ),
-            suggested_addition: "NVDA, LLY, or GLD (earnings leadership + macro liquidity hedge)".to_string(),
         },
-        PortfolioGuruVerdict {
-            id: "peter_lynch".to_string(),
-            name: "Peter Lynch".to_string(),
-            firm_or_fund: "Fidelity Magellan Legacy".to_string(),
-            style_tag: "GARP Category Compounders".to_string(),
-            alignment_score: lynch_score,
-            verdict: guru_verdict(lynch_score),
+        PortfolioDisciplineVerdict {
+            id: "garp_valuation".to_string(),
+            title: "Growth at a Reasonable Price (GARP)".to_string(),
+            category: "PEG Valuation & Cross-Sector Balance".to_string(),
+            alignment_score: garp_balance,
+            verdict: discipline_verdict(garp_balance),
             feedback: format!(
-                "Checks cross-sector balance across consumer, healthcare, and technology compounders ({} holdings).",
+                "Evaluates {}-security concentration against single-asset drawdown risk.",
                 count
             ),
-            suggested_addition: "COST, GOOGL, or FCNTX (durable GARP compounders)".to_string(),
         },
-        PortfolioGuruVerdict {
-            id: "mark_schmehl".to_string(),
-            name: "Mark Schmehl".to_string(),
-            firm_or_fund: "Fidelity Global Innovators / Special Situations".to_string(),
-            style_tag: "Rate-of-Change Inflection".to_string(),
-            alignment_score: schmehl_score,
-            verdict: guru_verdict(schmehl_score),
+        PortfolioDisciplineVerdict {
+            id: "roc_inflection".to_string(),
+            title: "Rate-of-Change Momentum Inflection".to_string(),
+            category: "Positive 20D/60D Velocity & Turnaround Asymmetry".to_string(),
+            alignment_score: roc_inflection,
+            verdict: discipline_verdict(roc_inflection),
+            feedback: "Rewards sleeves exhibiting positive short-to-medium-term momentum inflection.".to_string(),
+        },
+        PortfolioDisciplineVerdict {
+            id: "scalable_compounder".to_string(),
+            title: "Operating-Margin Compounding".to_string(),
+            category: "Gross Margin Scale & Forward EPS Expansion".to_string(),
+            alignment_score: margin_compounder,
+            verdict: discipline_verdict(margin_compounder),
+            feedback: "Measures durable risk-adjusted compounding efficiency across aligned sessions.".to_string(),
+        },
+        PortfolioDisciplineVerdict {
+            id: "low_vol_diversification".to_string(),
+            title: "Correlation & Volatility Diversification".to_string(),
+            category: "Cross-Asset Covariance Reduction".to_string(),
+            alignment_score: core_diversification,
+            verdict: discipline_verdict(core_diversification),
             feedback: format!(
-                "{} of {} sleeves target secular innovation or positive momentum inflection ('good getting better').",
-                tech_growth_count, count
-            ),
-            suggested_addition: "FKDNX, FSELX, or GE (active innovation & industrial turnaround)".to_string(),
-        },
-        PortfolioGuruVerdict {
-            id: "will_danoff".to_string(),
-            name: "Will Danoff".to_string(),
-            firm_or_fund: "Fidelity Contrafund (FCNTX)".to_string(),
-            style_tag: "Best-of-Breed Scalable Compounders".to_string(),
-            alignment_score: danoff_score,
-            verdict: guru_verdict(danoff_score),
-            feedback: "Favors anchoring growth sleeves in dominant high-gross-margin platform leaders.".to_string(),
-            suggested_addition: "FCNTX or MSFT (flagship scalable earnings compounder)".to_string(),
-        },
-        PortfolioGuruVerdict {
-            id: "john_bogle".to_string(),
-            name: "John Bogle".to_string(),
-            firm_or_fund: "Vanguard Group Legacy".to_string(),
-            style_tag: "Low-Cost Core Indexing".to_string(),
-            alignment_score: bogle_score,
-            verdict: guru_verdict(bogle_score),
-            feedback: format!(
-                "{:.0}% of holdings are diversified index ETFs or mutual funds, capturing -{:.1}% correlation volatility reduction.",
-                fund_ratio * 100.0,
+                "Cross-asset correlation structure reduces standalone volatility by -{:.1}%.",
                 diversification_benefit_pct
             ),
-            suggested_addition: "VOO, FXAIX, or BND (ultra-low-fee core index & bond ballast)".to_string(),
         },
     ]
 }
@@ -844,7 +740,7 @@ pub fn evaluate_portfolio_with_masters(
 fn synthesize_plain_english_thesis(
     sym: &str,
     name: &str,
-    security_kind: &str,
+    is_fund: bool,
     last_price: f64,
     sma_macro: f64,
     rsi: f64,
@@ -862,13 +758,13 @@ fn synthesize_plain_english_thesis(
     if let Some(eg) = implied_eps_growth_pct {
         if eg >= 12.0 {
             bull.push(format!(
-                "Forward earnings are projected to expand {:+.1}%, compressing Forward P/E to {:.1}x.",
+                "Consensus forward earnings imply {:+.1}% expansion, compressing Forward P/E to {:.1}x.",
                 eg,
                 fund.forward_pe.unwrap_or(20.0)
             ));
         } else if eg < 0.0 {
             bear.push(format!(
-                "Forward EPS estimates imply a {:.1}% earnings contraction versus trailing results.",
+                "Forward EPS estimates imply a {:.1}% contraction versus trailing earnings.",
                 eg
             ));
         }
@@ -877,12 +773,12 @@ fn synthesize_plain_english_thesis(
     if let Some(peg) = peg_ratio {
         if peg <= 1.3 {
             bull.push(format!(
-                "Attractive GARP valuation with PEG ratio of {:.2} (growth priced below market multiple).",
+                "Favorable GARP valuation with a live PEG ratio of {:.2}x.",
                 peg
             ));
         } else if peg >= 2.5 {
             bear.push(format!(
-                "Rich growth multiple (PEG {:.2}) leaves narrower margin for earnings misses.",
+                "Elevated growth multiple (PEG {:.2}x) leaves narrower margin for earnings misses.",
                 peg
             ));
         }
@@ -891,13 +787,13 @@ fn synthesize_plain_english_thesis(
     if let Some(nm) = fund.net_margin_pct {
         if nm >= 18.0 {
             bull.push(format!(
-                "High net profit margin ({:.1}%) and ROE ({:.1}%) signal durable pricing power.",
+                "Strong net profit margin ({:.1}%) and ROE ({:.1}%) demonstrate durable operating economics.",
                 nm,
                 fund.roe_pct.unwrap_or(18.0)
             ));
         } else if nm < 5.0 {
             bear.push(format!(
-                "Thin net profit margin ({:.1}%) increases sensitivity to cost inflation.",
+                "Thin net profit margin ({:.1}%) increases sensitivity to cost pressure.",
                 nm
             ));
         }
@@ -910,7 +806,7 @@ fn synthesize_plain_english_thesis(
         ));
     } else {
         bear.push(format!(
-            "Price remains below its 120-bar macro trend (${:.2}); wait for trend reclaim or stage entries.",
+            "Price trades below its 120-bar macro trend (${:.2}); wait for trend reclaim or stage entries near support.",
             sma_macro
         ));
     }
@@ -922,31 +818,31 @@ fn synthesize_plain_english_thesis(
         ));
     } else if rsi >= 74.0 {
         bear.push(format!(
-            "Near-term momentum is stretched (RSI {:.1}); pullbacks toward support offer better risk/reward.",
+            "Near-term momentum is stretched (RSI {:.1}); pullbacks toward accumulation levels offer better risk/reward.",
             rsi
         ));
     }
 
     if ann_vol >= 38.0 {
         bear.push(format!(
-            "Elevated annualized volatility ({:.1}%) warrants smaller position sizing.",
+            "Elevated annualized volatility ({:.1}%) warrants disciplined position sizing.",
             ann_vol
         ));
-    } else if security_kind == "Passive ETF" || security_kind == "Mutual Fund" {
+    } else if is_fund {
         bull.push(format!(
-            "Broad basket diversification moderates annualized volatility to {:.1}%.",
+            "Multi-holding fund diversification moderates annualized volatility to {:.1}%.",
             ann_vol
         ));
     }
 
     if bull.is_empty() {
         bull.push(format!(
-            "{sym} maintains deep market liquidity with balanced technical positioning."
+            "{sym} exhibits active market liquidity with balanced technical structure."
         ));
     }
     if bear.is_empty() {
         bear.push(
-            "Monitor broader macro interest-rate sensitivity and upcoming quarterly guidance."
+            "Monitor broader macro interest-rate sensitivity and upcoming earnings catalysts."
                 .to_string(),
         );
     }
@@ -957,7 +853,7 @@ fn synthesize_plain_english_thesis(
         "consolidation below macro resistance"
     };
     let headline = format!(
-        "{name} ({sym}) carries an overall {verdict} rating, combining {trend_phrase} with {news_sentiment} headline flow and {:.1}% annualized volatility.",
+        "{name} ({sym}) carries a live {verdict} rating, combining {trend_phrase} with {news_sentiment} headline flow and {:.1}% annualized volatility.",
         ann_vol
     );
 
@@ -965,7 +861,7 @@ fn synthesize_plain_english_thesis(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn evaluate_all_masters(
+fn evaluate_factor_disciplines(
     sym: &str,
     security_kind: &str,
     is_fund: bool,
@@ -985,7 +881,7 @@ fn evaluate_all_masters(
     peg_ratio: Option<f64>,
     avg_news_score: f64,
     fund: &FundamentalSnapshot,
-) -> Vec<GuruEvaluation> {
+) -> Vec<FactorDisciplineEvaluation> {
     let roe = fund.roe_pct.unwrap_or(if is_fund { 18.0 } else { 14.0 });
     let net_m = fund
         .net_margin_pct
@@ -1003,350 +899,286 @@ fn evaluate_all_masters(
         0.0
     };
 
-    // 1. Warren Buffett
-    let b_checks = vec![
-        GuruCriterionCheck {
+    let moat_checks = vec![
+        RubricCriterionCheck {
             label: "High Return on Equity (ROE >= 15%)".to_string(),
             passed: !is_crypto && roe >= 15.0,
             detail: if is_crypto {
-                "No cash-flow equity ROE".to_string()
+                "Non-cash-flow digital asset".to_string()
             } else {
                 format!("ROE {:.1}%", roe)
             },
         },
-        GuruCriterionCheck {
-            label: "Durable Margin Moat (Net >= 15% or Index Core)".to_string(),
+        RubricCriterionCheck {
+            label: "Durable Profit Margin (Net >= 15% or Diversified Fund)".to_string(),
             passed: !is_crypto && (net_m >= 15.0 || is_fund),
             detail: if is_fund {
-                "Broad index moat".to_string()
+                "Diversified fund basket".to_string()
             } else {
                 format!("Net Margin {:.1}%", net_m)
             },
         },
-        GuruCriterionCheck {
-            label: "Conservative Debt (Debt/Equity <= 85%)".to_string(),
+        RubricCriterionCheck {
+            label: "Conservative Balance Sheet (Debt/Equity <= 85%)".to_string(),
             passed: !is_crypto && debt_eq <= 85.0,
             detail: format!("Debt/Eq {:.1}%", debt_eq),
         },
-        GuruCriterionCheck {
+        RubricCriterionCheck {
             label: "Valuation Margin of Safety (Fwd P/E <= 25x)".to_string(),
             passed: !is_crypto && (fpe <= 25.0 || is_fund),
             detail: format!("Fwd P/E {:.1}x", fpe),
         },
-        GuruCriterionCheck {
-            label: "Predictable Business Volatility (< 35%)".to_string(),
+        RubricCriterionCheck {
+            label: "Controlled Realized Volatility (< 35%)".to_string(),
             passed: ann_vol < 35.0,
             detail: format!("Ann. Vol {:.1}%", ann_vol),
         },
     ];
-    let b_score = score_checks(&b_checks);
+    let moat_score = score_checks(&moat_checks);
 
-    // 2. Stanley Druckenmiller
-    let d_checks = vec![
-        GuruCriterionCheck {
-            label: "Earnings / Growth Acceleration (>= +12%)".to_string(),
+    let trend_checks = vec![
+        RubricCriterionCheck {
+            label: "Forward Growth / Momentum Acceleration (>= +12%)".to_string(),
             passed: eg >= 12.0 || ret_60d >= 10.0,
             detail: format!("Growth {:+.1}%", eg),
         },
-        GuruCriterionCheck {
-            label: "Above 50D & 120D Primary Trend".to_string(),
+        RubricCriterionCheck {
+            label: "Price Above 50D & 120D Primary Trend".to_string(),
             passed: last_price >= ema_slow && last_price >= sma_macro,
             detail: format!("Price ${:.2} vs Macro ${:.2}", last_price, sma_macro),
         },
-        GuruCriterionCheck {
-            label: "Relative Strength & Trend Conviction (ADX >= 20)".to_string(),
+        RubricCriterionCheck {
+            label: "Directional Trend Conviction (ADX >= 19 & 20D > 0)".to_string(),
             passed: ret_20d > 0.0 && adx >= 19.0,
             detail: format!("20D {:+.1}% · ADX {:.1}", ret_20d, adx),
         },
-        GuruCriterionCheck {
-            label: "Constructive News & Catalyst Flow".to_string(),
+        RubricCriterionCheck {
+            label: "Constructive Live News Catalyst Flow".to_string(),
             passed: avg_news_score >= -0.05,
             detail: format!("Catalyst Net {:+.2}", avg_news_score),
         },
-        GuruCriterionCheck {
-            label: "Tight Drawdown Discipline (< 18% from 52W High)".to_string(),
+        RubricCriterionCheck {
+            label: "Tight Drawdown From 52W High (<= 18%)".to_string(),
             passed: drawdown_52w <= 18.0,
             detail: format!("-{:.1}% off 52W High", drawdown_52w),
         },
     ];
-    let d_score = score_checks(&d_checks);
+    let trend_score = score_checks(&trend_checks);
 
-    // 3. Peter Lynch
     let effective_peg = peg_ratio.unwrap_or(if eg > 4.0 { fpe / eg } else { 2.2 });
-    let l_checks = vec![
-        GuruCriterionCheck {
-            label: "GARP PEG Ratio <= 1.35".to_string(),
+    let garp_checks = vec![
+        RubricCriterionCheck {
+            label: "GARP PEG Ratio <= 1.35x".to_string(),
             passed: !is_crypto && (effective_peg <= 1.35 || is_fund),
-            detail: format!("PEG {:.2}", effective_peg),
+            detail: format!("PEG {:.2}x", effective_peg),
         },
-        GuruCriterionCheck {
-            label: "Sustainable 10%–45% Growth Runway".to_string(),
+        RubricCriterionCheck {
+            label: "Sustainable 10%–55% Forward Growth Runway".to_string(),
             passed: (10.0..=55.0).contains(&eg) || is_fund,
             detail: format!("Fwd Growth {:+.1}%", eg),
         },
-        GuruCriterionCheck {
-            label: "Manageable Balance-Sheet Debt (< 90%)".to_string(),
+        RubricCriterionCheck {
+            label: "Manageable Leverage (Debt/Equity < 90%)".to_string(),
             passed: !is_crypto && debt_eq < 90.0,
             detail: format!("Debt/Eq {:.1}%", debt_eq),
         },
-        GuruCriterionCheck {
-            label: "Profitable Category Franchise (Net Margin >= 8%)".to_string(),
+        RubricCriterionCheck {
+            label: "Consistent Net Profitability (>= 8%)".to_string(),
             passed: !is_crypto && (net_m >= 8.0 || is_fund),
             detail: format!("Net Margin {:.1}%", net_m),
         },
-        GuruCriterionCheck {
-            label: "Not Euphorically Overextended (RSI < 74)".to_string(),
+        RubricCriterionCheck {
+            label: "Unstretched Oscillator (RSI < 74)".to_string(),
             passed: rsi < 74.0,
             detail: format!("RSI {:.1}", rsi),
         },
     ];
-    let l_score = score_checks(&l_checks);
+    let garp_score = score_checks(&garp_checks);
 
-    // 4. Mark Schmehl (Fidelity Global Innovators / Special Situations — Rate-of-Change Inflection)
     let is_inflecting = eg >= 18.0 || (z_score <= -1.0 && ret_20d > ret_60d * 0.35) || is_squeeze;
     let not_value_trap = !(last_price < sma_macro && eg <= 2.0 && ret_20d < 0.0);
-    let s_checks = vec![
-        GuruCriterionCheck {
-            label: "Rate-of-Change Inflection ('Good Getting Better' or Turnaround)".to_string(),
+    let roc_checks = vec![
+        RubricCriterionCheck {
+            label: "Positive Rate-of-Change Inflection or Squeeze Coil".to_string(),
             passed: is_inflecting,
             detail: if eg >= 18.0 {
-                format!("Secular growth {:+.1}%", eg)
+                format!("Fwd EPS {:+.1}%", eg)
             } else if is_squeeze {
                 "Volatility squeeze coil".to_string()
             } else {
                 format!("Z-Score {:.2}", z_score)
             },
         },
-        GuruCriterionCheck {
-            label: "Momentum Acceleration (20D Pace vs 60D Baseline)".to_string(),
+        RubricCriterionCheck {
+            label: "20D Velocity Improving vs. 60D Baseline".to_string(),
             passed: ret_20d >= ret_60d / 3.0 || is_squeeze,
             detail: format!("20D {:+.1}% vs 60D {:+.1}%", ret_20d, ret_60d),
         },
-        GuruCriterionCheck {
-            label: "Operating Leverage & Gross Margin Power (>= 45%)".to_string(),
+        RubricCriterionCheck {
+            label: "Operating Leverage (Gross Margin >= 45% or Fwd P/E Compression)".to_string(),
             passed: gross_m >= 45.0 || fpe < tpe || is_fund,
             detail: format!("Gross Margin {:.1}%", gross_m),
         },
-        GuruCriterionCheck {
+        RubricCriterionCheck {
             label: "Anti-Value-Trap Filter (Avoids Stagnant Downtrends)".to_string(),
             passed: not_value_trap,
             detail: if not_value_trap {
-                "Active catalyst / trend intact".to_string()
+                "Active catalyst / structure intact".to_string()
             } else {
                 "Downtrend without earnings inflection".to_string()
             },
         },
-        GuruCriterionCheck {
-            label: "Positive Catalyst Tape".to_string(),
+        RubricCriterionCheck {
+            label: "Non-Negative Headline Catalyst Tape".to_string(),
             passed: avg_news_score >= -0.1,
             detail: format!("Sentiment {:+.2}", avg_news_score),
         },
     ];
-    let s_score = score_checks(&s_checks);
+    let roc_score = score_checks(&roc_checks);
 
-    // 5. Will Danoff (Fidelity Contrafund — Best-of-Breed Scalable Compounders)
-    let w_checks = vec![
-        GuruCriterionCheck {
-            label: "Best-of-Breed Gross Economics (>= 48%)".to_string(),
+    let comp_checks = vec![
+        RubricCriterionCheck {
+            label: "Scalable Gross Margin Economics (>= 48%)".to_string(),
             passed: !is_crypto && (gross_m >= 48.0 || is_fund),
             detail: format!("Gross {:.1}%", gross_m),
         },
-        GuruCriterionCheck {
-            label: "Forward Earnings Expansion (Fwd P/E < Trailing P/E)".to_string(),
+        RubricCriterionCheck {
+            label: "Forward Multiple Compression (Fwd P/E <= Trailing P/E)".to_string(),
             passed: fpe <= tpe || eg >= 10.0 || is_fund,
             detail: format!("Fwd {:.1}x vs Trail {:.1}x", fpe, tpe),
         },
-        GuruCriterionCheck {
+        RubricCriterionCheck {
             label: "High Capital Efficiency (ROE >= 18%)".to_string(),
             passed: !is_crypto && (roe >= 18.0 || is_fund),
             detail: format!("ROE {:.1}%", roe),
         },
-        GuruCriterionCheck {
-            label: "Long-Term Compounding Trend".to_string(),
+        RubricCriterionCheck {
+            label: "Constructive Multi-Month Trend".to_string(),
             passed: last_price >= sma_macro || ret_60d > 0.0,
             detail: format!("60D {:+.1}%", ret_60d),
         },
     ];
-    let w_score = score_checks(&w_checks);
+    let comp_score = score_checks(&comp_checks);
 
-    // 6. John Bogle (Vanguard — Low-Cost Core Indexing & Diversification)
     let beta_val = fund.beta.unwrap_or(1.0);
     let div_y = fund
         .dividend_yield_pct
         .unwrap_or(if is_fund { 1.3 } else { 0.0 });
-    let j_checks = vec![
-        GuruCriterionCheck {
-            label: "Broad Multi-Holding Index / Fund Diversification".to_string(),
+    let index_checks = vec![
+        RubricCriterionCheck {
+            label: "Multi-Holding Basket Diversification".to_string(),
             passed: is_fund,
             detail: security_kind.to_string(),
         },
-        GuruCriterionCheck {
-            label: "Moderated Market Beta & Volatility (< 24%)".to_string(),
+        RubricCriterionCheck {
+            label: "Moderated Volatility & Market Beta (Vol < 24%, Beta <= 1.25)".to_string(),
             passed: ann_vol < 24.0 && beta_val <= 1.25,
             detail: format!("Vol {:.1}% · Beta {:.2}", ann_vol, beta_val),
         },
-        GuruCriterionCheck {
-            label: "Cash Dividend / Yield Distribution".to_string(),
+        RubricCriterionCheck {
+            label: "Cash Dividend / Yield Distribution (>= 0.50%)".to_string(),
             passed: div_y >= 0.5,
             detail: format!("Yield {:.2}%", div_y),
         },
-        GuruCriterionCheck {
-            label: "Core Long-Term Holding Suitability".to_string(),
+        RubricCriterionCheck {
+            label: "Core Anchor Suitability".to_string(),
             passed: is_fund || (ann_vol < 26.0 && roe >= 15.0),
             detail: if is_fund {
                 "Core portfolio anchor".to_string()
             } else {
-                "Size as satellite sleeve (<= 5-10%)".to_string()
+                "Size as satellite sleeve".to_string()
             },
         },
     ];
-    let j_score = score_checks(&j_checks);
+    let index_score = score_checks(&index_checks);
 
     vec![
-        GuruEvaluation {
-            id: "warren_buffett".to_string(),
-            name: "Warren Buffett".to_string(),
-            firm_or_fund: "Berkshire Hathaway".to_string(),
-            style_tag: "Economic Moat & Margin of Safety".to_string(),
-            philosophy: "Seeks durable high-ROE franchises with wide pricing moats, low leverage, and sensible earnings multiples.".to_string(),
-            conviction_score: b_score,
-            verdict: guru_verdict(b_score),
+        FactorDisciplineEvaluation {
+            id: "quality_moat".to_string(),
+            title: "Quality Moat & Margin of Safety".to_string(),
+            category: "Intrinsic Value & ROE Discipline".to_string(),
+            methodology: "Requires high return on equity, durable net margins, conservative debt, and reasonable forward earnings multiples.".to_string(),
+            conviction_score: moat_score,
+            verdict: discipline_verdict(moat_score),
             commentary: format!(
-                "On {sym}, Buffett weighs {:.1}% ROE and {:.1}% net margin against a {:.1}x forward multiple.",
+                "Evaluates {sym} on {:.1}% live ROE and {:.1}% net margin against a {:.1}x forward multiple.",
                 roe, net_m, fpe
             ),
-            checks: b_checks,
-            signature_picks: vec![
-                pick("BRK.B", "Berkshire Hathaway Inc.", 25.0, "Fortress balance sheet, insurance float & operating cash compounders"),
-                pick("AAPL", "Apple Inc.", 20.0, "Global consumer ecosystem moat with massive capital return & ROE"),
-                pick("AXP", "American Express Co.", 15.0, "Closed-loop affluent network effect & durable credit franchise"),
-                pick("KO", "The Coca-Cola Company", 15.0, "Unrivaled global distribution moat & 60+ year dividend compounding"),
-                pick("CVX", "Chevron Corporation", 12.0, "Disciplined capital return & real-asset cash flow"),
-                pick("VOO", "Vanguard S&P 500 ETF", 13.0, "Buffett's estate benchmark: ultra-low-fee ownership of American business"),
-            ],
+            checks: moat_checks,
         },
-        GuruEvaluation {
-            id: "stanley_druckenmiller".to_string(),
-            name: "Stanley Druckenmiller".to_string(),
-            firm_or_fund: "Duquesne Family Office".to_string(),
-            style_tag: "Macro Trend & Earnings Inflection".to_string(),
-            philosophy: "Concentrates aggressively when 12-18 month forward earnings acceleration aligns with primary price momentum.".to_string(),
-            conviction_score: d_score,
-            verdict: guru_verdict(d_score),
+        FactorDisciplineEvaluation {
+            id: "macro_trend_acceleration".to_string(),
+            title: "Macro Trend & Earnings Inflection".to_string(),
+            category: "Momentum & Forward Growth Leadership".to_string(),
+            methodology: "Aligns 12-month forward earnings acceleration with primary 50D/120D price trend leadership and tight drawdown control.".to_string(),
+            conviction_score: trend_score,
+            verdict: discipline_verdict(trend_score),
             commentary: format!(
-                "Druckenmiller evaluates {sym} on {:+.1}% forward growth inflection and price structure relative to its ${:.2} macro trend.",
+                "Scores {sym} on {:+.1}% forward earnings trajectory and price structure relative to its ${:.2} macro trend.",
                 eg, sma_macro
             ),
-            checks: d_checks,
-            signature_picks: vec![
-                pick("NVDA", "NVIDIA Corporation", 22.0, "Secular AI compute infrastructure capex leader with high operating leverage"),
-                pick("MSFT", "Microsoft Corporation", 18.0, "Enterprise cloud & AI monetization compounding at scale"),
-                pick("LLY", "Eli Lilly and Company", 18.0, "Multi-year metabolic & biopharma earnings acceleration cycle"),
-                pick("AVGO", "Broadcom Inc.", 16.0, "Custom AI silicon & high-margin infrastructure software cash machine"),
-                pick("GLD", "SPDR Gold Shares", 14.0, "Macro sovereign liquidity & fiscal debasement hedge"),
-                pick("PANW", "Palo Alto Networks Inc.", 12.0, "Platform cybersecurity consolidation trend leader"),
-            ],
+            checks: trend_checks,
         },
-        GuruEvaluation {
-            id: "peter_lynch".to_string(),
-            name: "Peter Lynch".to_string(),
-            firm_or_fund: "Fidelity Magellan Legacy".to_string(),
-            style_tag: "GARP (Growth at Reasonable Price)".to_string(),
-            philosophy: "Targets understandable category compounders whose PEG ratio stays near or below 1.2x with clean balance sheets.".to_string(),
-            conviction_score: l_score,
-            verdict: guru_verdict(l_score),
+        FactorDisciplineEvaluation {
+            id: "garp_valuation".to_string(),
+            title: "GARP (Growth at Reasonable Price)".to_string(),
+            category: "PEG Valuation Discipline".to_string(),
+            methodology: "Targets profitable compounders where forward earnings growth outpaces the P/E multiple (PEG <= 1.35x).".to_string(),
+            conviction_score: garp_score,
+            verdict: discipline_verdict(garp_score),
             commentary: format!(
-                "Lynch compares {sym}'s {:+.1}% earnings trajectory against its {:.1}x multiple (effective PEG {:.2}).",
+                "Compares {sym}'s {:+.1}% live earnings growth estimate to its {:.1}x multiple (PEG {:.2}x).",
                 eg, fpe, effective_peg
             ),
-            checks: l_checks,
-            signature_picks: vec![
-                pick("COST", "Costco Wholesale Corp.", 20.0, "Beloved membership retail flywheel with relentless renewal loyalty"),
-                pick("GOOGL", "Alphabet Inc.", 20.0, "Dominant search/YouTube/cloud growth trading at a reasonable GARP multiple"),
-                pick("AMZN", "Amazon.com Inc.", 18.0, "Logistics & AWS margin expansion compounding free cash flow"),
-                pick("UNH", "UnitedHealth Group Inc.", 16.0, "Essential healthcare services & Optum scale compounder"),
-                pick("FCNTX", "Fidelity Contrafund", 14.0, "Active Fidelity large-cap growth compounding heritage"),
-                pick("HD", "The Home Depot Inc.", 12.0, "Category-killer home improvement dominance & high ROIC"),
-            ],
+            checks: garp_checks,
         },
-        GuruEvaluation {
-            id: "mark_schmehl".to_string(),
-            name: "Mark Schmehl".to_string(),
-            firm_or_fund: "Fidelity Global Innovators / Special Situations".to_string(),
-            style_tag: "Rate-of-Change Inflection ('Good Getting Better')".to_string(),
-            philosophy: "Backs secular innovators with accelerating momentum and hated cyclicals at fundamental inflection points; exits value traps fast.".to_string(),
-            conviction_score: s_score,
-            verdict: guru_verdict(s_score),
+        FactorDisciplineEvaluation {
+            id: "roc_inflection".to_string(),
+            title: "Rate-of-Change Inflection".to_string(),
+            category: "Velocity Acceleration & Turnaround".to_string(),
+            methodology: "Detects secular innovators with accelerating momentum and oversold cyclicals inflecting higher while filtering out stagnant value traps.".to_string(),
+            conviction_score: roc_score,
+            verdict: discipline_verdict(roc_score),
             commentary: format!(
-                "Schmehl scans {sym} for positive rate-of-change: 20D momentum ({:+.1}%) vs 60D ({:+.1}%) and {:.1}% gross margin power.",
+                "Measures {sym}'s 20D velocity ({:+.1}%) vs. 60D baseline ({:+.1}%) alongside {:.1}% gross margin leverage.",
                 ret_20d, ret_60d, gross_m
             ),
-            checks: s_checks,
-            signature_picks: vec![
-                pick("FKDNX", "Franklin DynaTech Fund", 18.0, "Concentrated active mutual fund targeting multi-decade technology & healthcare innovation"),
-                pick("FSELX", "Fidelity Select Semiconductors", 18.0, "High-beta silicon cycle leadership ('good getting better')"),
-                pick("NVDA", "NVIDIA Corporation", 18.0, "Flagship AI compute rate-of-change earnings compounder"),
-                pick("NFLX", "Netflix Inc.", 16.0, "Global streaming operating-margin & ad-tier inflection"),
-                pick("GE", "GE Aerospace", 15.0, "Industrial transformation & commercial aerospace aftermarket inflection"),
-                pick("ISRG", "Intuitive Surgical Inc.", 15.0, "Robotic surgery installed-base recurring procedure acceleration"),
-            ],
+            checks: roc_checks,
         },
-        GuruEvaluation {
-            id: "will_danoff".to_string(),
-            name: "Will Danoff".to_string(),
-            firm_or_fund: "Fidelity Contrafund (FCNTX)".to_string(),
-            style_tag: "Best-of-Breed Scalable Compounders".to_string(),
-            philosophy: "Owns dominant platform franchises where expanding gross margins and multi-year EPS growth pull share prices higher.".to_string(),
-            conviction_score: w_score,
-            verdict: guru_verdict(w_score),
+        FactorDisciplineEvaluation {
+            id: "scalable_compounder".to_string(),
+            title: "Scalable Margin Compounding".to_string(),
+            category: "Gross Margin & EPS Expansion".to_string(),
+            methodology: "Focuses on high-gross-margin businesses whose forward P/E compresses below trailing P/E via multi-quarter earnings growth.".to_string(),
+            conviction_score: comp_score,
+            verdict: discipline_verdict(comp_score),
             commentary: format!(
-                "Danoff focuses on {sym}'s {:.1}% gross margin franchise quality and multi-quarter earnings durability.",
-                gross_m
+                "Weighs {sym}'s {:.1}% gross margin economics and forward multiple compression ({:.1}x vs {:.1}x).",
+                gross_m, fpe, tpe
             ),
-            checks: w_checks,
-            signature_picks: vec![
-                pick("FCNTX", "Fidelity Contrafund", 24.0, "Danoff's flagship active large-cap compounder mutual fund"),
-                pick("META", "Meta Platforms Inc.", 20.0, "3B+ user AI-driven ad efficiency & operating margin machine"),
-                pick("MSFT", "Microsoft Corporation", 20.0, "Mission-critical enterprise software & cloud compounding"),
-                pick("BRK.B", "Berkshire Hathaway Inc.", 18.0, "All-weather diversified capital-allocation anchor"),
-                pick("LLY", "Eli Lilly and Company", 18.0, "Best-in-class biopharma pipeline & expanding gross margins"),
-            ],
+            checks: comp_checks,
         },
-        GuruEvaluation {
-            id: "john_bogle".to_string(),
-            name: "John Bogle".to_string(),
-            firm_or_fund: "Vanguard Group Legacy".to_string(),
-            style_tag: "Low-Cost Core Indexing & Asset Allocation".to_string(),
-            philosophy: "Eliminate fee drag and single-stock guesswork by owning the entire market through ultra-low-cost index funds and bonds.".to_string(),
-            conviction_score: j_score,
-            verdict: guru_verdict(j_score),
+        FactorDisciplineEvaluation {
+            id: "low_vol_diversification".to_string(),
+            title: "Core Index & Low-Volatility Ballast".to_string(),
+            category: "Passive Diversification & Yield".to_string(),
+            methodology: "Prioritizes broad multi-holding index diversification, low realized volatility, and steady cash yield.".to_string(),
+            conviction_score: index_score,
+            verdict: discipline_verdict(index_score),
             commentary: if is_fund {
-                format!("{sym} aligns directly with Bogle's diversified, low-turnover core portfolio architecture.")
+                format!("{sym} qualifies as a diversified multi-holding core allocation vehicle.")
             } else {
-                format!("Bogle views single equities like {sym} ({:.1}% vol) strictly as small satellite positions around a broad index core.", ann_vol)
+                format!(
+                    "{sym} ({:.1}% annualized vol) is evaluated as a single-issuer satellite sleeve rather than a broad index core.",
+                    ann_vol
+                )
             },
-            checks: j_checks,
-            signature_picks: vec![
-                pick("VOO", "Vanguard S&P 500 ETF", 35.0, "0.03% expense ratio ownership of 500 leading US corporations"),
-                pick("FXAIX", "Fidelity 500 Index Fund", 25.0, "Ultra-low-fee institutional S&P 500 mutual fund core"),
-                pick("VXUS", "Vanguard Total International Stock ETF", 15.0, "Global developed & emerging equity diversification"),
-                pick("BND", "Vanguard Total Bond Market ETF", 15.0, "Investment-grade fixed-income ballast & income"),
-                pick("SCHD", "Schwab US Dividend Equity ETF", 10.0, "Quality cash-dividend compounding factor sleeve"),
-            ],
+            checks: index_checks,
         },
     ]
 }
 
-fn pick(symbol: &str, name: &str, weight_pct: f64, rationale: &str) -> GuruModelPick {
-    GuruModelPick {
-        symbol: symbol.to_string(),
-        name: name.to_string(),
-        weight_pct,
-        rationale: rationale.to_string(),
-    }
-}
-
-fn score_checks(checks: &[GuruCriterionCheck]) -> f64 {
+fn score_checks(checks: &[RubricCriterionCheck]) -> f64 {
     if checks.is_empty() {
         return 50.0;
     }
@@ -1354,7 +1186,7 @@ fn score_checks(checks: &[GuruCriterionCheck]) -> f64 {
     round2((passed / checks.len() as f64) * 100.0)
 }
 
-fn guru_verdict(score: f64) -> String {
+fn discipline_verdict(score: f64) -> String {
     if score >= 80.0 {
         "HIGH CONVICTION"
     } else if score >= 60.0 {
@@ -1515,11 +1347,11 @@ mod tests {
     use crate::stress_scenarios::generate_stress_scenario_candles;
 
     #[test]
-    fn test_investor_dossier_and_six_masters_council() {
+    fn test_investor_dossier_and_pure_factor_disciplines() {
         let candles =
             generate_stress_scenario_candles("STRESS-REGIME", "1d", 260, 42, 1_750_000_000);
         let fund = FundamentalSnapshot {
-            symbol: "NVDA".to_string(),
+            symbol: "TEST_ASSET".to_string(),
             trailing_pe: Some(18.5),
             forward_pe: Some(13.2),
             trailing_eps: Some(9.30),
@@ -1531,21 +1363,17 @@ mod tests {
             ..Default::default()
         };
         let news = vec![NewsArticleInput {
-            title: "Company beats quarterly growth estimates and raises guidance".to_string(),
-            summary: "Strong enterprise demand drives record profit.".to_string(),
-            source: "CNBC".to_string(),
+            title: "Issuer beats quarterly growth estimates and raises guidance".to_string(),
+            summary: "Strong demand drives record profit.".to_string(),
+            source: "Live Feed".to_string(),
             published_at: "2026-12-28".to_string(),
-            url: "https://www.cnbc.com".to_string(),
+            url: "https://example.org".to_string(),
         }];
 
-        let dossier = build_investor_dossier("NVDA", &candles, &fund, &news);
+        let dossier = build_investor_dossier("TEST_ASSET", &candles, &fund, &news);
         assert_eq!(dossier.factor_grades.len(), 5);
-        assert_eq!(dossier.guru_council.len(), 6);
+        assert_eq!(dossier.factor_disciplines.len(), 6);
         assert!(dossier.implied_eps_growth_pct.unwrap_or(0.0) > 30.0);
         assert!(dossier.peg_ratio.unwrap_or(99.0) < 0.6);
-        assert!(dossier
-            .guru_council
-            .iter()
-            .any(|g| g.id == "mark_schmehl" && !g.signature_picks.is_empty()));
     }
 }
