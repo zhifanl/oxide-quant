@@ -42,7 +42,7 @@ jobs:
           test -f supabase/config.toml
           test -f supabase/functions/live-intel/index.ts
           ls -1 supabase/migrations/*.sql
-          deno check supabase/functions/live-intel/index.ts
+          deno check --config supabase/functions/live-intel/deno.json supabase/functions/live-intel/index.ts
 
       - name: Setup Supabase CLI
         if: ${{ github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && env.SUPABASE_ACCESS_TOKEN != '' }}
