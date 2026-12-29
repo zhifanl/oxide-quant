@@ -26,7 +26,7 @@ create table public.user_preferences (
   display_name text not null default '',
   theme text not null default 'dark' check (theme in ('dark', 'light')),
   colorblind_safe boolean not null default false,
-  default_symbol text not null default 'SPY',
+  default_symbol text not null default '',
   default_timeframe text not null default '1d' check (default_timeframe in ('15m', '1h', '1d')),
   default_strategy text not null default 'regime_ensemble',
   initial_capital numeric(14, 2) not null default 10000.00 check (initial_capital >= 100),
@@ -69,7 +69,7 @@ create table public.user_watchlists (
   id bigint generated always as identity primary key,
   user_id uuid not null default (auth.uid()) references auth.users(id) on delete cascade,
   name text not null check (char_length(trim(name)) between 1 and 80),
-  symbols text[] not null default array['SPY', 'QQQM', 'FXAIX', 'FKDNX', 'NVDA']::text[],
+  symbols text[] not null default '{}'::text[],
   is_active boolean not null default false,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -184,7 +184,7 @@ using ((select auth.uid()) = user_id);
 
 create table public.paper_broker_accounts (
   user_id uuid primary key default (auth.uid()) references auth.users(id) on delete cascade,
-  symbol text not null default 'BTC-USD',
+  symbol text not null default '',
   timeframe text not null default '1h',
   strategy_id text not null default 'regime_ensemble',
   cash numeric(14, 2) not null default 10000.00,

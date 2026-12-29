@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=4.1.2" />
   <script src="./vendor/lightweight-charts.standalone.production.js"></script>
   <script src="./vendor/supabase.min.js"></script>
 </head>
@@ -1934,15 +1934,35 @@
               <div class="card-header">
                 <div>
                   <h2 class="card-title">Named Watchlists</h2>
-                  <span class="card-subtitle">Synced to <code>public.user_watchlists</code> — click Activate to pin to top bar</span>
+                  <span class="card-subtitle">Synced to <code>public.user_watchlists</code> — build focused lists by single fund sponsor, sector, or theme</span>
                 </div>
+                <button type="button" class="btn-outline compact" id="btn-wl-stage-current" title="Copy currently pinned top-bar symbols into the watchlist builder">
+                  <span>Copy Active Bar</span>
+                </button>
               </div>
               <div class="form-grid-pad">
-                <div class="basket-add-row">
-                  <input type="text" id="input-new-wl-name" class="text-input" placeholder="List name (e.g. Growth Leaders, Core Funds)" maxlength="60" />
-                  <input type="text" id="input-new-wl-syms" class="text-input" placeholder="Comma-separated live symbols (leave blank to save current bar)" />
-                  <button type="button" class="btn-tonal" id="btn-create-watchlist">Save List</button>
+                <div class="wl-composer-box">
+                  <div class="basket-add-row">
+                    <input type="text" id="input-new-wl-name" class="text-input" placeholder="Watchlist name (e.g. Core Index ETFs, Income Funds, Semiconductors)" maxlength="60" />
+                    <button type="button" class="btn-primary compact" id="btn-create-watchlist">
+                      <svg class="icon-14"><use href="#ic-save"></use></svg>
+                      <span id="btn-create-wl-label">Save Watchlist</span>
+                    </button>
+                  </div>
+
+                  <div class="wl-search-wrap mt-8">
+                    <div class="basket-add-row">
+                      <input type="text" id="input-new-wl-search" class="text-input" placeholder="Search live ticker, company, or a single fund family to add..." autocomplete="off" />
+                      <button type="button" class="btn-tonal compact" id="btn-wl-add-top-matches" title="Add top live search results from this single query">
+                        <span>+ Top Matches</span>
+                      </button>
+                    </div>
+                    <div class="wl-suggestions-list" id="new-wl-suggestions" hidden></div>
+                  </div>
+
+                  <div class="basket-tags mt-8" id="new-wl-staged-chips"></div>
                 </div>
+
                 <div class="saved-list mt-12" id="saved-watchlists-container"></div>
               </div>
             </div>
@@ -2135,6 +2155,8 @@
         <button type="button" class="filter-pill" data-univ="Crypto Spot">Digital Assets (24/7)</button>
       </div>
 
+      <div class="cmd-subfilter-bar" id="cmd-live-sponsors-bar" hidden></div>
+
       <div class="cmd-results-meta">
         <span id="cmd-results-count">Querying live market registry...</span>
         <span>Type any ticker or company name for live global search · Click star to pin</span>
@@ -2217,6 +2239,6 @@
     </div>
   </div>
 
-  <script src="./app.js"></script>
+  <script src="./app.js?v=4.1.2"></script>
 </body>
 </html>

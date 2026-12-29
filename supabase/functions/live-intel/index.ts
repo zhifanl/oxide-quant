@@ -183,6 +183,42 @@ async function cnbcBatchQuotes(symbols: string[]): Promise<Map<string, Record<st
   return out;
 }
 
+function extractLiveSponsorLabel(companyName: string, isFund: boolean, isEtf: boolean, exchange: string): string {
+  if (!isFund && !isEtf) return exchange;
+  const tokens = companyName.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return isFund ? "Open-End Mutual Fund" : `${exchange} ETF`;
+
+  const genericProductWords = new Set([
+    "INDEX", "TOTAL", "CORE", "GROWTH", "VALUE", "SELECT", "GLOBAL", "INTERNATIONAL",
+    "INTL", "US", "U.S.", "EMERGING", "LARGE", "MID", "SMALL", "SHORT", "LONG",
+    "ULTRA", "HIGH", "LOW", "DIVIDEND", "INCOME", "BOND", "TREASURY", "GOLD", "SILVER",
+    "STRATEGIC", "BALANCED", "TARGET", "RETIREMENT", "500", "S&P", "NASDAQ", "RUSSELL",
+    "EQUITY", "STOCK", "MARKET", "FUND", "ETF", "TRUST", "SHARES", "PORTFOLIO",
+  ]);
+
+  const brandParts: string[] = [tokens[0]];
+  if (
+    tokens.length > 1 &&
+    (tokens[0].endsWith(".") || tokens[0].length <= 2) &&
+    !genericProductWords.has(tokens[1].toUpperCase())
+  ) {
+    brandParts.push(tokens[1]);
+    if (
+      tokens.length > 2 &&
+      tokens[1].length <= 4 &&
+      !genericProductWords.has(tokens[2].toUpperCase())
+    ) {
+      brandParts.push(tokens[2]);
+    }
+  }
+
+  const brand = brandParts.join(" ").replace(/[,.:;]+$/, "").trim();
+  if (!brand || genericProductWords.has(brand.toUpperCase())) {
+    return isFund ? "Open-End Mutual Fund" : `${exchange} ETF`;
+  }
+  return isFund ? `${brand} · Mutual Fund` : `${brand} · ETF`;
+}
+
 function mapSymbologyItem(item: Record<string, string>) {
   const sym = String(item.symbolName ?? "").trim().toUpperCase();
   const name = String(item.companyName ?? "").trim();
@@ -190,11 +226,12 @@ function mapSymbologyItem(item: Record<string, string>) {
   const exchange = String(item.exchangeName ?? "US Market").trim();
   const isFund = issueType === "FUND" || (sym.length === 5 && sym.endsWith("X"));
   const isEtf = issueType === "ETF";
+  const sponsorLabel = extractLiveSponsorLabel(name, isFund, isEtf, exchange);
   return {
     symbol: sym,
     name: name || sym,
     universe: isFund ? "Mutual Funds" : isEtf ? "Passive ETFs" : exchange,
-    issuer_or_industry: isFund ? "Open-End Mutual Fund" : isEtf ? `${exchange} ETF` : exchange,
+    issuer_or_industry: sponsorLabel,
     sector: isFund ? "mutual_fund" : isEtf ? "passive_etf" : "listed_equity",
     sector_label: isFund ? "Mutual Funds" : isEtf ? "Exchange-Traded Funds" : exchange,
     provider: "CNBC Live Symbology & Adjusted Feed",

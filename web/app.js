@@ -47,8 +47,19 @@
     }
   }
 
+  try {
+    localStorage.removeItem("oxide_watchlist_v3");
+    localStorage.removeItem("oxide_named_watchlists_v3");
+  } catch (_) {}
+
   const savedWatchlist = loadJsonStorage("oxide_watchlist_v4_live", []);
   const savedExpMode = localStorage.getItem("oxide_exp_mode_v4");
+  const rawSavedWatchlists = loadJsonStorage("oxide_named_watchlists_v4_live", []);
+  const cleanSavedWatchlists = Array.isArray(rawSavedWatchlists)
+    ? rawSavedWatchlists.filter(
+        (w) => w && w.id !== "local-core" && w.id !== "local-funds"
+      )
+    : [];
 
   const state = {
     runtimeMode: "detecting", // "server" | "wasm"
@@ -71,6 +82,12 @@
     active13fReport: null,
     loading13f: false,
 
+    // Interactive Named Watchlist Composer state
+    stagedWatchlistSymbols: [],
+    editingWatchlistId: null,
+    wlSuggestions: [],
+    wlSearchDebounceTimer: null,
+
     // Progressive Experience Mode: "investor" (default) | "advanced" | "quant"
     experienceMode:
       savedExpMode === "advanced" || savedExpMode === "quant" ? savedExpMode : "investor",
@@ -82,7 +99,7 @@
     otpSentToEmail: "",
     pendingSignup: null, // { email, password, lastAutoCheckAt }
     authUrlNotice: null, // { message, kind }
-    savedWatchlists: loadJsonStorage("oxide_named_watchlists_v4_live", []),
+    savedWatchlists: cleanSavedWatchlists,
     savedStrategies: loadJsonStorage("oxide_saved_strategies_v3", []),
     savedPortfolios: loadJsonStorage("oxide_saved_portfolios_v3", []),
 
@@ -136,6 +153,7 @@
     // Command modal state
     commandTarget: "primary",
     cmdUniverseFilter: "ALL",
+    cmdLiveSponsorFilter: "ALL",
     cmdSearchQuery: "",
 
     // Screener state
@@ -2197,19 +2215,169 @@
     renderWorkspaceLibraryUI();
   }
 
+  function renderStagedWatchlistChips() {
+    const wrap = $("new-wl-staged-chips");
+    if (!wrap) return;
+    if (state.stagedWatchlistSymbols.length === 0) {
+      wrap.innerHTML = `<span class="card-subtitle">No staged symbols yet — search live securities above or click "Copy Active Bar".</span>`;
+      return;
+    }
+    wrap.innerHTML = "";
+    for (const sym of state.stagedWatchlistSymbols) {
+      const meta = getInstrumentMeta(sym);
+      const chip = document.createElement("div");
+      chip.className = "basket-tag";
+      chip.innerHTML = `
+        <strong>${escapeHtml(sym)}</strong>
+        <span>${escapeHtml(meta.issuer_or_industry || meta.universe)}</span>
+        <button type="button" class="basket-remove" title="Remove ${escapeHtml(sym)}">
+          <svg class="icon-13"><use href="#ic-close"></use></svg>
+        </button>
+      `;
+      chip.querySelector(".basket-remove").addEventListener("click", () => {
+        state.stagedWatchlistSymbols = state.stagedWatchlistSymbols.filter((s) => s !== sym);
+        renderStagedWatchlistChips();
+      });
+      wrap.appendChild(chip);
+    }
+  }
+
+  function stageSymbolIntoWatchlistComposer(sym) {
+    const upper = String(sym || "").trim().toUpperCase();
+    if (!upper) return;
+    if (!state.stagedWatchlistSymbols.includes(upper)) {
+      state.stagedWatchlistSymbols.push(upper);
+    }
+    renderStagedWatchlistChips();
+  }
+
+  function scheduleWatchlistComposerSearch(rawQuery) {
+    if (state.wlSearchDebounceTimer) clearTimeout(state.wlSearchDebounceTimer);
+    const q = rawQuery.trim();
+    const sugBox = $("new-wl-suggestions");
+    if (!sugBox) return;
+    if (!q) {
+      state.wlSuggestions = [];
+      sugBox.hidden = true;
+      sugBox.innerHTML = "";
+      return;
+    }
+    state.wlSearchDebounceTimer = setTimeout(async () => {
+      try {
+        const resp = await fetch(`${LIVE_INTEL_URL}?action=search&q=${encodeURIComponent(q)}`);
+        if (!resp.ok) return;
+        const json = await resp.json();
+        const items = Array.isArray(json.results) ? json.results : [];
+        for (const it of items) {
+          if (it.symbol) state.instrumentMap.set(it.symbol.toUpperCase(), it);
+        }
+        state.wlSuggestions = items;
+        if (items.length === 0) {
+          sugBox.hidden = true;
+          return;
+        }
+        sugBox.hidden = false;
+        sugBox.innerHTML = "";
+        for (const it of items.slice(0, 12)) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "wl-sug-item";
+          btn.innerHTML = `
+            <div class="wl-sug-left">
+              <strong>${escapeHtml(it.symbol)}</strong>
+              <span>${escapeHtml(it.name)}</span>
+            </div>
+            <span class="wl-sug-tag">${escapeHtml(it.issuer_or_industry || it.universe)}</span>
+          `;
+          btn.addEventListener("click", () => {
+            stageSymbolIntoWatchlistComposer(it.symbol);
+            $("input-new-wl-search").value = "";
+            sugBox.hidden = true;
+          });
+          sugBox.appendChild(btn);
+        }
+      } catch (_) {}
+    }, 220);
+  }
+
+  async function addTopLiveMatchesToWatchlistComposer() {
+    const q = ($("input-new-wl-search")?.value || "").trim();
+    if (!q) {
+      showToast("Type a ticker, sector, or single fund sponsor first");
+      return;
+    }
+    let matches = state.wlSuggestions;
+    if (!matches || matches.length === 0) {
+      try {
+        const resp = await fetch(`${LIVE_INTEL_URL}?action=search&q=${encodeURIComponent(q)}`);
+        if (resp.ok) {
+          const json = await resp.json();
+          matches = Array.isArray(json.results) ? json.results : [];
+        }
+      } catch (_) {}
+    }
+    if (!matches || matches.length === 0) {
+      stageSymbolIntoWatchlistComposer(q);
+      return;
+    }
+    // Keep single-sponsor coherence when user searches a fund sponsor
+    const qLower = q.toLowerCase();
+    const nameMatched = matches.filter((m) => String(m.name || "").toLowerCase().includes(qLower));
+    const chosen = (nameMatched.length >= 2 ? nameMatched : matches).slice(0, 8);
+    for (const item of chosen) {
+      if (item.symbol) {
+        state.instrumentMap.set(item.symbol.toUpperCase(), item);
+        stageSymbolIntoWatchlistComposer(item.symbol);
+      }
+    }
+    if (!$("input-new-wl-name").value.trim()) {
+      $("input-new-wl-name").value = q;
+    }
+    $("input-new-wl-search").value = "";
+    if ($("new-wl-suggestions")) $("new-wl-suggestions").hidden = true;
+    showToast(`Staged ${chosen.length} live matches for "${q}"`);
+  }
+
   async function createNamedWatchlist() {
     const rawName =
       $("input-new-wl-name").value.trim() || `Watchlist ${state.savedWatchlists.length + 1}`;
-    const rawSyms = $("input-new-wl-syms").value.trim();
-    const symbols = rawSyms
-      ? rawSyms
-          .split(",")
-          .map((s) => s.trim().toUpperCase())
-          .filter(Boolean)
-      : [...state.watchlist];
+    const typedDirect = ($("input-new-wl-search")?.value || "").trim().toUpperCase();
+    if (state.stagedWatchlistSymbols.length === 0 && typedDirect && /^[A-Z.\-]{1,10}$/.test(typedDirect)) {
+      stageSymbolIntoWatchlistComposer(typedDirect);
+    }
+    const symbols =
+      state.stagedWatchlistSymbols.length > 0
+        ? [...state.stagedWatchlistSymbols]
+        : [...state.watchlist];
     if (symbols.length === 0) return;
 
-    if (state.sb && state.user) {
+    if (state.editingWatchlistId != null) {
+      const targetId = state.editingWatchlistId;
+      if (state.sb && state.user && typeof targetId === "number") {
+        const { data, error } = await state.sb
+          .from("user_watchlists")
+          .update({ name: rawName, symbols, is_active: true })
+          .eq("id", targetId)
+          .select("*")
+          .single();
+        if (error) {
+          showToast(`Watchlist update error: ${error.message}`);
+          return;
+        }
+        state.savedWatchlists = state.savedWatchlists.map((w) => (w.id === targetId ? data : w));
+      } else {
+        state.savedWatchlists = state.savedWatchlists.map((w) =>
+          w.id === targetId ? { ...w, name: rawName, symbols, is_active: true } : w
+        );
+        localStorage.setItem(
+          "oxide_named_watchlists_v4_live",
+          JSON.stringify(state.savedWatchlists)
+        );
+      }
+      state.editingWatchlistId = null;
+      if ($("btn-create-wl-label")) $("btn-create-wl-label").textContent = "Save Watchlist";
+      showToast(`Updated watchlist "${rawName}"`);
+    } else if (state.sb && state.user) {
       const { data, error } = await state.sb
         .from("user_watchlists")
         .insert({
@@ -2239,7 +2407,11 @@
     }
 
     $("input-new-wl-name").value = "";
-    $("input-new-wl-syms").value = "";
+    if ($("input-new-wl-search")) $("input-new-wl-search").value = "";
+    if ($("new-wl-suggestions")) $("new-wl-suggestions").hidden = true;
+    state.stagedWatchlistSymbols = [];
+    renderStagedWatchlistChips();
+
     state.watchlist = symbols;
     state.activeWatchlistName = rawName.toUpperCase();
     localStorage.setItem("oxide_watchlist_v4_live", JSON.stringify(state.watchlist));
@@ -2281,10 +2453,11 @@
   }
 
   function renderWorkspaceLibraryUI() {
+    renderStagedWatchlistChips();
     const wlWrap = $("saved-watchlists-container");
     if (wlWrap) {
       if (state.savedWatchlists.length === 0) {
-        wlWrap.innerHTML = `<div class="empty-cell">No saved watchlists yet.</div>`;
+        wlWrap.innerHTML = `<div class="empty-cell">No custom watchlists saved yet. Search a live symbol, sector, or single fund sponsor above to create a focused watchlist.</div>`;
       } else {
         wlWrap.innerHTML = "";
         for (const wl of state.savedWatchlists) {
@@ -2297,6 +2470,7 @@
             </div>
             <div class="saved-wl-actions">
               <button type="button" class="btn-tonal xs btn-act-wl">Activate</button>
+              <button type="button" class="btn-outline xs btn-edit-wl">Edit</button>
               <button type="button" class="icon-btn xs btn-del-wl" title="Delete watchlist">
                 <svg class="icon-13"><use href="#ic-trash"></use></svg>
               </button>
@@ -2309,12 +2483,28 @@
             renderWatchlistBar();
             showToast(`Activated watchlist: ${wl.name}`);
           });
+          row.querySelector(".btn-edit-wl").addEventListener("click", () => {
+            state.editingWatchlistId = wl.id;
+            $("input-new-wl-name").value = wl.name || "";
+            state.stagedWatchlistSymbols = [...(wl.symbols || [])];
+            if ($("btn-create-wl-label")) $("btn-create-wl-label").textContent = "Update Watchlist";
+            renderStagedWatchlistChips();
+          });
           row.querySelector(".btn-del-wl").addEventListener("click", async () => {
             if (state.sb && state.user && typeof wl.id === "number") {
               await state.sb.from("user_watchlists").delete().eq("id", wl.id);
             }
             state.savedWatchlists = state.savedWatchlists.filter((x) => x.id !== wl.id);
             localStorage.setItem("oxide_named_watchlists_v4_live", JSON.stringify(state.savedWatchlists));
+            if (state.activeWatchlistName === String(wl.name || "").toUpperCase()) {
+              const fallbackWl = state.savedWatchlists[0];
+              state.watchlist = fallbackWl?.symbols?.length
+                ? [...fallbackWl.symbols]
+                : [...(state.liveUniverse?.default_watchlist || [])];
+              state.activeWatchlistName = fallbackWl ? fallbackWl.name.toUpperCase() : "LIVE WATCHLIST";
+              localStorage.setItem("oxide_watchlist_v4_live", JSON.stringify(state.watchlist));
+              renderWatchlistBar();
+            }
             renderWorkspaceLibraryUI();
           });
           wlWrap.appendChild(row);
@@ -2700,7 +2890,7 @@
     } catch (_) {}
 
     const [wasmMod, liveUni] = await Promise.all([
-      import(`${ASSET_PREFIX}pkg/oxide_wasm.js`),
+      import(`${ASSET_PREFIX}pkg/oxide_wasm.js?v=4.1.2`),
       liveUniPromise,
     ]);
     await wasmMod.default();
@@ -3283,9 +3473,17 @@
     }, 220);
   }
 
+  function extractDynamicSponsorKey(inst) {
+    if (inst.sector !== "mutual_fund" && inst.sector !== "passive_etf") return null;
+    const raw = String(inst.issuer_or_industry || "").split("·")[0].trim();
+    if (!raw || raw.includes("Open-End") || raw.endsWith("ETF") || raw === "US Market") return null;
+    return raw;
+  }
+
   function renderCommandResults() {
     if (!state.catalog) return;
     const listEl = $("cmd-results-list");
+    const sponsorBar = $("cmd-live-sponsors-bar");
     const q = state.cmdSearchQuery.trim().toLowerCase();
     const univ = state.cmdUniverseFilter;
 
@@ -3297,7 +3495,7 @@
       if (!poolMap.has(inst.symbol)) poolMap.set(inst.symbol, inst);
     }
 
-    const filtered = Array.from(poolMap.values()).filter((inst) => {
+    const baseFiltered = Array.from(poolMap.values()).filter((inst) => {
       if (univ === "WATCHLIST" && !state.watchlist.includes(inst.symbol)) return false;
       if (univ === "ETF" && inst.sector !== "passive_etf") return false;
       if (univ === "MF" && inst.sector !== "mutual_fund") return false;
@@ -3310,6 +3508,43 @@
       }
       return true;
     });
+
+    // Dynamically extract distinct live fund/ETF sponsors so each fund family stands separately
+    const liveSponsors = Array.from(
+      new Set(baseFiltered.map(extractDynamicSponsorKey).filter(Boolean))
+    ).slice(0, 10);
+
+    if (sponsorBar) {
+      if ((univ === "MF" || univ === "ETF" || q.length > 0) && liveSponsors.length >= 2) {
+        if (state.cmdLiveSponsorFilter !== "ALL" && !liveSponsors.includes(state.cmdLiveSponsorFilter)) {
+          state.cmdLiveSponsorFilter = "ALL";
+        }
+        sponsorBar.hidden = false;
+        sponsorBar.innerHTML = `<span class="subfilter-label">Live Sponsor:</span>`;
+        for (const sp of ["ALL", ...liveSponsors]) {
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.className = `sub-chip ${state.cmdLiveSponsorFilter === sp ? "active" : ""}`;
+          chip.textContent = sp === "ALL" ? "All Sponsors" : sp;
+          chip.addEventListener("click", () => {
+            state.cmdLiveSponsorFilter = sp;
+            renderCommandResults();
+          });
+          sponsorBar.appendChild(chip);
+        }
+      } else {
+        state.cmdLiveSponsorFilter = "ALL";
+        sponsorBar.hidden = true;
+        sponsorBar.innerHTML = "";
+      }
+    }
+
+    const filtered =
+      state.cmdLiveSponsorFilter === "ALL"
+        ? baseFiltered
+        : baseFiltered.filter(
+            (inst) => extractDynamicSponsorKey(inst) === state.cmdLiveSponsorFilter
+          );
 
     const secTotal = state.liveUniverse?.total_sec_equities_indexed || poolMap.size;
     $("cmd-results-count").textContent = state.remoteSearchLoading
@@ -5630,6 +5865,7 @@
     document.querySelectorAll("#cmd-universe-tabs .filter-pill").forEach((pill) => {
       pill.addEventListener("click", () => {
         state.cmdUniverseFilter = pill.dataset.univ;
+        state.cmdLiveSponsorFilter = "ALL";
         document.querySelectorAll("#cmd-universe-tabs .filter-pill").forEach((p) => p.classList.toggle("active", p === pill));
         renderCommandResults();
       });
@@ -5733,11 +5969,33 @@
 
     $("btn-run-primary").addEventListener("click", runBacktest);
 
-    // Cloud Save Buttons
+    // Cloud Save & Named Watchlist Composer Buttons
     $("btn-save-strategy-cloud").addEventListener("click", saveStrategySnapshot);
     $("btn-save-portfolio-cloud").addEventListener("click", savePortfolioSnapshot);
     $("btn-save-preferences").addEventListener("click", savePreferencesToCloudOrLocal);
     $("btn-create-watchlist").addEventListener("click", createNamedWatchlist);
+    $("btn-wl-stage-current")?.addEventListener("click", () => {
+      state.stagedWatchlistSymbols = [...state.watchlist];
+      renderStagedWatchlistChips();
+      showToast(`Staged ${state.watchlist.length} active top-bar symbols`);
+    });
+    $("input-new-wl-search")?.addEventListener("input", (e) => {
+      scheduleWatchlistComposerSearch(e.target.value);
+    });
+    $("input-new-wl-search")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const typed = e.target.value.trim().toUpperCase();
+        if (state.wlSuggestions.length > 0 && state.wlSuggestions[0].symbol === typed) {
+          stageSymbolIntoWatchlistComposer(typed);
+          e.target.value = "";
+          if ($("new-wl-suggestions")) $("new-wl-suggestions").hidden = true;
+        } else {
+          addTopLiveMatchesToWatchlistComposer();
+        }
+      }
+    });
+    $("btn-wl-add-top-matches")?.addEventListener("click", addTopLiveMatchesToWatchlistComposer);
     $("btn-live-sync-cloud").addEventListener("click", syncPaperBrokerToCloud);
 
     // Panels & Chart Layers Popovers
