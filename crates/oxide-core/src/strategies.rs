@@ -43,7 +43,7 @@ pub fn strategy_catalog() -> Vec<StrategyMetadata> {
             entry_rule: "Enter at T+1 Open when Close breaks above prior N-bar Donchian High with healthy RSI momentum (50 < RSI < 78).",
             exit_rule: "Exit when Close drops below the Donchian Channel Midline or hits the ratcheting ATR trailing stop.",
             expected_profile: "Win Rate 38-52% | Captures Fat-Tail Asymmetric Breakouts",
-            ideal_regime: "Breakout Expansions (NVDA, BTC, Momentum Leaders)",
+            ideal_regime: "Breakout Expansions (High-Momentum Equities & Digital Assets)",
         },
         StrategyMetadata {
             id: StrategyId::MacdSqueeze,

@@ -46,8 +46,8 @@ fi
 
 rm -rf dist
 mkdir -p dist/pkg
-cp web/index.html web/404.html web/styles.css web/app.js web/favicon.png web/apple-touch-icon.png web/site.webmanifest dist/
-cp -r web/vendor web/assets dist/
+cp web/index.html web/404.html web/styles.css web/favicon.png web/apple-touch-icon.png web/site.webmanifest dist/
+cp -r web/src web/vendor web/assets dist/
 touch dist/.nojekyll
 
 wasm-bindgen \

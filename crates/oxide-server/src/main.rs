@@ -1,7 +1,7 @@
 mod market_provider;
 
 use axum::{
-    extract::State,
+    extract::{Path, State},
     http::{header, StatusCode},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
@@ -46,7 +46,6 @@ use tower_http::cors::CorsLayer;
 
 const INDEX_HTML_EMBED: &str = include_str!("../../../web/index.html");
 const STYLES_CSS_EMBED: &str = include_str!("../../../web/styles.css");
-const APP_JS_EMBED: &str = include_str!("../../../web/app.js");
 const LWC_JS_EMBED: &str =
     include_str!("../../../web/vendor/lightweight-charts.standalone.production.js");
 const SUPABASE_JS_EMBED: &str = include_str!("../../../web/vendor/supabase.min.js");
@@ -287,22 +286,22 @@ async fn main() {
         // Multi-Page SPA Routes (Investor Hub, Live Institutional 13F Hub, Advanced Mode & Pure Quant Lab)
         .route("/", get(serve_index))
         .route("/investor", get(serve_index))
-        .route("/investor/{symbol}", get(serve_index))
+        .route("/investor/:symbol", get(serve_index))
         .route("/masters", get(serve_index))
         .route("/institutions", get(serve_index))
         .route("/ideas", get(serve_index))
         .route("/screener", get(serve_index))
         .route("/terminal", get(serve_index))
-        .route("/terminal/{symbol}", get(serve_index))
+        .route("/terminal/:symbol", get(serve_index))
         .route("/portfolio", get(serve_index))
         .route("/research", get(serve_index))
         .route("/broker", get(serve_index))
         .route("/workspace", get(serve_index))
         .route("/audit", get(serve_index))
         .route("/auth", get(serve_index))
-        // Static Assets & Vendored Bundles
+        // Static Assets, Modular ES Sources & Vendored Bundles
         .route("/styles.css", get(serve_css))
-        .route("/app.js", get(serve_js))
+        .route("/src/*path", get(serve_src_module))
         .route("/favicon.png", get(serve_favicon_png))
         .route("/favicon.ico", get(serve_favicon_png))
         .route("/apple-touch-icon.png", get(serve_apple_icon_png))
@@ -497,18 +496,72 @@ async fn serve_css() -> Response {
     ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], css).into_response()
 }
 
-async fn serve_js() -> Response {
-    let js = tokio::fs::read_to_string("web/app.js")
-        .await
-        .unwrap_or_else(|_| APP_JS_EMBED.to_string());
-    (
-        [(
-            header::CONTENT_TYPE,
-            "application/javascript; charset=utf-8",
-        )],
-        js,
-    )
-        .into_response()
+fn embedded_src_module(rel: &str) -> Option<&'static str> {
+    match rel {
+        "main.js" => Some(include_str!("../../../web/src/main.js")),
+        "router.js" => Some(include_str!("../../../web/src/router.js")),
+        "store.js" => Some(include_str!("../../../web/src/store.js")),
+        "utils/format.js" => Some(include_str!("../../../web/src/utils/format.js")),
+        "services/liveIntel.js" => Some(include_str!("../../../web/src/services/liveIntel.js")),
+        "services/engine.js" => Some(include_str!("../../../web/src/services/engine.js")),
+        "services/cloudSync.js" => Some(include_str!("../../../web/src/services/cloudSync.js")),
+        "charts/theme.js" => Some(include_str!("../../../web/src/charts/theme.js")),
+        "charts/gestures.js" => Some(include_str!("../../../web/src/charts/gestures.js")),
+        "charts/canvases.js" => Some(include_str!("../../../web/src/charts/canvases.js")),
+        "charts/terminalCharts.js" => {
+            Some(include_str!("../../../web/src/charts/terminalCharts.js"))
+        }
+        "components/shell.js" => Some(include_str!("../../../web/src/components/shell.js")),
+        "components/commandModal.js" => {
+            Some(include_str!("../../../web/src/components/commandModal.js"))
+        }
+        "components/parameterRail.js" => {
+            Some(include_str!("../../../web/src/components/parameterRail.js"))
+        }
+        "pages/investorPage.js" => Some(include_str!("../../../web/src/pages/investorPage.js")),
+        "pages/institutionsPage.js" => {
+            Some(include_str!("../../../web/src/pages/institutionsPage.js"))
+        }
+        "pages/ideasPage.js" => Some(include_str!("../../../web/src/pages/ideasPage.js")),
+        "pages/screenerPage.js" => Some(include_str!("../../../web/src/pages/screenerPage.js")),
+        "pages/portfolioPage.js" => Some(include_str!("../../../web/src/pages/portfolioPage.js")),
+        "pages/terminalPage.js" => Some(include_str!("../../../web/src/pages/terminalPage.js")),
+        "pages/researchPage.js" => Some(include_str!("../../../web/src/pages/researchPage.js")),
+        "pages/brokerPage.js" => Some(include_str!("../../../web/src/pages/brokerPage.js")),
+        "pages/workspacePage.js" => Some(include_str!("../../../web/src/pages/workspacePage.js")),
+        "pages/auditPage.js" => Some(include_str!("../../../web/src/pages/auditPage.js")),
+        "pages/authPage.js" => Some(include_str!("../../../web/src/pages/authPage.js")),
+        _ => None,
+    }
+}
+
+async fn serve_src_module(Path(path): Path<String>) -> Response {
+    let clean = path.trim_start_matches('/');
+    if clean.is_empty() || clean.contains("..") || !clean.ends_with(".js") {
+        return (StatusCode::NOT_FOUND, "Module not found").into_response();
+    }
+    let disk_path = format!("web/src/{clean}");
+    if let Ok(js) = tokio::fs::read_to_string(&disk_path).await {
+        return (
+            [(
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            )],
+            js,
+        )
+            .into_response();
+    }
+    if let Some(embedded) = embedded_src_module(clean) {
+        return (
+            [(
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            )],
+            embedded,
+        )
+            .into_response();
+    }
+    (StatusCode::NOT_FOUND, "Module not found").into_response()
 }
 
 async fn serve_lwc_js() -> Response {

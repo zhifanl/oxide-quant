@@ -1,0 +1,263 @@
+export const SUPABASE_URL = "https://ocelzaeagahhwmreothi.supabase.co";
+export const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_TKJzWZz4-zj-gJlORJLEcA_nPpWbArB";
+export const LIVE_INTEL_URL = `${SUPABASE_URL}/functions/v1/live-intel`;
+
+export const IS_GH_PAGES =
+  window.location.pathname === "/oxide-quant" ||
+  window.location.pathname.startsWith("/oxide-quant/");
+export const APP_BASE = IS_GH_PAGES ? "/oxide-quant" : "";
+export const ASSET_PREFIX = IS_GH_PAGES ? "/oxide-quant/" : "/";
+
+export const DEFAULT_PANELS = {
+  kpis: true,
+  price: true,
+  equity: true,
+  heatmap: true,
+  blotter: true,
+};
+
+export const DEFAULT_LAYERS = {
+  emaFast: true,
+  emaSlow: true,
+  smaRegime: false,
+  bollinger: true,
+  donchian: false,
+  markers: true,
+  oosSplit: true,
+};
+
+export const DEFAULT_SUBPANES = {
+  volume: true,
+  rsi: true,
+  macd: false,
+  adxAtr: false,
+};
+
+export const STRAT_COLORS = {
+  regime_ensemble: "#22c55e",
+  ema_regime: "#5b8def",
+  bb_rsi_reversion: "#a78bfa",
+  donchian_turtle: "#f59e0b",
+  macd_squeeze: "#ec4899",
+};
+
+export const SIZING_LABELS = {
+  atr_risk_parity: "ATR Risk Parity",
+  volatility_target: "Vol Target",
+  half_kelly: "Half-Kelly",
+};
+
+export const ALLOC_LABELS = {
+  max_sharpe: "Markowitz Max-Sharpe",
+  min_variance: "Global Min-Variance",
+  inverse_volatility: "Inverse-Vol Risk Parity",
+  momentum_tilted: "Momentum Risk Parity",
+  equal_weight: "Equal Weight (1/N)",
+  strategy_overlay: "Strategy Sleeve Overlay",
+};
+
+export function loadJsonStorage(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed != null ? parsed : fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+export function saveJsonStorage(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (_) {}
+}
+
+// Purge legacy hardcoded v3 keys if present
+try {
+  localStorage.removeItem("oxide_watchlist_v3");
+  localStorage.removeItem("oxide_named_watchlists_v3");
+} catch (_) {}
+
+const savedWatchlist = loadJsonStorage("oxide_watchlist_v4_live", []);
+const savedExpMode = localStorage.getItem("oxide_exp_mode_v4");
+const savedPrefs = loadJsonStorage("oxide_prefs_v3", null);
+const rawSavedWatchlists = loadJsonStorage("oxide_named_watchlists_v4_live", []);
+const cleanSavedWatchlists = Array.isArray(rawSavedWatchlists)
+  ? rawSavedWatchlists.filter((w) => w && w.id !== "local-core" && w.id !== "local-funds")
+  : [];
+
+export const state = {
+  runtimeMode: "detecting", // "server" | "wasm"
+  wasm: null,
+  wasmBroker: null,
+  wasmCandleCache: new Map(),
+  wasmFundCache: new Map(),
+  wasmNewsCache: new Map(),
+  wasmLiveLoopTimer: null,
+  serverPollTimer: null,
+
+  // Live market universe & SEC 13F state
+  liveUniverse: null,
+  remoteSearchResults: [],
+  remoteSearchLoading: false,
+  searchDebounceTimer: null,
+  discoveredInstitutions: [],
+  trackedInstitutions: loadJsonStorage("oxide_tracked_13f_v4", []),
+  selectedInstitutionCik: "",
+  active13fReport: null,
+  loading13f: false,
+
+  // Watchlist composer state
+  stagedWatchlistSymbols: [],
+  editingWatchlistId: null,
+  wlSuggestions: [],
+  wlSearchDebounceTimer: null,
+
+  // Progressive Experience Mode: "investor" | "advanced" | "quant"
+  experienceMode:
+    savedExpMode === "advanced" || savedExpMode === "quant" ? savedExpMode : "investor",
+
+  // Supabase Auth & Cloud Persistence
+  sb: null,
+  user: null,
+  authTabMode: "signin",
+  otpSentToEmail: "",
+  pendingSignup: null,
+  authUrlNotice: null,
+  displayName: savedPrefs?.display_name || "",
+  defaultStartupSymbol: savedPrefs?.default_symbol || "",
+  savedWatchlists: cleanSavedWatchlists,
+  savedStrategies: loadJsonStorage("oxide_saved_strategies_v3", []),
+  savedPortfolios: loadJsonStorage("oxide_saved_portfolios_v3", []),
+
+  // Routing & Layout
+  activeRoute: "investor",
+  railCollapsed: false,
+  theme: localStorage.getItem("oxide_theme_v3") || "dark",
+  colorblindSafe: Boolean(savedPrefs?.colorblind_safe),
+  equityLogScale: false,
+
+  catalog: null,
+  instrumentMap: new Map(),
+
+  // Active Quant Parameters (stored in state so pages mount/unmount cleanly)
+  symbol: "",
+  timeframe: savedPrefs?.default_timeframe || "1d",
+  limit: 400,
+  seed: null,
+  customCandles: null,
+  customSource: null,
+  twelveDataKey: localStorage.getItem("oxide_td_api_key") || "",
+  strategyId: savedPrefs?.default_strategy || "regime_ensemble",
+  params: {
+    fast_ema_period: 20,
+    slow_ema_period: 50,
+    macro_sma_period: 120,
+    rsi_period: 14,
+    rsi_oversold: 34,
+    rsi_overbought: 68,
+    bollinger_period: 20,
+    bollinger_std_dev: 2.0,
+    donchian_period: 20,
+    adx_period: 14,
+    adx_trend_threshold: 23,
+  },
+  risk: {
+    initial_capital: Number(savedPrefs?.initial_capital) || 10000,
+    risk_per_trade_pct: Number(savedPrefs?.risk_per_trade_pct) || 2.0,
+    max_position_pct: 95.0,
+    atr_period: 14,
+    atr_stop_multiplier: 2.8,
+    take_profit_atr_multiplier: 5.0,
+    commission_bps: Number(savedPrefs?.commission_bps ?? 4),
+    risk_free_rate_pct: 3.5,
+    max_drawdown_circuit_breaker_pct: 22.0,
+    position_sizing_mode: savedPrefs?.position_sizing_mode || "atr_risk_parity",
+    target_volatility_pct: Number(savedPrefs?.target_volatility_pct) || 15.0,
+  },
+  tradeFilter: "all",
+
+  // Dossier & Factor Disciplines
+  investorDossier: null,
+  investorShowTrends: true,
+  investorChartRange: "1Y",
+  selectedDisciplineId: "quality_moat",
+  portfolioDisciplineVerdicts: null,
+
+  watchlist: Array.isArray(savedWatchlist) ? savedWatchlist : [],
+  activeWatchlistName: "LIVE WATCHLIST",
+
+  visiblePanels: {
+    ...DEFAULT_PANELS,
+    ...loadJsonStorage("oxide_visible_panels_v3", DEFAULT_PANELS),
+  },
+  chartLayers: {
+    ...DEFAULT_LAYERS,
+    ...loadJsonStorage("oxide_chart_layers_v3", DEFAULT_LAYERS),
+  },
+  chartSubpanes: {
+    ...DEFAULT_SUBPANES,
+    ...loadJsonStorage("oxide_chart_panes_v3", DEFAULT_SUBPANES),
+  },
+  chartDragMode: "zoom",
+
+  // Command Modal
+  commandTarget: "primary",
+  cmdUniverseFilter: "ALL",
+  cmdLiveSponsorFilter: "ALL",
+  cmdSearchQuery: "",
+
+  // Screener, Portfolio, Research & Broker Reports
+  screenerReport: null,
+  screenerUniverseFilter: "ALL",
+  screenerSignalFilter: "ALL",
+
+  portfolioSymbols: [],
+  portfolioMode: "inverse_volatility",
+  portfolioCadence: "monthly",
+  portfolioReport: null,
+
+  optimizerObjective: "sharpe_ratio",
+  optimizerReport: null,
+  arenaResult: null,
+  backtestResult: null,
+  validationReport: null,
+  liveSnapshot: null,
+
+  toastTimer: null,
+};
+
+const listeners = new Set();
+export function subscribeStore(fn) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+export function notifyStore(topic = "update") {
+  for (const fn of listeners) {
+    try {
+      fn(topic, state);
+    } catch (_) {}
+  }
+}
+
+export function buildRiskPayload() {
+  const fee = Number(state.risk.commission_bps);
+  return {
+    ...state.risk,
+    spread_bps: fee > 0 ? 1.5 : 0.0,
+    slippage_bps: fee > 0 ? 1.5 : 0.0,
+    market_impact_coeff: fee > 0 ? 12.0 : 0.0,
+  };
+}
+
+export function buildParamsPayload() {
+  const fast = Number(state.params.fast_ema_period);
+  const slow = Math.max(Number(state.params.slow_ema_period), fast + 5);
+  return {
+    ...state.params,
+    fast_ema_period: fast,
+    slow_ema_period: slow,
+  };
+}

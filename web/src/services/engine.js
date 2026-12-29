@@ -1,0 +1,560 @@
+import {
+  ASSET_PREFIX,
+  buildParamsPayload,
+  buildRiskPayload,
+  notifyStore,
+  state,
+} from "../store.js";
+import { $, isCryptoSymbol } from "../utils/format.js";
+import {
+  fetchLiveMarketUniverse,
+  fetchWasmFundamentals,
+  fetchWasmNews,
+  getInstrumentMeta,
+  hydrateStateFromLiveUniverse,
+  loadWasmMarketDataset,
+} from "./liveIntel.js";
+
+export async function initRuntimeEngine() {
+  const liveUniPromise = fetchLiveMarketUniverse();
+
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 1400);
+    const res = await fetch(`${ASSET_PREFIX}api/health`, { signal: ctrl.signal });
+    clearTimeout(timer);
+    if (res.ok) {
+      const health = await res.json();
+      if (health && health.status === "ok") {
+        state.runtimeMode = "server";
+        const badge = $("runtime-badge");
+        if (badge) {
+          badge.textContent = "NATIVE RUST";
+          badge.classList.remove("wasm");
+        }
+        const [catRes, valRes, liveUni] = await Promise.all([
+          fetch(`${ASSET_PREFIX}api/catalog`),
+          fetch(`${ASSET_PREFIX}api/validate`),
+          liveUniPromise,
+        ]);
+        state.catalog = await catRes.json();
+        state.validationReport = await valRes.json();
+        hydrateStateFromLiveUniverse(liveUni);
+        return;
+      }
+    }
+  } catch (_) {}
+
+  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=4.2.0", import.meta.url).href;
+  const [wasmMod, liveUni] = await Promise.all([
+    import(wasmEntryUrl),
+    liveUniPromise,
+  ]);
+  await wasmMod.default();
+  state.wasm = wasmMod;
+  state.runtimeMode = "wasm";
+
+  const badge = $("runtime-badge");
+  if (badge) {
+    badge.textContent = "RUST WASM";
+    badge.classList.add("wasm");
+  }
+
+  state.catalog = JSON.parse(wasmMod.wasm_catalog_json());
+  state.validationReport = JSON.parse(wasmMod.wasm_run_validation_suite_json());
+  hydrateStateFromLiveUniverse(liveUni);
+
+  const brokerInitSym =
+    state.catalog.instruments.find((i) => isCryptoSymbol(i.symbol))?.symbol ||
+    state.symbol ||
+    "STRESS-REGIME";
+  const liveInitDs = await loadWasmMarketDataset(brokerInitSym, "1h", 200);
+  state.wasmBroker = new wasmMod.WasmPaperBroker(
+    JSON.stringify({
+      symbol: liveInitDs.symbol,
+      timeframe: liveInitDs.timeframe,
+      data_source: liveInitDs.source,
+      candles: liveInitDs.candles,
+      strategy_id: state.strategyId,
+      params: buildParamsPayload(),
+      risk: buildRiskPayload(),
+    })
+  );
+  state.liveSnapshot = JSON.parse(state.wasmBroker.snapshot_json());
+}
+
+export async function executeInvestorDossier() {
+  let dossier;
+  if (state.runtimeMode === "server") {
+    const resp = await fetch(`${ASSET_PREFIX}api/investor/dossier`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        symbol: state.symbol,
+        limit: 320,
+        twelve_data_key: state.twelveDataKey || null,
+        custom_candles: state.customCandles,
+        custom_source: state.customSource,
+      }),
+    });
+    dossier = await resp.json();
+  } else {
+    const [ds, fundamentals, news] = await Promise.all([
+      state.customCandles && state.customCandles.length >= 30
+        ? Promise.resolve({
+            symbol: state.symbol,
+            source: state.customSource || "Imported OHLCV CSV (WASM)",
+            candles: state.customCandles,
+          })
+        : loadWasmMarketDataset(state.symbol, "1d", 320),
+      fetchWasmFundamentals(state.symbol),
+      fetchWasmNews(state.symbol),
+    ]);
+    dossier = JSON.parse(
+      state.wasm.wasm_build_investor_dossier_json(
+        JSON.stringify({
+          symbol: state.symbol,
+          data_source: ds.source,
+          candles: ds.candles,
+          fundamentals,
+          news,
+        })
+      )
+    );
+  }
+
+  state.investorDossier = dossier;
+  if ($("global-datasource")) {
+    $("global-datasource").textContent = `${dossier.data_source} (${dossier.candles.length} daily bars)`;
+  }
+  if ($("header-regime-val")) {
+    $("header-regime-val").textContent = dossier.regime_label || "Evaluated";
+  }
+  notifyStore("dossier");
+  return dossier;
+}
+
+export async function executeBacktest() {
+  const params = buildParamsPayload();
+  const risk = buildRiskPayload();
+  let resData;
+
+  if (state.runtimeMode === "server") {
+    const resp = await fetch(`${ASSET_PREFIX}api/backtest`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        symbol: state.symbol,
+        timeframe: state.timeframe,
+        limit: state.limit,
+        seed: state.seed,
+        twelve_data_key: state.twelveDataKey || null,
+        custom_candles: state.customCandles,
+        custom_source: state.customSource,
+        strategy_id: state.strategyId,
+        params,
+        risk,
+      }),
+    });
+    resData = await resp.json();
+  } else {
+    let candles = state.customCandles;
+    let source = state.customSource || "Imported OHLCV CSV (WASM)";
+    if (!candles || candles.length < 30) {
+      const ds = await loadWasmMarketDataset(state.symbol, state.timeframe, state.limit);
+      candles = ds.candles;
+      source = ds.source;
+    }
+    resData = JSON.parse(
+      state.wasm.wasm_run_backtest_json(
+        JSON.stringify({
+          symbol: state.symbol,
+          timeframe: state.timeframe,
+          data_source: source,
+          candles,
+          strategy_id: state.strategyId,
+          params,
+          risk,
+        })
+      )
+    );
+  }
+
+  state.backtestResult = resData;
+  if ($("global-datasource")) {
+    $("global-datasource").textContent = `${resData.data_source} (${resData.candles.length} bars)`;
+  }
+  const lastInd = resData.indicators?.[resData.indicators.length - 1];
+  if (lastInd && $("header-regime-val")) {
+    const regMap = {
+      trending_bull: "Trending Bull",
+      trending_bear: "Trending Bear",
+      ranging: "Mean-Reverting Range",
+      volatility_squeeze: "Volatility Squeeze",
+      high_volatility: "High-Vol Shock",
+    };
+    $("header-regime-val").textContent = regMap[lastInd.regime] || lastInd.regime;
+  }
+  notifyStore("backtest");
+  return resData;
+}
+
+export async function executeArenaComparison() {
+  const params = buildParamsPayload();
+  const risk = buildRiskPayload();
+  let cmp;
+
+  if (state.runtimeMode === "server") {
+    const resp = await fetch(`${ASSET_PREFIX}api/compare`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        symbol: state.symbol,
+        timeframe: state.timeframe,
+        limit: state.limit,
+        twelve_data_key: state.twelveDataKey || null,
+        custom_candles: state.customCandles,
+        custom_source: state.customSource,
+        params,
+        risk,
+      }),
+    });
+    cmp = await resp.json();
+  } else {
+    let candles = state.customCandles;
+    let source = state.customSource || "Imported OHLCV CSV";
+    if (!candles || candles.length < 30) {
+      const ds = await loadWasmMarketDataset(state.symbol, state.timeframe, state.limit);
+      candles = ds.candles;
+      source = ds.source;
+    }
+    cmp = JSON.parse(
+      state.wasm.wasm_compare_strategies_json(
+        JSON.stringify({
+          symbol: state.symbol,
+          timeframe: state.timeframe,
+          data_source: source,
+          candles,
+          params,
+          risk,
+        })
+      )
+    );
+  }
+  state.arenaResult = cmp;
+  notifyStore("arena");
+  return cmp;
+}
+
+export async function executeOptimizer() {
+  const params = buildParamsPayload();
+  const risk = buildRiskPayload();
+  let report;
+
+  if (state.runtimeMode === "server") {
+    const resp = await fetch(`${ASSET_PREFIX}api/optimize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        symbol: state.symbol,
+        timeframe: state.timeframe,
+        limit: state.limit,
+        twelve_data_key: state.twelveDataKey || null,
+        custom_candles: state.customCandles,
+        strategy_id: state.strategyId,
+        objective: state.optimizerObjective,
+        params,
+        risk,
+      }),
+    });
+    report = await resp.json();
+  } else {
+    let candles = state.customCandles;
+    if (!candles || candles.length < 50) {
+      const ds = await loadWasmMarketDataset(state.symbol, state.timeframe, state.limit);
+      candles = ds.candles;
+    }
+    report = JSON.parse(
+      state.wasm.wasm_optimize_strategy_json(
+        JSON.stringify({
+          symbol: state.symbol,
+          candles,
+          strategy_id: state.strategyId,
+          objective: state.optimizerObjective,
+          params,
+          risk,
+        })
+      )
+    );
+  }
+  state.optimizerReport = report;
+  notifyStore("optimizer");
+  return report;
+}
+
+export async function executeScreener() {
+  const params = buildParamsPayload();
+  const risk = buildRiskPayload();
+  let report;
+
+  if (state.runtimeMode === "server") {
+    const resp = await fetch(`${ASSET_PREFIX}api/screener`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        twelve_data_key: state.twelveDataKey || null,
+        strategy_id: state.strategyId,
+        params,
+        risk,
+      }),
+    });
+    report = await resp.json();
+  } else {
+    const syms =
+      state.liveUniverse?.screener_symbols?.length > 0
+        ? state.liveUniverse.screener_symbols.slice(0, 32)
+        : (state.catalog?.instruments || []).slice(0, 28).map((i) => i.symbol);
+    const datasets = await Promise.all(syms.map((sym) => loadWasmMarketDataset(sym, "1d", 160)));
+    const assets = datasets.map((ds) => {
+      const meta = getInstrumentMeta(ds.symbol);
+      return {
+        symbol: ds.symbol,
+        name: meta.name,
+        universe: meta.universe,
+        issuer_or_industry: meta.issuer_or_industry,
+        candles: ds.candles,
+      };
+    });
+    report = JSON.parse(
+      state.wasm.wasm_run_screener_json(
+        JSON.stringify({
+          assets,
+          strategy_id: state.strategyId,
+          params,
+          risk,
+        })
+      )
+    );
+  }
+
+  state.screenerReport = report;
+  notifyStore("screener");
+  return report;
+}
+
+export async function executePortfolio() {
+  if (state.portfolioSymbols.length < 2) return null;
+  const params = buildParamsPayload();
+  const risk = buildRiskPayload();
+  let report;
+
+  if (state.runtimeMode === "server") {
+    const resp = await fetch(`${ASSET_PREFIX}api/portfolio`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        symbols: state.portfolioSymbols,
+        limit: state.limit,
+        twelve_data_key: state.twelveDataKey || null,
+        allocation_mode: state.portfolioMode,
+        rebalance_cadence: state.portfolioCadence,
+        strategy_id: state.strategyId,
+        params,
+        risk,
+      }),
+    });
+    if (!resp.ok) throw new Error(await resp.text());
+    report = await resp.json();
+  } else {
+    const datasets = await Promise.all(
+      state.portfolioSymbols.map((sym) => loadWasmMarketDataset(sym, "1d", state.limit))
+    );
+    report = JSON.parse(
+      state.wasm.wasm_run_portfolio_json(
+        JSON.stringify({
+          assets: datasets.map((ds) => {
+            const meta = getInstrumentMeta(ds.symbol);
+            return {
+              symbol: ds.symbol,
+              name: meta.name,
+              universe: meta.universe,
+              issuer_or_industry: meta.issuer_or_industry,
+              candles: ds.candles,
+            };
+          }),
+          allocation_mode: state.portfolioMode,
+          rebalance_cadence: state.portfolioCadence,
+          strategy_id: state.strategyId,
+          params,
+          risk,
+        })
+      )
+    );
+  }
+
+  state.portfolioReport = report;
+  notifyStore("portfolio");
+  await executePortfolioDisciplines();
+  return report;
+}
+
+export async function executePortfolioDisciplines() {
+  if (!state.portfolioSymbols || state.portfolioSymbols.length === 0) return [];
+  const vol = state.portfolioReport?.metrics?.annualized_volatility_pct ?? 16.5;
+  const sharpe = state.portfolioReport?.metrics?.sharpe_ratio ?? 0.95;
+  const divBenefit = state.portfolioReport?.diversification_benefit_pct ?? 14.0;
+
+  let verdicts = [];
+  if (state.runtimeMode === "server") {
+    const resp = await fetch(`${ASSET_PREFIX}api/disciplines/portfolio`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        symbols: state.portfolioSymbols,
+        portfolio_vol_pct: vol,
+        portfolio_sharpe: sharpe,
+        diversification_benefit_pct: divBenefit,
+      }),
+    });
+    verdicts = await resp.json();
+  } else {
+    verdicts = JSON.parse(
+      state.wasm.wasm_evaluate_portfolio_disciplines_json(
+        JSON.stringify({
+          symbols: state.portfolioSymbols,
+          portfolio_vol_pct: vol,
+          portfolio_sharpe: sharpe,
+          diversification_benefit_pct: divBenefit,
+        })
+      )
+    );
+  }
+  state.portfolioDisciplineVerdicts = verdicts;
+  notifyStore("portfolio_disciplines");
+  return verdicts;
+}
+
+export async function executeValidationAudit() {
+  if (state.runtimeMode === "server") {
+    const r = await fetch(`${ASSET_PREFIX}api/validate`);
+    state.validationReport = await r.json();
+  } else {
+    state.validationReport = JSON.parse(state.wasm.wasm_run_validation_suite_json());
+  }
+  notifyStore("audit");
+  return state.validationReport;
+}
+
+export async function pollServerBrokerStatus() {
+  if (state.runtimeMode !== "server") return;
+  try {
+    const res = await fetch(`${ASSET_PREFIX}api/live/status`);
+    if (res.ok) {
+      state.liveSnapshot = await res.json();
+      updateHeaderBrokerPill();
+      notifyStore("broker");
+    }
+  } catch (_) {}
+}
+
+export function updateHeaderBrokerPill() {
+  const pill = $("nav-live-pill");
+  if (!pill || !state.liveSnapshot) return;
+  pill.textContent = state.liveSnapshot.running ? "LIVE" : "IDLE";
+  pill.classList.toggle("live-on", state.liveSnapshot.running);
+}
+
+function syncWasmLiveTimer() {
+  if (state.wasmLiveLoopTimer) {
+    clearInterval(state.wasmLiveLoopTimer);
+    state.wasmLiveLoopTimer = null;
+  }
+  if (state.runtimeMode !== "wasm" || !state.liveSnapshot?.running) return;
+  const speed = state.liveSnapshot.speed_multiplier || 4;
+  const ms =
+    state.liveSnapshot.feed_mode === "live_exchange_quote"
+      ? 2500
+      : Math.max(90, Math.floor(1100 / speed));
+
+  state.wasmLiveLoopTimer = setInterval(() => {
+    if (!state.wasmBroker || !state.liveSnapshot?.running) return;
+    state.liveSnapshot = JSON.parse(state.wasmBroker.step_simulated(false));
+    updateHeaderBrokerPill();
+    notifyStore("broker");
+  }, ms);
+}
+
+export async function sendBrokerControl(payload) {
+  if (state.runtimeMode === "server") {
+    const resp = await fetch(`${ASSET_PREFIX}api/live/control`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...payload,
+        twelve_data_key: state.twelveDataKey || null,
+        params: buildParamsPayload(),
+        risk: buildRiskPayload(),
+      }),
+    });
+    if (resp.ok) {
+      state.liveSnapshot = await resp.json();
+      updateHeaderBrokerPill();
+      notifyStore("broker");
+    }
+    return;
+  }
+
+  if (!state.wasmBroker) return;
+  if (payload.action === "restore_cloud") {
+    state.liveSnapshot = JSON.parse(
+      state.wasmBroker.restore_cloud_state(
+        JSON.stringify({
+          cash: payload.cloud_cash,
+          open_position: payload.cloud_open_position,
+          trades: payload.cloud_trades || [],
+        })
+      )
+    );
+  } else if (payload.action === "reset" || (payload.action === "configure" && payload.symbol)) {
+    const sym = payload.symbol || state.symbol;
+    const tf = payload.timeframe || state.timeframe;
+    const ds = await loadWasmMarketDataset(sym, tf, 200);
+    state.liveSnapshot = JSON.parse(
+      state.wasmBroker.reload_market(
+        JSON.stringify({
+          symbol: ds.symbol,
+          timeframe: ds.timeframe,
+          data_source: ds.source,
+          candles: ds.candles,
+          strategy_id: payload.strategy_id || state.strategyId,
+          params: buildParamsPayload(),
+          risk: buildRiskPayload(),
+        })
+      )
+    );
+  } else if (payload.action === "configure") {
+    state.liveSnapshot = JSON.parse(
+      state.wasmBroker.configure(
+        JSON.stringify({
+          strategy_id: payload.strategy_id,
+          feed_mode: payload.feed_mode,
+          speed_multiplier: payload.speed_multiplier,
+          params: buildParamsPayload(),
+          risk: buildRiskPayload(),
+        })
+      )
+    );
+  } else if (payload.action === "start") {
+    state.liveSnapshot = JSON.parse(state.wasmBroker.set_running(true));
+    syncWasmLiveTimer();
+  } else if (payload.action === "pause") {
+    state.liveSnapshot = JSON.parse(state.wasmBroker.set_running(false));
+    syncWasmLiveTimer();
+  } else if (payload.action === "step") {
+    state.liveSnapshot = JSON.parse(state.wasmBroker.step_simulated(true));
+  } else if (payload.action === "flatten") {
+    state.liveSnapshot = JSON.parse(state.wasmBroker.flatten());
+  }
+  updateHeaderBrokerPill();
+  notifyStore("broker");
+}

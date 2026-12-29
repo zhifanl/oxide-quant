@@ -1,0 +1,411 @@
+import { LIVE_INTEL_URL, state } from "../store.js";
+import { isCryptoSymbol, normalizeCnbcEquitySymbol } from "../utils/format.js";
+
+function parseCleanFloat(val) {
+  if (val == null) return null;
+  if (typeof val === "number") return Number.isFinite(val) ? val : null;
+  const cleaned = String(val).trim().replace(/%$/, "").replace(/,/g, "");
+  if (!cleaned || cleaned === "--" || cleaned === "N/A" || cleaned === "UNCH") return null;
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : null;
+}
+
+function parseCleanString(val) {
+  if (typeof val !== "string") return null;
+  const s = val.trim();
+  return !s || s === "--" || s === "N/A" ? null : s;
+}
+
+function stripHtml(raw) {
+  return String(raw || "")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function dedupSortCandles(arr) {
+  const byTs = new Map();
+  for (const c of arr) {
+    if (c && Number.isFinite(c.timestamp) && Number.isFinite(c.close) && c.close > 0) {
+      const open = Number.isFinite(c.open) && c.open > 0 ? c.open : c.close;
+      const high = Number.isFinite(c.high) && c.high > 0 ? c.high : c.close;
+      const low = Number.isFinite(c.low) && c.low > 0 ? c.low : c.close;
+      byTs.set(c.timestamp, {
+        timestamp: c.timestamp,
+        open,
+        high: Math.max(high, open, c.close),
+        low: Math.min(low, open, c.close),
+        close: c.close,
+        volume: Number.isFinite(c.volume) ? Math.max(0, c.volume) : 0,
+      });
+    }
+  }
+  return Array.from(byTs.values()).sort((a, b) => a.timestamp - b.timestamp);
+}
+
+export function indexCatalogInstruments() {
+  if (!state.catalog || !Array.isArray(state.catalog.instruments)) return;
+  for (const inst of state.catalog.instruments) {
+    state.instrumentMap.set(inst.symbol.toUpperCase(), inst);
+  }
+}
+
+export function getInstrumentMeta(symbol) {
+  const upper = String(symbol || "").toUpperCase();
+  const found = state.instrumentMap.get(upper);
+  if (found) return found;
+  const isCrypto = isCryptoSymbol(upper);
+  const isMf = upper.length === 5 && upper.endsWith("X");
+  return {
+    symbol: upper,
+    name: `${upper} (Live Exchange Security)`,
+    universe: isCrypto ? "Crypto Spot" : isMf ? "Mutual Funds" : "Listed Equities",
+    issuer_or_industry: isCrypto
+      ? "Digital Asset"
+      : isMf
+      ? "Open-End Mutual Fund"
+      : "Live Market Series",
+    sector: isCrypto ? "crypto_spot" : isMf ? "mutual_fund" : "listed_equity",
+    sector_label: isCrypto ? "Digital Assets (24/7)" : isMf ? "Mutual Funds" : "Listed Equities",
+    trading_days_per_year: isCrypto ? 365.25 : 252,
+  };
+}
+
+export async function fetchLiveMarketUniverse() {
+  try {
+    const resp = await fetch(`${LIVE_INTEL_URL}?action=universe`);
+    if (resp.ok) {
+      const data = await resp.json();
+      if (data && Array.isArray(data.instruments) && data.instruments.length > 0) {
+        return data;
+      }
+    }
+  } catch (_) {}
+  return {
+    fetched_at: new Date().toISOString(),
+    total_sec_equities_indexed: 0,
+    instruments: [],
+    default_watchlist: [],
+    default_portfolio: [],
+    screener_symbols: [],
+  };
+}
+
+export function hydrateStateFromLiveUniverse(liveUni) {
+  state.liveUniverse = liveUni;
+  if (state.catalog) {
+    const merged = new Map();
+    for (const inst of state.catalog.instruments || []) {
+      merged.set(inst.symbol.toUpperCase(), inst);
+    }
+    for (const inst of liveUni.instruments || []) {
+      merged.set(inst.symbol.toUpperCase(), inst);
+    }
+    state.catalog.instruments = Array.from(merged.values());
+  }
+  indexCatalogInstruments();
+
+  if (!state.watchlist || state.watchlist.length === 0) {
+    state.watchlist = [...(liveUni.default_watchlist || [])];
+  }
+  if (!state.symbol) {
+    state.symbol =
+      state.defaultStartupSymbol ||
+      state.watchlist[0] ||
+      liveUni.default_watchlist?.[0] ||
+      state.catalog?.instruments?.[0]?.symbol ||
+      "STRESS-REGIME";
+  }
+  if (!state.defaultStartupSymbol) {
+    state.defaultStartupSymbol = state.symbol;
+  }
+  if (!state.portfolioSymbols || state.portfolioSymbols.length < 2) {
+    state.portfolioSymbols = [...(liveUni.default_portfolio || state.watchlist.slice(0, 5))];
+  }
+}
+
+export async function searchLiveSymbols(query) {
+  const q = String(query || "").trim();
+  if (!q) return [];
+  const resp = await fetch(`${LIVE_INTEL_URL}?action=search&q=${encodeURIComponent(q)}`);
+  if (!resp.ok) return [];
+  const json = await resp.json();
+  const results = Array.isArray(json.results) ? json.results : [];
+  for (const item of results) {
+    if (item.symbol) state.instrumentMap.set(item.symbol.toUpperCase(), item);
+  }
+  return results;
+}
+
+export async function fetchDiscoveredInstitutions(query = "") {
+  const resp = await fetch(
+    `${LIVE_INTEL_URL}?action=discover_institutions&q=${encodeURIComponent(query)}`
+  );
+  if (!resp.ok) throw new Error(`SEC EDGAR discovery HTTP ${resp.status}`);
+  const json = await resp.json();
+  return Array.isArray(json.institutions) ? json.institutions : [];
+}
+
+export async function fetchInstitution13FReport(cik) {
+  const resp = await fetch(`${LIVE_INTEL_URL}?action=institution_13f&cik=${encodeURIComponent(cik)}`);
+  const data = await resp.json();
+  if (!resp.ok || data.error) {
+    throw new Error(data.error || `SEC 13F HTTP ${resp.status}`);
+  }
+  for (const h of data.holdings || []) {
+    if (h.symbol && /^[A-Z.\-]{1,6}$/.test(h.symbol) && !state.instrumentMap.has(h.symbol)) {
+      state.instrumentMap.set(h.symbol, {
+        symbol: h.symbol,
+        name: h.name || h.symbol,
+        universe: "SEC 13F Holding",
+        issuer_or_industry: `CUSIP ${h.cusip || "—"}`,
+        sector: "listed_equity",
+        sector_label: "SEC 13F Equity",
+        trading_days_per_year: 252,
+      });
+    }
+  }
+  return data;
+}
+
+export async function fetchWasmFundamentals(symbol) {
+  const upper = symbol.trim().toUpperCase();
+  if (upper.startsWith("STRESS-") || isCryptoSymbol(upper)) {
+    return { symbol: upper };
+  }
+  const cached = state.wasmFundCache.get(upper);
+  if (cached && Date.now() - cached.ts < 120_000) return cached.data;
+
+  try {
+    const cnbcSym = normalizeCnbcEquitySymbol(upper);
+    const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
+      cnbcSym
+    )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1`;
+    const resp = await fetch(url);
+    if (resp.ok) {
+      const json = await resp.json();
+      const q = json?.FormattedQuoteResult?.FormattedQuote?.[0];
+      if (q) {
+        const ev = q.EventData || {};
+        const snap = {
+          symbol: upper,
+          name: parseCleanString(q.name),
+          security_subtype: parseCleanString(q.subType),
+          exchange: parseCleanString(q.exchange),
+          market_cap_view: parseCleanString(q.mktcapView) || parseCleanString(q.mktcap),
+          trailing_pe: parseCleanFloat(q.pe),
+          forward_pe: parseCleanFloat(q.fpe),
+          trailing_eps: parseCleanFloat(q.eps),
+          forward_eps: parseCleanFloat(q.feps),
+          price_to_sales: parseCleanFloat(q.psales),
+          forward_price_to_sales: parseCleanFloat(q.fpsales),
+          revenue_ttm: parseCleanString(q.revenuettm),
+          gross_margin_pct: parseCleanFloat(q.GROSMGNTTM),
+          net_margin_pct: parseCleanFloat(q.NETPROFTTM),
+          roe_pct: parseCleanFloat(q.ROETTM),
+          debt_to_equity_pct: parseCleanFloat(q.DEBTEQTYQ),
+          dividend_yield_pct: parseCleanFloat(q.dividendyield),
+          beta: parseCleanFloat(q.beta),
+          high_52w: parseCleanFloat(q.yrhiprice),
+          low_52w: parseCleanFloat(q.yrloprice),
+          next_earnings_date: parseCleanString(ev.next_earnings_date),
+          div_ex_date: parseCleanString(ev.div_ex_date),
+        };
+        state.wasmFundCache.set(upper, { ts: Date.now(), data: snap });
+        return snap;
+      }
+    }
+  } catch (_) {}
+  return { symbol: upper };
+}
+
+export async function fetchWasmNews(symbol) {
+  const upper = symbol.trim().toUpperCase();
+  if (upper.startsWith("STRESS-")) return [];
+  const cached = state.wasmNewsCache.get(upper);
+  if (cached && Date.now() - cached.ts < 120_000) return cached.data;
+
+  const meta = getInstrumentMeta(upper);
+  const shortWords = (meta.name || "").split(/\s+/).slice(0, 2).join(" ");
+  const queryTerm =
+    upper.length <= 2 || (upper.length === 5 && upper.endsWith("X"))
+      ? `${upper} ${shortWords}`
+      : upper.replace("-USD", " crypto");
+
+  const articles = [];
+  try {
+    const qUrl = `https://api.queryly.com/cnbc/json.aspx?queryly_key=31a35d40a9a64ab3&query=${encodeURIComponent(
+      queryTerm
+    )}&endindex=0&batchsize=6&callback=&showfaceted=false&timezoneoffset=420&facetedfields=formats&facetedkey=formats%7C&facetedvalue=!Press%20Release%7C&additionalindexes=4cd6f71fbf22424d,937d600b0d0d4e23,3bfbe40caee7443e,626fdfcd96444f28`;
+    const resp = await fetch(qUrl);
+    if (resp.ok) {
+      const json = await resp.json();
+      for (const item of (json.results || []).slice(0, 6)) {
+        const title = stripHtml(item["cn:title"] || item.title);
+        if (!title) continue;
+        articles.push({
+          title,
+          summary: stripHtml(item.description || item.summary),
+          source: "CNBC",
+          published_at: String(item.datePublished || item._pubDate || "").slice(0, 16),
+          url: item["cn:liveURL"] || item.url || "https://www.cnbc.com",
+        });
+      }
+    }
+  } catch (_) {}
+
+  if (articles.length < 2) {
+    try {
+      const ySym = upper.replace(/\./g, "-");
+      const rssTarget = encodeURIComponent(
+        `https://feeds.finance.yahoo.com/rss/2.0/headline?s=${ySym}&region=US&lang=en-US`
+      );
+      const r2 = await fetch(`https://api.rss2json.com/v1/api.json?rss_url=${rssTarget}`);
+      if (r2.ok) {
+        const j2 = await r2.json();
+        for (const item of (j2.items || []).slice(0, 6)) {
+          const title = stripHtml(item.title);
+          if (!title || articles.some((a) => a.title.toLowerCase() === title.toLowerCase())) {
+            continue;
+          }
+          articles.push({
+            title,
+            summary: stripHtml(item.description),
+            source: "Yahoo Finance",
+            published_at: String(item.pubDate || "").slice(0, 16),
+            url: item.link || "https://finance.yahoo.com",
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  const finalNews = articles.slice(0, 6);
+  state.wasmNewsCache.set(upper, { ts: Date.now(), data: finalNews });
+  return finalNews;
+}
+
+export async function loadWasmMarketDataset(symbol, timeframe, limit) {
+  const upper = symbol.trim().toUpperCase();
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  if (upper.startsWith("STRESS-")) {
+    const candles = JSON.parse(
+      state.wasm.wasm_generate_stress_candles_json(upper, timeframe, limit, state.seed || 0, nowSec)
+    );
+    return {
+      symbol: upper,
+      timeframe,
+      source: "Controlled Multi-Regime Stress Scenario (WASM)",
+      candles,
+    };
+  }
+
+  const cacheKey = `${upper}:${timeframe}:${limit}:${state.twelveDataKey ? "td" : "pub"}`;
+  const cached = state.wasmCandleCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < 60_000) {
+    return cached.dataset;
+  }
+
+  if (isCryptoSymbol(upper)) {
+    try {
+      const pair = upper.endsWith("-USD") ? `${upper.slice(0, -4)}USDT` : upper.replace("-", "");
+      const interval = timeframe === "15m" ? "15m" : timeframe === "1h" ? "1h" : "1d";
+      const resp = await fetch(
+        `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=${interval}&limit=${Math.min(
+          1000,
+          limit
+        )}`
+      );
+      if (resp.ok) {
+        const rows = await resp.json();
+        const candles = dedupSortCandles(
+          rows.map((r) => ({
+            timestamp: Math.floor(r[0] / 1000),
+            open: parseFloat(r[1]),
+            high: parseFloat(r[2]),
+            low: parseFloat(r[3]),
+            close: parseFloat(r[4]),
+            volume: parseFloat(r[5]),
+          }))
+        );
+        if (candles.length >= 50) {
+          const ds = {
+            symbol: upper,
+            timeframe,
+            source: "Binance Vision Market Data CDN (Live -> WASM)",
+            candles,
+          };
+          state.wasmCandleCache.set(cacheKey, { fetchedAt: Date.now(), dataset: ds });
+          return ds;
+        }
+      }
+    } catch (_) {}
+  } else {
+    try {
+      const cnbcSym = normalizeCnbcEquitySymbol(upper);
+      const isMutualFund =
+        (upper.length === 5 && upper.endsWith("X")) ||
+        getInstrumentMeta(upper).sector === "mutual_fund";
+      const effectiveTf = isMutualFund ? "1d" : timeframe;
+      const iv = effectiveTf === "15m" ? "15M" : effectiveTf === "1h" ? "60M" : "1D";
+      const lookbackDays =
+        effectiveTf === "15m"
+          ? 35
+          : effectiveTf === "1h"
+          ? 130
+          : Math.max(540, Math.ceil((limit * 370) / 240));
+      const fmtStamp = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
+      const startStr = `${fmtStamp(new Date(Date.now() - lookbackDays * 86400_000))}000000`;
+      const endStr = `${fmtStamp(new Date(Date.now() + 86400_000))}235959`;
+      const resp = await fetch(
+        `https://ts-api.cnbc.com/harmony/app/bars/${encodeURIComponent(
+          cnbcSym
+        )}/${iv}/${startStr}/${endStr}/adjusted/EST5EDT.json`
+      );
+      if (resp.ok) {
+        const json = await resp.json();
+        const bd = json.barData || {};
+        const rawBars = bd.priceBars || [];
+        const candles = dedupSortCandles(
+          rawBars
+            .map((b) => ({
+              timestamp: Math.floor(Number(b.tradeTimeinMills) / 1000),
+              open: parseFloat(b.open),
+              high: parseFloat(b.high),
+              low: parseFloat(b.low),
+              close: parseFloat(b.close),
+              volume: parseFloat(b.volume || 0),
+            }))
+            .filter((c) => Number.isFinite(c.close) && c.close > 0 && Number.isFinite(c.timestamp))
+        ).slice(-limit);
+
+        if (candles.length >= 40) {
+          const name = bd.companyName ? `${bd.companyName} · ` : "";
+          const ds = {
+            symbol: upper,
+            timeframe: effectiveTf,
+            source: `${name}Live Split/Dividend-Adjusted Feed`,
+            candles,
+          };
+          state.wasmCandleCache.set(cacheKey, { fetchedAt: Date.now(), dataset: ds });
+          return ds;
+        }
+      }
+    } catch (_) {}
+  }
+
+  const fallback = JSON.parse(
+    state.wasm.wasm_generate_stress_candles_json(upper, timeframe, limit, 0, nowSec)
+  );
+  return {
+    symbol: upper,
+    timeframe,
+    source: "Offline Fallback Series (Upstream Unreachable)",
+    candles: fallback,
+  };
+}
