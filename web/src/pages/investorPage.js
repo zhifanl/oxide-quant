@@ -15,6 +15,7 @@ import {
   negHex,
   posAlpha,
   posHex,
+  safeHttpUrl,
   showToast,
 } from "../utils/format.js";
 
@@ -939,7 +940,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         .map((n) => {
           const sCls = n.sentiment_label === "Bullish Catalyst" ? "badge-pass" : n.sentiment_label === "Risk / Headwind" ? "badge-fail" : "";
           return `
-            <a class="news-card" href="${escapeHtml(n.url)}" target="_blank" rel="noopener noreferrer">
+            <a class="news-card" href="${escapeHtml(safeHttpUrl(n.url))}" target="_blank" rel="noopener noreferrer">
               <div>
                 <div class="news-card-meta">
                   <span><strong>${escapeHtml(n.source)}</strong> · ${escapeHtml(n.published_at || "Recent")}</span>

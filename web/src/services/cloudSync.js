@@ -293,21 +293,20 @@ export async function togglePinActiveInstitution() {
   if (!rep) return;
   const exists = state.trackedInstitutions.find((x) => x.cik === rep.cik);
   if (exists) {
-    state.trackedInstitutions = state.trackedInstitutions.filter((x) => x.cik !== rep.cik);
     if (state.sb && state.user) {
-      await state.sb
+      const { error } = await state.sb
         .from("user_tracked_institutions")
         .delete()
         .eq("user_id", state.user.id)
         .eq("cik", rep.cik);
+      if (error) {
+        showToast(`Cloud unpin error: ${error.message}`);
+        return;
+      }
     }
+    state.trackedInstitutions = state.trackedInstitutions.filter((x) => x.cik !== rep.cik);
     showToast(`Unpinned ${rep.institution_name}`);
   } else {
-    state.trackedInstitutions.unshift({
-      cik: rep.cik,
-      name: rep.institution_name,
-      latest_filing_date: rep.filing_date,
-    });
     if (state.sb && state.user) {
       const { error } = await state.sb.from("user_tracked_institutions").upsert(
         {
@@ -324,6 +323,11 @@ export async function togglePinActiveInstitution() {
         return;
       }
     }
+    state.trackedInstitutions.unshift({
+      cik: rep.cik,
+      name: rep.institution_name,
+      latest_filing_date: rep.filing_date,
+    });
     showToast(
       state.user
         ? `Pinned ${rep.institution_name} to Supabase Postgres`

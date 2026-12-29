@@ -538,7 +538,7 @@ impl PaperBroker {
                                     quantity: qty,
                                     stop_loss,
                                     take_profit: tp,
-                                    highest_price: candle.high.max(fill),
+                                    highest_price: fill,
                                     trailing_stop,
                                     stop_atr_multiplier,
                                     entry_commission: fee,
@@ -727,10 +727,10 @@ impl PaperBroker {
 
     pub fn flatten_position(&mut self) -> bool {
         self.pending_order = None;
-        let Some(pos) = self.open_position.take() else {
+        let Some(candle) = self.candles.last().copied() else {
             return false;
         };
-        let Some(candle) = self.candles.last().copied() else {
+        let Some(pos) = self.open_position.take() else {
             return false;
         };
         let idx = self.candles.len().saturating_sub(1);
@@ -890,5 +890,73 @@ fn round2(v: f64) -> f64 {
         (v * 100.0).round() / 100.0
     } else {
         0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stress_scenarios::generate_stress_scenario_candles;
+
+    fn make_broker() -> PaperBroker {
+        let candles = generate_stress_scenario_candles("STRESS-REGIME", "1d", 80, 42, 1_750_000_000);
+        PaperBroker::new(
+            "SYNTH_EQUITY".to_string(),
+            "1d".to_string(),
+            "UnitTest".to_string(),
+            candles,
+            StrategyId::RegimeEnsemble,
+            StrategyParameters::default(),
+            ExecutionRiskConfig::default(),
+            42,
+        )
+    }
+
+    #[test]
+    fn test_flatten_position_preserves_open_position_when_candles_empty() {
+        let mut broker = make_broker();
+        broker.open_position = Some(OpenPosition {
+            signal_time: 1_750_000_000,
+            entry_time: 1_750_086_400,
+            entry_bar: 10,
+            entry_price: 100.0,
+            quantity: 10.0,
+            stop_loss: 95.0,
+            take_profit: Some(115.0),
+            highest_price: 100.0,
+            trailing_stop: true,
+            stop_atr_multiplier: 2.5,
+            entry_commission: 0.4,
+            entry_impact_bps: 3.0,
+            entry_reason: "test entry".to_string(),
+        });
+        broker.candles.clear();
+        assert!(!broker.flatten_position());
+        assert!(broker.open_position.is_some());
+    }
+
+    #[test]
+    fn test_flatten_position_closes_and_credits_cash_when_candles_present() {
+        let mut broker = make_broker();
+        let cash_before = broker.cash;
+        broker.open_position = Some(OpenPosition {
+            signal_time: 1_750_000_000,
+            entry_time: 1_750_086_400,
+            entry_bar: 10,
+            entry_price: 100.0,
+            quantity: 10.0,
+            stop_loss: 95.0,
+            take_profit: None,
+            highest_price: 100.0,
+            trailing_stop: false,
+            stop_atr_multiplier: 2.5,
+            entry_commission: 0.4,
+            entry_impact_bps: 3.0,
+            entry_reason: "test entry".to_string(),
+        });
+        assert!(broker.flatten_position());
+        assert!(broker.open_position.is_none());
+        assert_eq!(broker.trades.len(), 1);
+        assert!(broker.cash > cash_before);
     }
 }

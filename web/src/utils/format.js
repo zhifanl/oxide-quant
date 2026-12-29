@@ -44,6 +44,18 @@ export function escapeHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
+export function safeHttpUrl(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "#";
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.href;
+    }
+  } catch (_) {}
+  return "#";
+}
+
 export function fmtUsd(v, digits = 2) {
   if (v == null || Number.isNaN(v)) return "—";
   const sign = v < 0 ? "-" : "";
@@ -92,7 +104,7 @@ export function fmtIsoDate(ts) {
 export function fmtTime(ts) {
   if (!ts) return "—";
   const d = new Date(ts * 1000);
-  if (state.timeframe === "1d") return d.toISOString().slice(0, 10);
+  if (state.timeframe === "1d" || state.timeframe === "1w") return d.toISOString().slice(0, 10);
   return d.toLocaleString("en-US", {
     month: "short",
     day: "2-digit",

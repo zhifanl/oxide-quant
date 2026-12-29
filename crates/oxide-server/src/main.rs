@@ -376,7 +376,8 @@ async fn main() {
     let addr = SocketAddr::from((bind_ip, port));
 
     tracing::info!(
-        "OxideQuant v4.4 Modular Rust Server listening on http://{}",
+        "OxideQuant v{} Modular Rust Server listening on http://{}",
+        env!("CARGO_PKG_VERSION"),
         addr
     );
     let listener = tokio::net::TcpListener::bind(addr)
@@ -640,10 +641,18 @@ async fn api_portfolio_disciplines(
     ))
 }
 
+fn internal_task_error(label: &str) -> (StatusCode, Json<serde_json::Value>) {
+    tracing::error!("Blocking compute task failed: {label}");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(serde_json::json!({ "error": format!("Internal compute error ({label})") })),
+    )
+}
+
 async fn api_investor_dossier(
     State(state): State<AppState>,
     Json(req): Json<InvestorDossierRequest>,
-) -> Json<InvestorDossierReport> {
+) -> Result<Json<InvestorDossierReport>, (StatusCode, Json<serde_json::Value>)> {
     let sym = resolve_symbol_or_live_default(&state.http_client, &req.symbol).await;
     let lim = req.limit.clamp(160, 750);
 
@@ -660,8 +669,8 @@ async fn api_investor_dossier(
             build_investor_dossier_with_source(&sym, &src, &candles, &fund, &news)
         })
         .await
-        .expect("dossier task");
-        return Json(rep);
+        .map_err(|_| internal_task_error("dossier"))?;
+        return Ok(Json(rep));
     }
 
     let (dataset, fund) = tokio::join!(
@@ -677,26 +686,31 @@ async fn api_investor_dossier(
     );
     let news = fetch_ticker_news(&state.http_client, &sym, fund.name.as_deref()).await;
 
-    Json(build_investor_dossier_with_source(
-        &dataset.symbol,
-        &dataset.source,
-        &dataset.candles,
-        &fund,
-        &news,
-    ))
+    let rep = tokio::task::spawn_blocking(move || {
+        build_investor_dossier_with_source(
+            &dataset.symbol,
+            &dataset.source,
+            &dataset.candles,
+            &fund,
+            &news,
+        )
+    })
+    .await
+    .map_err(|_| internal_task_error("dossier"))?;
+    Ok(Json(rep))
 }
 
-async fn api_validate() -> Json<EngineValidationReport> {
+async fn api_validate() -> Result<Json<EngineValidationReport>, (StatusCode, Json<serde_json::Value>)> {
     let rep = tokio::task::spawn_blocking(run_engine_validation_suite)
         .await
-        .expect("validation task");
-    Json(rep)
+        .map_err(|_| internal_task_error("validation"))?;
+    Ok(Json(rep))
 }
 
 async fn api_backtest(
     State(state): State<AppState>,
     Json(req): Json<BacktestRequest>,
-) -> Json<BacktestResult> {
+) -> Result<Json<BacktestResult>, (StatusCode, Json<serde_json::Value>)> {
     let sym = resolve_symbol_or_live_default(&state.http_client, &req.symbol).await;
 
     let (symbol, timeframe, source, candles) =
@@ -736,14 +750,14 @@ async fn api_backtest(
         )
     })
     .await
-    .expect("backtest task");
-    Json(res)
+    .map_err(|_| internal_task_error("backtest"))?;
+    Ok(Json(res))
 }
 
 async fn api_compare(
     State(state): State<AppState>,
     Json(req): Json<CompareRequest>,
-) -> Json<StrategyComparisonResult> {
+) -> Result<Json<StrategyComparisonResult>, (StatusCode, Json<serde_json::Value>)> {
     let sym = resolve_symbol_or_live_default(&state.http_client, &req.symbol).await;
 
     let (symbol, timeframe, source, candles) =
@@ -774,14 +788,14 @@ async fn api_compare(
         compare_all_strategies(&symbol, &timeframe, &source, &candles, &params, &risk)
     })
     .await
-    .expect("compare task");
-    Json(cmp)
+    .map_err(|_| internal_task_error("compare"))?;
+    Ok(Json(cmp))
 }
 
 async fn api_optimize(
     State(state): State<AppState>,
     Json(req): Json<OptimizeRequest>,
-) -> Json<WalkForwardOptimizationReport> {
+) -> Result<Json<WalkForwardOptimizationReport>, (StatusCode, Json<serde_json::Value>)> {
     let sym = resolve_symbol_or_live_default(&state.http_client, &req.symbol).await;
 
     let candles = if let Some(mut c) = req.custom_candles.filter(|c| c.len() >= 50) {
@@ -810,8 +824,8 @@ async fn api_optimize(
         run_walk_forward_optimization(&sym, &candles, strategy_id, &params, &risk, objective, 3)
     })
     .await
-    .expect("optimize task");
-    Json(rep)
+    .map_err(|_| internal_task_error("optimize"))?;
+    Ok(Json(rep))
 }
 
 async fn api_portfolio(

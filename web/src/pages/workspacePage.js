@@ -426,7 +426,11 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           });
           row.querySelector(".btn-del-wl").addEventListener("click", async () => {
             if (state.sb && state.user && typeof wl.id === "number") {
-              await state.sb.from("user_watchlists").delete().eq("id", wl.id);
+              const { error } = await state.sb.from("user_watchlists").delete().eq("id", wl.id);
+              if (error) {
+                showToast(`Cloud delete failed: ${error.message}`);
+                return;
+              }
             }
             state.savedWatchlists = state.savedWatchlists.filter((x) => x.id !== wl.id);
             saveJsonStorage("oxide_named_watchlists_v4_live", state.savedWatchlists);
@@ -483,7 +487,11 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           });
           tr.querySelector(".btn-del-port").addEventListener("click", async () => {
             if (state.sb && state.user && typeof p.id === "number") {
-              await state.sb.from("saved_portfolios").delete().eq("id", p.id);
+              const { error } = await state.sb.from("saved_portfolios").delete().eq("id", p.id);
+              if (error) {
+                showToast(`Cloud delete failed: ${error.message}`);
+                return;
+              }
             }
             state.savedPortfolios = state.savedPortfolios.filter((x) => x.id !== p.id);
             saveJsonStorage("oxide_saved_portfolios_v3", state.savedPortfolios);
@@ -532,7 +540,11 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           });
           tr.querySelector(".btn-del-strat").addEventListener("click", async () => {
             if (state.sb && state.user && typeof s.id === "number") {
-              await state.sb.from("saved_strategies").delete().eq("id", s.id);
+              const { error } = await state.sb.from("saved_strategies").delete().eq("id", s.id);
+              if (error) {
+                showToast(`Cloud delete failed: ${error.message}`);
+                return;
+              }
             }
             state.savedStrategies = state.savedStrategies.filter((x) => x.id !== s.id);
             saveJsonStorage("oxide_saved_strategies_v3", state.savedStrategies);

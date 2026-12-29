@@ -55,19 +55,19 @@ pub fn calculate_position_size_for_mode(
 
     let raw_units = match risk.position_sizing_mode {
         PositionSizingMode::AtrRiskParity => {
-            let risk_dollars = equity * (risk.risk_per_trade_pct / 100.0).clamp(0.001, 0.25);
+            let risk_dollars = safe_equity * (risk.risk_per_trade_pct / 100.0).clamp(0.001, 0.25);
             risk_dollars / stop_distance
         }
         PositionSizingMode::VolatilityTarget => {
-            let bar_vol_frac = (atr / reference_price.max(1e-9)).clamp(0.003, 0.20);
-            let ann_vol_pct = bar_vol_frac * bars_per_year.max(252.0).sqrt() * 100.0;
+            let bar_vol_frac = (atr / safe_price).clamp(0.003, 0.20);
+            let ann_vol_pct = bar_vol_frac * bars_per_year.max(12.0).sqrt() * 100.0;
             let target_vol = risk.target_volatility_pct.clamp(4.0, 60.0);
             let alloc_frac = (target_vol / ann_vol_pct.max(3.0)).clamp(0.05, 0.98);
-            (equity * alloc_frac) / reference_price.max(1e-9)
+            (safe_equity * alloc_frac) / safe_price
         }
         PositionSizingMode::HalfKelly => {
             if prior_trades.len() < 5 {
-                let risk_dollars = equity * (risk.risk_per_trade_pct / 100.0).clamp(0.001, 0.25);
+                let risk_dollars = safe_equity * (risk.risk_per_trade_pct / 100.0).clamp(0.001, 0.25);
                 risk_dollars / stop_distance
             } else {
                 let wins: Vec<f64> = prior_trades
@@ -94,12 +94,12 @@ pub fn calculate_position_size_for_mode(
                 let payoff_b = (avg_win / avg_loss).clamp(0.3, 6.0);
                 let full_kelly = p_win - ((1.0 - p_win) / payoff_b);
                 let half_kelly_frac = (0.5 * full_kelly).clamp(0.08, 0.95);
-                (equity * half_kelly_frac) / reference_price.max(1e-9)
+                (safe_equity * half_kelly_frac) / safe_price
             }
         }
         PositionSizingMode::CvarTailParity => {
             if prior_trades.len() < 4 {
-                let risk_dollars = equity * (risk.risk_per_trade_pct / 100.0).clamp(0.001, 0.25);
+                let risk_dollars = safe_equity * (risk.risk_per_trade_pct / 100.0).clamp(0.001, 0.25);
                 risk_dollars / stop_distance
             } else {
                 let mut rets: Vec<f64> =
@@ -113,7 +113,7 @@ pub fn calculate_position_size_for_mode(
                 let target_tail_budget =
                     (risk.risk_per_trade_pct / 100.0).clamp(0.0025, 0.15) * 1.6;
                 let alloc_frac = (target_tail_budget / cvar_loss).clamp(0.06, 0.95);
-                (equity * alloc_frac) / reference_price.max(1e-9)
+                (safe_equity * alloc_frac) / safe_price
             }
         }
     };
@@ -154,12 +154,40 @@ pub fn run_backtest_core_only(
 ) -> PerformanceMetrics {
     let indicators = build_indicators(candles, params, risk);
     let (equity_curve, trades, max_dd, bars_in_mkt, fees_usd, cb_hit) =
-        simulate_execution_loop(symbol, candles, &indicators, strategy_id, params, risk);
+        simulate_execution_loop_from(symbol, candles, &indicators, 0, strategy_id, params, risk);
     compute_performance_metrics(
         symbol,
         risk.initial_capital.max(100.0),
         risk.risk_free_rate_pct,
         candles,
+        &equity_curve,
+        &trades,
+        max_dd,
+        bars_in_mkt,
+        fees_usd,
+        cb_hit,
+    )
+}
+
+/// Core-only run starting simulated execution at `start_idx` using causal indicators warmed up on `0..start_idx`.
+/// Used for Out-of-Sample walk-forward evaluation without losing macro SMA/EMA/ADX warmup history.
+pub fn run_backtest_core_from_index(
+    symbol: &str,
+    candles: &[Candle],
+    indicators: &[IndicatorPoint],
+    start_idx: usize,
+    strategy_id: StrategyId,
+    params: &StrategyParameters,
+    risk: &ExecutionRiskConfig,
+) -> PerformanceMetrics {
+    let safe_start = start_idx.min(candles.len().saturating_sub(1));
+    let (equity_curve, trades, max_dd, bars_in_mkt, fees_usd, cb_hit) =
+        simulate_execution_loop_from(symbol, candles, indicators, safe_start, strategy_id, params, risk);
+    compute_performance_metrics(
+        symbol,
+        risk.initial_capital.max(100.0),
+        risk.risk_free_rate_pct,
+        &candles[safe_start..],
         &equity_curve,
         &trades,
         max_dd,
@@ -277,12 +305,25 @@ fn simulate_execution_loop(
     params: &StrategyParameters,
     risk: &ExecutionRiskConfig,
 ) -> (Vec<EquityPoint>, Vec<TradeRecord>, f64, usize, f64, bool) {
+    simulate_execution_loop_from(symbol, candles, indicators, 0, strategy_id, params, risk)
+}
+
+fn simulate_execution_loop_from(
+    symbol: &str,
+    candles: &[Candle],
+    indicators: &[IndicatorPoint],
+    start_idx: usize,
+    strategy_id: StrategyId,
+    params: &StrategyParameters,
+    risk: &ExecutionRiskConfig,
+) -> (Vec<EquityPoint>, Vec<TradeRecord>, f64, usize, f64, bool) {
     let initial_capital = risk.initial_capital.max(100.0);
     let mut cash = initial_capital;
     let mut open_pos: Option<OpenPosition> = None;
     let mut pending_order: Option<PendingOrder> = None;
     let mut trades: Vec<TradeRecord> = Vec::new();
-    let mut equity_curve: Vec<EquityPoint> = Vec::with_capacity(candles.len());
+    let safe_start = start_idx.min(candles.len());
+    let mut equity_curve: Vec<EquityPoint> = Vec::with_capacity(candles.len().saturating_sub(safe_start));
     let mut peak_equity = initial_capital;
     let mut max_drawdown_pct = 0.0_f64;
     let mut bars_in_market = 0_usize;
@@ -291,16 +332,20 @@ fn simulate_execution_loop(
 
     let fee_rate = (risk.commission_bps / 10_000.0).max(0.0);
     let kill_switch_dd = risk.max_drawdown_circuit_breaker_pct.clamp(5.0, 95.0);
-    let first_close = candles.first().map(|c| c.close.max(1e-9)).unwrap_or(1.0);
+    let first_close = candles
+        .get(safe_start)
+        .or_else(|| candles.first())
+        .map(|c| c.close.max(1e-9))
+        .unwrap_or(1.0);
     let bars_per_year = infer_bars_per_year(symbol, candles);
     let cash_sweep_rate = if risk.risk_free_rate_pct > 0.0 {
-        (risk.risk_free_rate_pct / 100.0) / bars_per_year.max(252.0)
+        (risk.risk_free_rate_pct / 100.0) / bars_per_year.max(12.0)
     } else {
         0.0
     };
 
-    for (idx, candle) in candles.iter().enumerate() {
-        if idx > 0 && cash > 0.0 && cash_sweep_rate > 0.0 {
+    for (idx, candle) in candles.iter().enumerate().skip(safe_start) {
+        if idx > safe_start && cash > 0.0 && cash_sweep_rate > 0.0 {
             // Uninvested brokerage cash sweeps at the risk-free T-bill rate (IBKR/Treasury sweep convention)
             cash *= 1.0 + cash_sweep_rate;
         }
@@ -543,7 +588,7 @@ fn simulate_execution_loop(
         if equity > peak_equity {
             peak_equity = equity;
         }
-        let drawdown_pct = if peak_equity > 0.0 {
+        let mut drawdown_pct = if peak_equity > 0.0 {
             ((peak_equity - equity) / peak_equity) * 100.0
         } else {
             0.0
@@ -582,6 +627,51 @@ fn simulate_execution_loop(
                 );
                 position_value = 0.0;
                 equity = cash;
+                drawdown_pct = if peak_equity > 0.0 {
+                    ((peak_equity - equity) / peak_equity) * 100.0
+                } else {
+                    0.0
+                };
+                if drawdown_pct > max_drawdown_pct {
+                    max_drawdown_pct = drawdown_pct;
+                }
+            }
+        }
+
+        // End-of-test mark-to-market liquidation so trade ledger reconciles cleanly with terminal equity
+        if idx + 1 == candles.len() {
+            if let Some(pos) = open_pos.take() {
+                let impact_bps = estimate_execution_friction_bps(
+                    pos.quantity,
+                    candle.close,
+                    candle.volume,
+                    ind.atr,
+                    risk,
+                );
+                let fill_exit = candle.close * (1.0 - (impact_bps / 10_000.0).clamp(0.0, 0.05));
+                finalize_exit(
+                    &mut cash,
+                    &mut total_fees_usd,
+                    &mut trades,
+                    strategy_id,
+                    pos,
+                    candle.timestamp,
+                    idx,
+                    fill_exit,
+                    fee_rate,
+                    impact_bps,
+                    "End-of-test mark-to-market close".to_string(),
+                );
+                position_value = 0.0;
+                equity = cash;
+                drawdown_pct = if peak_equity > 0.0 {
+                    ((peak_equity - equity) / peak_equity) * 100.0
+                } else {
+                    0.0
+                };
+                if drawdown_pct > max_drawdown_pct {
+                    max_drawdown_pct = drawdown_pct;
+                }
             }
         }
 
@@ -674,7 +764,11 @@ pub fn infer_bars_per_year(symbol: &str, candles: &[Candle]) -> f64 {
     deltas.sort_unstable();
     let median_sec = deltas[deltas.len() / 2] as f64;
 
-    if median_sec >= 70_000.0 {
+    if median_sec >= 2_000_000.0 {
+        12.0
+    } else if median_sec >= 400_000.0 {
+        52.0
+    } else if median_sec >= 70_000.0 {
         trading_days
     } else {
         let session_hours = if sector == AssetSector::CryptoSpot {
@@ -1086,5 +1180,59 @@ fn round2(v: f64) -> f64 {
         (v * 100.0).round() / 100.0
     } else {
         0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stress_scenarios::generate_stress_scenario_candles;
+
+    fn synthetic_spaced_candles(step_sec: i64, n: usize) -> Vec<Candle> {
+        (0..n)
+            .map(|i| Candle {
+                timestamp: 1_700_000_000 + (i as i64) * step_sec,
+                open: 100.0,
+                high: 101.0,
+                low: 99.0,
+                close: 100.5,
+                volume: 10_000.0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_infer_bars_per_year_supports_weekly_monthly_daily_and_intraday() {
+        assert!((infer_bars_per_year("AAPL", &synthetic_spaced_candles(86_400, 30)) - 252.0).abs() < 1e-6);
+        assert!((infer_bars_per_year("BTC-USD", &synthetic_spaced_candles(86_400, 30)) - 365.25).abs() < 1e-6);
+        assert!((infer_bars_per_year("AAPL", &synthetic_spaced_candles(604_800, 30)) - 52.0).abs() < 1e-6);
+        assert!((infer_bars_per_year("BTC-USD", &synthetic_spaced_candles(604_800, 30)) - 52.0).abs() < 1e-6);
+        assert!((infer_bars_per_year("AAPL", &synthetic_spaced_candles(2_629_746, 30)) - 12.0).abs() < 1e-6);
+        let eq_1h = infer_bars_per_year("AAPL", &synthetic_spaced_candles(3_600, 30));
+        assert!(eq_1h > 252.0 && eq_1h < 2_000.0);
+    }
+
+    #[test]
+    fn test_end_of_test_close_reconciles_trade_ledger_with_final_equity() {
+        let bars = generate_stress_scenario_candles("STRESS-REGIME", "1d", 260, 77, 1_750_000_000);
+        let risk = ExecutionRiskConfig {
+            risk_free_rate_pct: 0.0,
+            max_drawdown_circuit_breaker_pct: 90.0,
+            ..Default::default()
+        };
+        let bt = run_backtest(
+            "SYNTH_EQUITY",
+            "1d",
+            "UnitTest",
+            &bars,
+            StrategyId::DonchianTurtle,
+            &StrategyParameters::default(),
+            &risk,
+        );
+        assert_eq!(bt.equity_curve.last().map(|p| p.position_value).unwrap_or(1.0), 0.0);
+        let realized: f64 = bt.trades.iter().map(|t| t.net_pnl).sum();
+        let expected = risk.initial_capital + realized;
+        let tol = 0.05 * (bt.trades.len().max(1) as f64);
+        assert!((bt.metrics.final_equity - expected).abs() <= tol);
     }
 }

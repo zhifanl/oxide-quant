@@ -216,7 +216,7 @@ pub fn run_multi_asset_portfolio_with_options(
     //    Target weights are computed strictly causally at `t` from trailing history `0..=t`
     //    (using Equal-Weight during initial warmup `t < min_warmup` for statistical estimators).
     let initial_capital = risk.initial_capital.max(100.0);
-    let fee_frac = ((risk.commission_bps + risk.spread_bps) / 10_000.0).max(0.0);
+    let fee_frac = ((risk.commission_bps + risk.spread_bps + risk.slippage_bps) / 10_000.0).max(0.0);
     let mut total_fees_usd = initial_capital * fee_frac;
     let start_net = initial_capital - total_fees_usd;
 
@@ -234,6 +234,7 @@ pub fn run_multi_asset_portfolio_with_options(
     );
 
     let mut sleeve_values: Vec<f64> = target_weights.iter().map(|w| start_net * w).collect();
+    let mut sleeve_pnl_contrib: Vec<f64> = vec![0.0; m_assets];
     let mut bench_eq = initial_capital;
     let mut peak_eq = start_net;
     let mut max_dd = 0.0_f64;
@@ -251,7 +252,10 @@ pub fn run_multi_asset_portfolio_with_options(
     for t in 1..n_bars {
         let mut bar_bench_ret = 0.0;
         for a_idx in 0..m_assets {
-            sleeve_values[a_idx] *= 1.0 + sleeve_returns[a_idx][t];
+            let prev_val = sleeve_values[a_idx];
+            let new_val = prev_val * (1.0 + sleeve_returns[a_idx][t]);
+            sleeve_pnl_contrib[a_idx] += new_val - prev_val;
+            sleeve_values[a_idx] = new_val;
             bar_bench_ret += eq_w * buy_hold_returns[a_idx][t];
         }
         bench_eq *= 1.0 + bar_bench_ret;
@@ -395,7 +399,7 @@ pub fn run_multi_asset_portfolio_with_options(
                 asset_return_pct: sleeve_total_rets[i],
                 annualized_volatility_pct: standalone_vols[i],
                 standalone_sharpe: standalone_sharpes[i],
-                return_contribution_pct: round2(terminal_weights[i] * sleeve_total_rets[i]),
+                return_contribution_pct: round2((sleeve_pnl_contrib[i] / initial_capital.max(1.0)) * 100.0),
             }
         })
         .collect();

@@ -1,4 +1,6 @@
-use crate::backtest::run_backtest_core_only;
+use crate::analytics::compute_psr_and_dsr;
+use crate::backtest::{run_backtest_core_from_index, run_backtest_core_only};
+use crate::indicators::build_indicators;
 use crate::types::{Candle, ExecutionRiskConfig, StrategyId, StrategyParameters};
 use serde::{Deserialize, Serialize};
 
@@ -57,11 +59,7 @@ pub fn run_walk_forward_optimization(
     let n = candles.len();
     let split_idx = (((n as f64) * 0.70).round() as usize).clamp(40, n.saturating_sub(20).max(40));
     let is_candles = &candles[..split_idx.min(n)];
-    let oos_candles = if split_idx < n {
-        &candles[split_idx..]
-    } else {
-        candles
-    };
+    let oos_start_idx = if split_idx < n { split_idx } else { 0 };
 
     let fast_grid = [12_usize, 20, 30];
     let slow_grid = [40_usize, 60, 90];
@@ -98,7 +96,17 @@ pub fn run_walk_forward_optimization(
                         OptimizationObjective::CalmarRatio => is_m.calmar_ratio,
                         OptimizationObjective::SortinoRatio => is_m.sortino_ratio,
                         OptimizationObjective::OmegaRatio => is_m.omega_ratio,
-                        OptimizationObjective::DeflatedSharpe => is_m.deflated_sharpe_pct / 10.0,
+                        OptimizationObjective::DeflatedSharpe => {
+                            let non_ann_sr = is_m.sharpe_ratio / 252.0_f64.sqrt();
+                            let (_, dsr_k) = compute_psr_and_dsr(
+                                non_ann_sr,
+                                is_candles.len().saturating_sub(1),
+                                is_m.return_skewness,
+                                is_m.excess_kurtosis,
+                                54,
+                            );
+                            dsr_k / 10.0
+                        }
                     };
 
                     scored.push((score, p, stop_m, is_m));
@@ -127,7 +135,16 @@ pub fn run_walk_forward_optimization(
     for (idx, (score, p, stop_m, is_m)) in scored.into_iter().enumerate() {
         let mut r = base_risk.clone();
         r.atr_stop_multiplier = stop_m;
-        let oos_m = run_backtest_core_only(symbol, oos_candles, strategy_id, &p, &r);
+        let full_indicators = build_indicators(candles, &p, &r);
+        let oos_m = run_backtest_core_from_index(
+            symbol,
+            candles,
+            &full_indicators,
+            oos_start_idx,
+            strategy_id,
+            &p,
+            &r,
+        );
 
         let verdict = if oos_m.total_return_pct > 0.0 && oos_m.sharpe_ratio >= 0.4 {
             "VALIDATED"

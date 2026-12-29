@@ -42,6 +42,11 @@ This document is the version-controlled source of truth for **every function, Wo
 
 ---
 
+### Optional Desk Auth & CORS Environment Variables
+- `SUPABASE_JWT_SECRET` (`secret_text`, optional): Enables HS256 JWT verification on Cloudflare Worker `/api/live/*` endpoints and binds `desk_id` to `user_<sub_claim>`. If unset and `REQUIRE_DESK_AUTH` is not `"true"`, local/preview fallback preserves anonymous desk IDs.
+- `REQUIRE_DESK_AUTH` (optional, default `"false"`): When `"true"`, rejects `/api/live/*` requests with `503` if `SUPABASE_JWT_SECRET` is missing.
+- `ALLOWED_ORIGINS` (optional comma-separated list): Extends the default CORS origin allowlist (`localhost`, `127.0.0.1`, `https://oxide-quant.zhifanli2000.workers.dev`, `https://zhifanl.github.io`, `*.zhifanli2000.workers.dev`) in `cloudflare/worker.mjs`.
+
 ## 2. Reproducible Deployment Instructions
 
 ### Prerequisites

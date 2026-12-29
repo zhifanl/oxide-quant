@@ -236,7 +236,11 @@ pub fn compute_parameter_sensitivity(
     params: &StrategyParameters,
     risk: &ExecutionRiskConfig,
 ) -> ParameterSensitivityReport {
-    let base_fast = params.fast_ema_period.max(6);
+    let base_fast = match strategy_id {
+        StrategyId::BbRsiReversion | StrategyId::VwapInstitutional => params.bollinger_period.max(8),
+        StrategyId::DonchianTurtle => params.donchian_period.max(8),
+        _ => params.fast_ema_period.max(6),
+    };
     let fast_grid = [
         ((base_fast as f64) * 0.80).round() as usize,
         base_fast,
@@ -254,9 +258,19 @@ pub fn compute_parameter_sensitivity(
     for &f_p in &fast_grid {
         for &s_m in &stop_grid {
             let mut p = params.clone();
-            p.fast_ema_period = f_p.max(4);
-            if p.slow_ema_period <= p.fast_ema_period + 4 {
-                p.slow_ema_period = p.fast_ema_period + 10;
+            match strategy_id {
+                StrategyId::BbRsiReversion | StrategyId::VwapInstitutional => {
+                    p.bollinger_period = f_p.max(6);
+                }
+                StrategyId::DonchianTurtle => {
+                    p.donchian_period = f_p.max(6);
+                }
+                _ => {
+                    p.fast_ema_period = f_p.max(4);
+                    if p.slow_ema_period <= p.fast_ema_period + 4 {
+                        p.slow_ema_period = p.fast_ema_period + 10;
+                    }
+                }
             }
             let mut r = risk.clone();
             r.atr_stop_multiplier = s_m;
@@ -265,8 +279,13 @@ pub fn compute_parameter_sensitivity(
             if metrics.total_return_pct > 0.0 {
                 profitable += 1;
             }
+            let swept_period = match strategy_id {
+                StrategyId::BbRsiReversion | StrategyId::VwapInstitutional => p.bollinger_period,
+                StrategyId::DonchianTurtle => p.donchian_period,
+                _ => p.fast_ema_period,
+            };
             cells.push(ParameterSensitivityCell {
-                fast_ema_period: p.fast_ema_period,
+                fast_ema_period: swept_period,
                 atr_stop_multiplier: s_m,
                 total_return_pct: metrics.total_return_pct,
                 sharpe_ratio: metrics.sharpe_ratio,
@@ -374,6 +393,8 @@ pub fn compute_walk_forward(
 
     let is_fees: f64 = is_trades.iter().map(|t| t.fees_paid).sum();
     let oos_fees: f64 = oos_trades.iter().map(|t| t.fees_paid).sum();
+    let is_cb = is_trades.iter().any(|t| t.exit_reason.contains("Circuit Breaker"));
+    let oos_cb = oos_trades.iter().any(|t| t.exit_reason.contains("Circuit Breaker"));
 
     let is_metrics = compute_performance_metrics(
         symbol,
@@ -385,7 +406,7 @@ pub fn compute_walk_forward(
         is_max_dd,
         is_bars_in_mkt,
         is_fees,
-        false,
+        is_cb,
     );
 
     let oos_metrics = compute_performance_metrics(
@@ -398,7 +419,7 @@ pub fn compute_walk_forward(
         oos_max_dd,
         oos_bars_in_mkt,
         oos_fees,
-        false,
+        oos_cb,
     );
 
     let (verdict, stability_score, summary) = evaluate_wf_verdict(&is_metrics, &oos_metrics);
@@ -497,10 +518,14 @@ pub fn run_monte_carlo_bootstrap(
         };
     }
 
-    let portfolio_returns: Vec<f64> = trades
-        .iter()
-        .map(|t| (t.net_pnl / initial_capital.max(1.0)).clamp(-0.35, 0.80))
-        .collect();
+    // Normalize each trade's net P&L by the running account equity at trade entry (not static initial capital)
+    // so geometric compounding does not distort later trades after significant gains or drawdowns.
+    let mut running_eq = initial_capital.max(1.0);
+    let mut portfolio_returns: Vec<f64> = Vec::with_capacity(trades.len());
+    for t in trades {
+        portfolio_returns.push((t.net_pnl / running_eq.max(1.0)).clamp(-0.35, 0.80));
+        running_eq = (running_eq + t.net_pnl).max(initial_capital * 0.05);
+    }
 
     let horizon = trades.len().clamp(8, 60);
     let steps = horizon + 1;
@@ -611,5 +636,57 @@ fn round2(v: f64) -> f64 {
         (v * 100.0).round() / 100.0
     } else {
         0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stress_scenarios::generate_stress_scenario_candles;
+
+    #[test]
+    fn test_parameter_sensitivity_sweeps_active_period_for_donchian() {
+        let bars = generate_stress_scenario_candles("STRESS-REGIME", "1d", 260, 42, 1_750_000_000);
+        let report = compute_parameter_sensitivity(
+            "SYNTH_EQUITY",
+            &bars,
+            StrategyId::DonchianTurtle,
+            &StrategyParameters::default(),
+            &ExecutionRiskConfig::default(),
+        );
+        assert_eq!(report.cells.len(), 9);
+        let unique_periods: std::collections::BTreeSet<usize> =
+            report.cells.iter().map(|c| c.fast_ema_period).collect();
+        assert_eq!(unique_periods.len(), 3);
+    }
+
+    #[test]
+    fn test_monte_carlo_normalizes_by_running_equity() {
+        let make_trade = |id: usize, pnl: f64| TradeRecord {
+            id,
+            strategy: "test".to_string(),
+            signal_time: 1000,
+            entry_time: 2000,
+            exit_time: 3000,
+            entry_price: 100.0,
+            exit_price: 110.0,
+            quantity: 1.0,
+            notional: 100.0,
+            gross_pnl: pnl,
+            fees_paid: 0.0,
+            slippage_impact_bps: 0.0,
+            net_pnl: pnl,
+            return_pct: 10.0,
+            bars_held: 1,
+            entry_reason: String::new(),
+            exit_reason: String::new(),
+        };
+        let trades = vec![make_trade(1, 5_000.0), make_trade(2, 7_500.0)];
+        let report = run_monte_carlo_bootstrap(10_000.0, &trades, 100);
+        assert!(report.median_final_equity.is_finite());
+        assert!(report.median_final_equity > 10_000.0);
+        // True fractional equity returns are both +50%, so 8 steps -> 10000 * 1.5^8 = 256,289.06
+        // whereas dividing trade #2 by static initial_capital would have produced +75% per draw.
+        assert!((report.median_final_equity - 256_289.06).abs() < 1.0);
     }
 }

@@ -31,14 +31,106 @@ const SECURITY_HEADERS = {
   ].join("; "),
 };
 
-function jsonResponse(body, status = 200, extraHeaders = {}) {
+function resolveAllowedOrigin(request, env) {
+  const origin = request?.headers?.get("Origin") || "";
+  if (!origin) return "";
+  const extra = String(env?.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (
+    origin.startsWith("http://localhost:") ||
+    origin.startsWith("http://127.0.0.1:") ||
+    origin === "https://oxide-quant.zhifanli2000.workers.dev" ||
+    origin === "https://zhifanl.github.io" ||
+    origin.endsWith(".zhifanli2000.workers.dev") ||
+    extra.includes(origin)
+  ) {
+    return origin;
+  }
+  return "";
+}
+
+function buildCorsHeaders(request, env) {
+  const allowed = resolveAllowedOrigin(request, env);
+  const headers = {
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Oxide-Desk, X-Turnstile-Token",
+    Vary: "Origin",
+  };
+  if (allowed) {
+    headers["Access-Control-Allow-Origin"] = allowed;
+  }
+  return headers;
+}
+
+function base64UrlToBytes(input) {
+  const padded = String(input || "").replace(/-/g, "+").replace(/_/g, "/");
+  const padLen = (4 - (padded.length % 4)) % 4;
+  const bin = atob(padded + "=".repeat(padLen));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+async function verifyDeskAuth(request, env, fallbackDeskId) {
+  const jwtSecret = String(env?.SUPABASE_JWT_SECRET || "").trim();
+  const requireAuth = String(env?.REQUIRE_DESK_AUTH || "").toLowerCase() === "true";
+
+  if (!jwtSecret) {
+    if (requireAuth) {
+      return { ok: false, status: 503, error: "desk_auth_secret_unconfigured" };
+    }
+    return { ok: true, deskId: sanitizeDeskId(fallbackDeskId), authenticated: false };
+  }
+
+  const authHeader = request.headers.get("Authorization") || "";
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  if (!token) {
+    return { ok: false, status: 401, error: "missing_bearer_token" };
+  }
+
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return { ok: false, status: 401, error: "invalid_jwt_format" };
+    const [hB64, pB64, sB64] = parts;
+    const header = JSON.parse(new TextDecoder().decode(base64UrlToBytes(hB64)));
+    if (header?.alg !== "HS256") return { ok: false, status: 401, error: "unsupported_jwt_alg" };
+
+    const key = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(jwtSecret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["verify"]
+    );
+    const valid = await crypto.subtle.verify(
+      "HMAC",
+      key,
+      base64UrlToBytes(sB64),
+      new TextEncoder().encode(`${hB64}.${pB64}`)
+    );
+    if (!valid) return { ok: false, status: 401, error: "invalid_jwt_signature" };
+
+    const payload = JSON.parse(new TextDecoder().decode(base64UrlToBytes(pB64)));
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (payload?.exp && Number(payload.exp) <= nowSec) {
+      return { ok: false, status: 401, error: "jwt_expired" };
+    }
+    const sub = String(payload?.sub || "").trim();
+    if (!sub) return { ok: false, status: 401, error: "missing_jwt_sub" };
+    return { ok: true, deskId: sanitizeDeskId(`user_${sub}`), authenticated: true };
+  } catch (_) {
+    return { ok: false, status: 401, error: "jwt_verification_failed" };
+  }
+}
+
+function jsonResponse(body, status = 200, extraHeaders = {}, corsHeaders = {}) {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Oxide-Desk, X-Turnstile-Token",
+      ...corsHeaders,
       ...SECURITY_HEADERS,
       ...extraHeaders,
     },
@@ -160,14 +252,15 @@ export default {
     const path = url.pathname;
     const colo = request.cf?.colo || "EDGE";
 
+    const corsHeaders = buildCorsHeaders(request, env);
+    const replyJson = (body, status = 200, extraHeaders = {}) =>
+      jsonResponse(body, status, extraHeaders, corsHeaders);
+
     if (request.method === "OPTIONS" && path.startsWith("/api/")) {
       return new Response(null, {
         status: 204,
         headers: {
-          "Access-Control-Allow-Origin": "*",
-          "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-          "Access-Control-Allow-Headers":
-            "Content-Type, Authorization, X-Oxide-Desk, X-Turnstile-Token",
+          ...corsHeaders,
           ...SECURITY_HEADERS,
         },
       });
@@ -194,7 +287,7 @@ export default {
       // 1. Edge Health & Capabilities Discovery
       if (path === "/api/health" && request.method === "GET") {
         const tsEnabled = Boolean(env.TURNSTILE_SECRET && env.TURNSTILE_SITEKEY);
-        return jsonResponse(
+        return replyJson(
           {
             status: "ok",
             engine: "cloudflare-edge-rust-wasm",
@@ -236,7 +329,7 @@ export default {
             colo,
           })
         );
-        return jsonResponse(data, status, {
+        return replyJson(data, status, {
           "X-Oxide-Edge-Cache": cacheStatus,
           "X-Oxide-Colo": colo,
         });
@@ -248,7 +341,7 @@ export default {
         const token = payload["cf-turnstile-response"] || payload.token || "";
         const verdict = await verifyTurnstileCanonical(request, env, token, "auth_submit");
         if (!verdict.ok) {
-          return jsonResponse(
+          return replyJson(
             {
               verified: false,
               reason: verdict.reason,
@@ -258,7 +351,7 @@ export default {
             { "X-Oxide-Colo": colo }
           );
         }
-        return jsonResponse(
+        return replyJson(
           { verified: true, action: verdict.action, hostname: verdict.hostname },
           200,
           { "X-Oxide-Colo": colo }
@@ -268,34 +361,47 @@ export default {
       // 4. Phase 2: 24/7 Autonomous SQLite Durable Object Paper Broker + WebSocket Streaming
       if (path === "/api/live/ws") {
         if (!env.BROKER_DO) {
-          return jsonResponse({ error: "Durable Object binding unavailable" }, 503);
+          return replyJson({ error: "Durable Object binding unavailable" }, 503);
         }
-        const deskId = sanitizeDeskId(url.searchParams.get("desk") || "default");
-        const stub = env.BROKER_DO.getByName(deskId);
+        const auth = await verifyDeskAuth(request, env, url.searchParams.get("desk") || "default");
+        if (!auth.ok) {
+          return replyJson({ error: auth.error }, auth.status);
+        }
+        const stub = env.BROKER_DO.getByName(auth.deskId);
         return stub.fetch(request);
       }
 
       if (path === "/api/live/status" && request.method === "GET") {
-        const deskId = sanitizeDeskId(
+        const auth = await verifyDeskAuth(
+          request,
+          env,
           url.searchParams.get("desk") || request.headers.get("X-Oxide-Desk") || "default"
         );
+        if (!auth.ok) {
+          return replyJson({ error: auth.error }, auth.status);
+        }
         const prefSym = url.searchParams.get("symbol") || "";
-        const stub = env.BROKER_DO.getByName(deskId);
-        const snap = await stub.getStatus(deskId, prefSym);
-        return jsonResponse(snap, 200, { "X-Oxide-Colo": colo });
+        const stub = env.BROKER_DO.getByName(auth.deskId);
+        const snap = await stub.getStatus(auth.deskId, prefSym);
+        return replyJson(snap, 200, { "X-Oxide-Colo": colo });
       }
 
       if (path === "/api/live/control" && request.method === "POST") {
         const body = await request.json();
-        const deskId = sanitizeDeskId(
+        const auth = await verifyDeskAuth(
+          request,
+          env,
           body.desk_id ||
             url.searchParams.get("desk") ||
             request.headers.get("X-Oxide-Desk") ||
             "default"
         );
-        const stub = env.BROKER_DO.getByName(deskId);
-        const snap = await stub.applyControl(deskId, body);
-        return jsonResponse(snap, 200, { "X-Oxide-Colo": colo });
+        if (!auth.ok) {
+          return replyJson({ error: auth.error }, auth.status);
+        }
+        const stub = env.BROKER_DO.getByName(auth.deskId);
+        const snap = await stub.applyControl(auth.deskId, body);
+        return replyJson(snap, 200, { "X-Oxide-Colo": colo });
       }
 
       // 5. Edge Rust-WASM Quantitative & Dossier Endpoints
@@ -307,12 +413,12 @@ export default {
         if (Array.isArray(uni?.instruments) && uni.instruments.length > 0) {
           cat.instruments = uni.instruments;
         }
-        return jsonResponse(cat, 200, { "X-Oxide-Colo": colo });
+        return replyJson(cat, 200, { "X-Oxide-Colo": colo });
       }
 
       if (path === "/api/validate" && request.method === "GET") {
         const rep = JSON.parse(wasm.wasm_run_validation_suite_json());
-        return jsonResponse(rep, 200, { "X-Oxide-Colo": colo });
+        return replyJson(rep, 200, { "X-Oxide-Colo": colo });
       }
 
       if (
@@ -323,7 +429,7 @@ export default {
         const verdicts = JSON.parse(
           wasm.wasm_evaluate_portfolio_disciplines_json(JSON.stringify(req))
         );
-        return jsonResponse(verdicts, 200, { "X-Oxide-Colo": colo });
+        return replyJson(verdicts, 200, { "X-Oxide-Colo": colo });
       }
 
       if (path === "/api/investor/dossier" && request.method === "POST") {
@@ -354,7 +460,7 @@ export default {
             })
           )
         );
-        return jsonResponse(dossier, 200, { "X-Oxide-Colo": colo });
+        return replyJson(dossier, 200, { "X-Oxide-Colo": colo });
       }
 
       if (path === "/api/backtest" && request.method === "POST") {
@@ -385,7 +491,7 @@ export default {
             })
           )
         );
-        return jsonResponse(res, 200, { "X-Oxide-Colo": colo });
+        return replyJson(res, 200, { "X-Oxide-Colo": colo });
       }
 
       if (path === "/api/compare" && request.method === "POST") {
@@ -415,7 +521,7 @@ export default {
             })
           )
         );
-        return jsonResponse(cmp, 200, { "X-Oxide-Colo": colo });
+        return replyJson(cmp, 200, { "X-Oxide-Colo": colo });
       }
 
       if (path === "/api/optimize" && request.method === "POST") {
@@ -440,7 +546,7 @@ export default {
             })
           )
         );
-        return jsonResponse(report, 200, { "X-Oxide-Colo": colo });
+        return replyJson(report, 200, { "X-Oxide-Colo": colo });
       }
 
       if (path === "/api/screener" && request.method === "POST") {
@@ -483,7 +589,7 @@ export default {
             })
           )
         );
-        return jsonResponse(report, 200, { "X-Oxide-Colo": colo });
+        return replyJson(report, 200, { "X-Oxide-Colo": colo });
       }
 
       if (path === "/api/portfolio" && request.method === "POST") {
@@ -497,7 +603,7 @@ export default {
         ).slice(0, 10);
 
         if (uniqueSyms.length < 2) {
-          return jsonResponse(
+          return replyJson(
             { error: "Select at least 2 distinct symbols for a multi-asset portfolio." },
             400
           );
@@ -531,10 +637,10 @@ export default {
             })
           )
         );
-        return jsonResponse(report, 200, { "X-Oxide-Colo": colo });
+        return replyJson(report, 200, { "X-Oxide-Colo": colo });
       }
 
-      return jsonResponse({ error: `Unknown API endpoint: ${path}` }, 404);
+      return replyJson({ error: `Unknown API endpoint: ${path}` }, 404);
     } catch (err) {
       console.error(
         JSON.stringify({
@@ -544,7 +650,7 @@ export default {
           error: err instanceof Error ? err.message : String(err),
         })
       );
-      return jsonResponse(
+      return replyJson(
         { error: err instanceof Error ? err.message : String(err) },
         500,
         { "X-Oxide-Colo": colo }

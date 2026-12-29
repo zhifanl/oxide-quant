@@ -509,7 +509,12 @@ fn evaluate_hurst_momentum(
                     ),
                 };
             }
-            return evaluate_ema_regime(idx, candles, indicators, risk, Some(pos));
+            if let SignalAction::ExitLong { reason } =
+                evaluate_kama_adaptive(idx, candles, indicators, risk, Some(pos))
+            {
+                return SignalAction::ExitLong { reason };
+            }
+            return evaluate_donchian_turtle(idx, candles, indicators, risk, Some(pos));
         } else {
             let max_hold = (half_life.round() as usize).clamp(5, 22);
             if let Some(bb_mid) = ind.bb_middle {
