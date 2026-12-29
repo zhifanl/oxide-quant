@@ -1,9 +1,16 @@
 import { renderWatchlistBar } from "../components/shell.js";
-import { saveUserPreferences, signOutCloud } from "../services/cloudSync.js";
+import {
+  deriveUserProfileSummary,
+  exportWorkspaceBackupJson,
+  importWorkspaceBackupJson,
+  saveUserPreferences,
+  signOutCloud,
+} from "../services/cloudSync.js";
 import { getInstrumentMeta, searchLiveSymbols } from "../services/liveIntel.js";
 import {
   ALLOC_LABELS,
   saveJsonStorage,
+  SIZING_LABELS,
   state,
   subscribeStore,
 } from "../store.js";
@@ -17,15 +24,30 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       <section class="route-view active">
         <div class="section-hero">
           <div>
-            <div class="route-breadcrumb">CLOUD WORKSPACE &amp; PREFERENCES</div>
-            <h2>Watchlists, Saved Portfolios &amp; Cloud Sync</h2>
-            <p>Manage your Supabase Postgres-synced default experience hub, risk settings, multiple named watchlists, saved portfolios, and strategy snapshots.</p>
+            <div class="route-breadcrumb">PERSONAL WORKSPACE &amp; WATCHLISTS</div>
+            <h2>Watchlists, Saved Portfolios &amp; Investor Preferences</h2>
+            <p>Organize focused watchlists by sector or single fund family, manage your risk defaults, and launch saved multi-asset portfolios or strategy snapshots across devices.</p>
           </div>
-          <div class="hero-actions" id="workspace-account-actions">
-            <a href="/auth" class="btn-primary" id="btn-ws-goto-auth" data-route="auth" ${
+          <div class="hero-actions" id="workspace-account-actions" style="flex-wrap:wrap;">
+            <button type="button" class="btn-outline compact" id="btn-ws-export-json" title="Download portable JSON backup of your watchlists, portfolios, and preferences">
+              <svg class="icon-14"><use href="#ic-download"></use></svg>
+              <span>Export JSON</span>
+            </button>
+            <label class="btn-outline compact" style="cursor:pointer;" title="Restore watchlists, portfolios, and preferences from a JSON backup">
+              <svg class="icon-14"><use href="#ic-upload"></use></svg>
+              <span>Import JSON</span>
+              <input type="file" id="input-ws-import-json" accept=".json,application/json" hidden />
+            </label>
+            <a href="/auth" class="btn-tonal compact" id="btn-ws-profile-settings" data-route="auth" ${
+              state.user ? "" : "hidden"
+            }>
+              <svg class="icon-14"><use href="#ic-user"></use></svg>
+              <span>Profile &amp; Security</span>
+            </a>
+            <a href="/auth" class="btn-primary compact" id="btn-ws-goto-auth" data-route="auth" ${
               state.user ? "hidden" : ""
-            }>Sign In to Sync Cloud</a>
-            <button type="button" class="btn-outline" id="btn-ws-signout" ${
+            }>Sign In to Sync Devices</a>
+            <button type="button" class="btn-outline compact" id="btn-ws-signout" ${
               state.user ? "" : "hidden"
             }>Sign Out</button>
           </div>
@@ -38,7 +60,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             <div class="card-header">
               <div>
                 <h2 class="card-title">Default Experience &amp; Risk Preferences</h2>
-                <span class="card-subtitle">Synced to <code>public.user_preferences</code></span>
+                <span class="card-subtitle">Applied automatically across Investor Hub, Portfolio Studio &amp; Pure Quant Lab</span>
               </div>
               <button type="button" class="btn-primary compact" id="btn-save-preferences">
                 <svg class="icon-14"><use href="#ic-save"></use></svg>
@@ -55,7 +77,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                 </div>
                 <div>
                   <label class="field-label" for="pref-default-symbol">Default Startup Symbol</label>
-                  <input type="text" id="pref-default-symbol" class="text-input" value="${escapeHtml(
+                  <input type="text" id="pref-default-symbol" class="text-input mono-val" value="${escapeHtml(
                     state.defaultStartupSymbol || state.symbol || ""
                   )}" placeholder="Auto (Live Top Liquid)" maxlength="16" />
                 </div>
@@ -95,6 +117,24 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                   </select>
                 </div>
               </div>
+
+              <div class="grid-2col mt-10">
+                <div>
+                  <label class="field-label" for="pref-target-vol">Target Volatility (%)</label>
+                  <input type="number" id="pref-target-vol" class="text-input" value="${
+                    state.risk.target_volatility_pct
+                  }" min="5" max="60" step="1" />
+                </div>
+                <div style="display:flex;align-items:flex-end;">
+                  <label class="switch-row full-width" style="border:1px solid var(--border-subtle);padding:8px 10px;border-radius:var(--radius-sm);">
+                    <span>Colorblind-Safe Chart Palette</span>
+                    <input type="checkbox" id="pref-colorblind" ${
+                      state.colorblindSafe ? "checked" : ""
+                    } />
+                    <span class="switch-ui"></span>
+                  </label>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -102,7 +142,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             <div class="card-header">
               <div>
                 <h2 class="card-title">Named Watchlists</h2>
-                <span class="card-subtitle">Synced to <code>public.user_watchlists</code> — build focused lists by single fund sponsor, sector, or theme</span>
+                <span class="card-subtitle">Build focused lists by single fund sponsor, sector, or investment theme</span>
               </div>
               <button type="button" class="btn-outline compact" id="btn-wl-stage-current" title="Copy currently pinned top-bar symbols into the watchlist builder">
                 <span>Copy Active Bar</span>
@@ -142,7 +182,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           <div class="card-header">
             <div>
               <h2 class="card-title">Saved Multi-Asset Portfolios</h2>
-              <span class="card-subtitle">Synced to <code>public.saved_portfolios</code></span>
+              <span class="card-subtitle">Saved allocation baskets ready to reopen in Portfolio Studio</span>
             </div>
           </div>
           <div class="table-scroll">
@@ -167,7 +207,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           <div class="card-header">
             <div>
               <h2 class="card-title">Saved Quant Backtest Snapshots</h2>
-              <span class="card-subtitle">Synced to <code>public.saved_strategies</code></span>
+              <span class="card-subtitle">Saved strategy, parameter &amp; risk configurations ready to reopen in Pure Quant Lab</span>
             </div>
           </div>
           <div class="table-scroll">
@@ -195,14 +235,23 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   function renderAccountBanner() {
     if ($("btn-ws-goto-auth")) $("btn-ws-goto-auth").hidden = Boolean(state.user);
     if ($("btn-ws-signout")) $("btn-ws-signout").hidden = !state.user;
+    if ($("btn-ws-profile-settings")) $("btn-ws-profile-settings").hidden = !state.user;
     const banner = $("workspace-sync-banner");
     if (!banner) return;
     if (state.user) {
-      banner.innerHTML = `Cloud Sync active as <strong>${escapeHtml(
-        state.user.email || "Authenticated User"
-      )}</strong> — preferences, tracked SEC 13F institutions, watchlists, portfolios, and paper brokerage state persist in Supabase Postgres with Row-Level Security.`;
+      const profile = deriveUserProfileSummary(state.user);
+      const mandateTxt = `${SIZING_LABELS[state.risk.position_sizing_mode] || "ATR Parity"} · ${Number(
+        state.risk.risk_per_trade_pct
+      ).toFixed(2)}% risk/trade`;
+      banner.innerHTML = `Signed in as <strong>${escapeHtml(
+        profile.label
+      )}</strong> (${escapeHtml(
+        profile.email || "Verified Account"
+      )}) · Active Mandate: <strong>${escapeHtml(
+        mandateTxt
+      )}</strong>. Watchlists, pinned SEC 13F institutions, saved portfolios, strategy snapshots, and paper trading state sync automatically across your devices.`;
     } else {
-      banner.innerHTML = `Guest Mode active — preferences, watchlists, and saved portfolios are stored locally in this browser. Sign in on <code>/auth</code> to persist and sync across devices via Supabase Postgres with Row-Level Security.`;
+      banner.innerHTML = `Guest Mode active — your preferences, watchlists, and saved portfolios are stored locally on this device. <a href="/auth" class="text-action" data-route="auth">Sign in with Google, GitHub, or Email</a> to sync across devices.`;
     }
   }
 
@@ -359,7 +408,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         return;
       }
       state.savedWatchlists.unshift(data);
-      showToast(`Watchlist "${rawName}" saved to Supabase Postgres`);
+      showToast(`Watchlist "${rawName}" saved to your account`);
     } else {
       state.savedWatchlists.unshift({
         id: `local-${Date.now()}`,
@@ -368,7 +417,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         is_active: true,
       });
       saveJsonStorage("oxide_named_watchlists_v4_live", state.savedWatchlists);
-      showToast(`Watchlist "${rawName}" saved locally`);
+      showToast(`Watchlist "${rawName}" saved on this device`);
     }
 
     $("input-new-wl-name").value = "";
@@ -428,7 +477,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             if (state.sb && state.user && typeof wl.id === "number") {
               const { error } = await state.sb.from("user_watchlists").delete().eq("id", wl.id);
               if (error) {
-                showToast(`Cloud delete failed: ${error.message}`);
+                showToast(`Delete failed: ${error.message}`);
                 return;
               }
             }
@@ -489,7 +538,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             if (state.sb && state.user && typeof p.id === "number") {
               const { error } = await state.sb.from("saved_portfolios").delete().eq("id", p.id);
               if (error) {
-                showToast(`Cloud delete failed: ${error.message}`);
+                showToast(`Delete failed: ${error.message}`);
                 return;
               }
             }
@@ -542,7 +591,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             if (state.sb && state.user && typeof s.id === "number") {
               const { error } = await state.sb.from("saved_strategies").delete().eq("id", s.id);
               if (error) {
-                showToast(`Cloud delete failed: ${error.message}`);
+                showToast(`Delete failed: ${error.message}`);
                 return;
               }
             }
@@ -560,7 +609,21 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     async mount(outlet) {
       outlet.innerHTML = template();
 
-      $("btn-ws-signout").addEventListener("click", signOutCloud);
+      $("btn-ws-signout").addEventListener("click", () => signOutCloud("local"));
+      $("btn-ws-export-json")?.addEventListener("click", exportWorkspaceBackupJson);
+      $("input-ws-import-json")?.addEventListener("change", async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          await importWorkspaceBackupJson(await file.text());
+          renderTables();
+        } catch (err) {
+          showToast(`Import failed: ${err.message || err}`);
+        } finally {
+          e.target.value = "";
+        }
+      });
+
       $("btn-save-preferences").addEventListener("click", async () => {
         const expMode = $("pref-exp-mode").value || "investor";
         await saveUserPreferences({
@@ -568,7 +631,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           defaultSymbol: ($("pref-default-symbol").value.trim() || state.symbol || "").toUpperCase(),
           initialCapital: Number($("pref-capital").value) || 10000,
           riskPct: Number($("pref-risk-pct").value) || 2.0,
+          targetVolPct: Number($("pref-target-vol").value) || 15.0,
           sizingMode: $("pref-sizing-mode").value || "atr_risk_parity",
+          colorblindSafe: Boolean($("pref-colorblind").checked),
           expMode,
         });
         await setExperienceMode(expMode, { navigateIfHidden: false });
@@ -599,7 +664,12 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       $("btn-create-watchlist").addEventListener("click", saveWatchlist);
 
       unsubStore = subscribeStore((topic) => {
-        if (topic === "auth" || topic === "workspace" || topic === "cloud_synced") {
+        if (
+          topic === "auth" ||
+          topic === "workspace" ||
+          topic === "cloud_synced" ||
+          topic === "preferences"
+        ) {
           renderTables();
         }
       });

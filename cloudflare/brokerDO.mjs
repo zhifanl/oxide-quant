@@ -152,7 +152,7 @@ export class AutonomousBrokerDO extends DurableObject {
       JSON.stringify({
         symbol,
         timeframe,
-        data_source: `${dataSource} [SQLite DO]`,
+        data_source: dataSource,
         candles,
         strategy_id: strategyId,
         params,
@@ -286,7 +286,7 @@ export class AutonomousBrokerDO extends DurableObject {
       ...rawSnap,
       edge_durable_object: {
         desk_id: deskId,
-        storage_backend: "Cloudflare Durable Object SQLite",
+        storage_backend: "autonomous-edge-state",
         autonomous_24_7: Boolean(rawSnap.running),
         autonomous_interval_ms: autoIntervalMs,
         autonomous_alarms_fired: alarmsFired,
@@ -318,11 +318,18 @@ export class AutonomousBrokerDO extends DurableObject {
       const speed = Math.max(1, Math.min(20, Number(snap.speed_multiplier) || 4));
       return Math.max(450, Math.floor(2400 / speed));
     }
-    return hasLiveClients ? Math.min(configuredAutoMs, 5000) : configuredAutoMs;
+    // Free-quota guardrail: when 0 WebSockets are watching, throttle unattended background alarms to >= 60s
+    return hasLiveClients ? Math.min(configuredAutoMs, 5000) : Math.max(configuredAutoMs, 60_000);
   }
 
   async syncActiveDeskRegistry(deskId, isRunning) {
     if (!this.env.OXIDE_INTEL_KV || !deskId) return;
+    if (
+      String(deskId).startsWith("preview_") ||
+      String(this.env.OXIDE_ENV || "") === "preview"
+    ) {
+      return;
+    }
     const nextState = Boolean(isRunning);
     if (this.lastRegisteredRunning === nextState) return;
     this.lastRegisteredRunning = nextState;
@@ -370,6 +377,7 @@ export class AutonomousBrokerDO extends DurableObject {
     const wasm = getWasm();
     let broker = await this.ensureBrokerHydrated(deskId);
     const action = String(payload.action || "status");
+    this.setMeta("last_client_active_at", Date.now());
 
     if (payload.params) this.setMeta("params", payload.params);
     if (payload.risk) this.setMeta("risk", payload.risk);
@@ -416,7 +424,7 @@ export class AutonomousBrokerDO extends DurableObject {
           JSON.stringify({
             symbol: ds.symbol,
             timeframe: ds.timeframe,
-            data_source: `${ds.source} [SQLite DO]`,
+            data_source: ds.source,
             candles: ds.candles,
             strategy_id: strat,
             params,
@@ -476,6 +484,16 @@ export class AutonomousBrokerDO extends DurableObject {
     const cur = JSON.parse(broker.snapshot_json());
     if (!cur.running) return;
 
+    // Free-quota guardrail: auto-pause unattended desks after 12 hours without client activity
+    const wsCount = this.ctx.getWebSockets().length;
+    const lastActive = Number(this.getMeta("last_client_active_at", Date.now())) || Date.now();
+    if (wsCount === 0 && Date.now() - lastActive > 12 * 3600_000) {
+      const pausedSnap = JSON.parse(broker.set_running(false));
+      this.persistSnapshotToSqlite(pausedSnap);
+      await this.scheduleOrCancelAlarm(pausedSnap, true);
+      return;
+    }
+
     let nextSnap;
     if (cur.feed_mode === "live_exchange_quote") {
       const spot = await fetchLiveSpotQuote(cur.symbol);
@@ -505,6 +523,7 @@ export class AutonomousBrokerDO extends DurableObject {
 
     if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
       await this.ensureBrokerHydrated(deskId, prefSym);
+      this.setMeta("last_client_active_at", Date.now());
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server, [deskId]);
@@ -522,10 +541,18 @@ export class AutonomousBrokerDO extends DurableObject {
         await this.scheduleOrCancelAlarm(snap);
       }
 
+      const offeredProtocols = (request.headers.get("Sec-WebSocket-Protocol") || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const upgradeHeaders = offeredProtocols.includes("oxide-auth")
+        ? { "Sec-WebSocket-Protocol": "oxide-auth" }
+        : {};
+
       return new Response(null, {
         status: 101,
         webSocket: client,
-        headers: { "Sec-WebSocket-Protocol": "oxide-auth" },
+        headers: upgradeHeaders,
       });
     }
 
@@ -538,6 +565,7 @@ export class AutonomousBrokerDO extends DurableObject {
       const text =
         typeof message === "string" ? message : new TextDecoder().decode(message);
       const cmd = JSON.parse(text);
+      this.setMeta("last_client_active_at", Date.now());
       if (cmd.action === "ping") {
         ws.send(JSON.stringify({ type: "pong", server_ts: new Date().toISOString() }));
         return;

@@ -64,6 +64,57 @@ function buildCorsHeaders(request, env) {
   return headers;
 }
 
+const DEFAULT_SUPABASE_URL = "https://ocelzaeagahhwmreothi.supabase.co";
+const MAX_JSON_BODY_BYTES = 2_000_000;
+
+let cachedPublicJwks = {
+  url: "",
+  keys: null,
+  expiresAt: 0,
+};
+
+class PayloadTooLargeError extends Error {
+  constructor() {
+    super("request_too_large");
+    this.name = "PayloadTooLargeError";
+  }
+}
+
+async function readBoundedJson(request, maxBytes = MAX_JSON_BODY_BYTES) {
+  if (!request.body) return {};
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try {
+            await reader.cancel("payload_too_large");
+          } catch (_) {}
+          throw new PayloadTooLargeError();
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch (_) {}
+  }
+  if (total === 0) return {};
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const ch of chunks) {
+    merged.set(ch, offset);
+    offset += ch.byteLength;
+  }
+  return JSON.parse(new TextDecoder().decode(merged));
+}
+
 function base64UrlToBytes(input) {
   const padded = String(input || "").replace(/-/g, "+").replace(/_/g, "/");
   const padLen = (4 - (padded.length % 4)) % 4;
@@ -73,16 +124,48 @@ function base64UrlToBytes(input) {
   return bytes;
 }
 
+async function getSupabasePublicJwks(supabaseBaseUrl, forceRefresh = false) {
+  const jwksUrl = `${supabaseBaseUrl}/auth/v1/.well-known/jwks.json`;
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    cachedPublicJwks.keys &&
+    cachedPublicJwks.url === jwksUrl &&
+    now < cachedPublicJwks.expiresAt
+  ) {
+    return cachedPublicJwks.keys;
+  }
+  const resp = await fetch(jwksUrl, {
+    headers: { Accept: "application/json" },
+    signal: AbortSignal.timeout(5_000),
+  });
+  if (!resp.ok) throw new Error(`jwks_http_${resp.status}`);
+  const data = await resp.json();
+  const keys = Array.isArray(data?.keys) ? data.keys : [];
+  cachedPublicJwks = {
+    url: jwksUrl,
+    keys,
+    expiresAt: now + 3_600_000,
+  };
+  return keys;
+}
+
+function withEnvironmentNamespace(env, rawDeskId) {
+  const clean = sanitizeDeskId(rawDeskId);
+  if (String(env?.OXIDE_ENV || "") === "preview") {
+    const alias = sanitizeDeskId(env?.PREVIEW_ALIAS || "pr").slice(0, 18);
+    if (clean.startsWith("preview_")) return clean;
+    return sanitizeDeskId(`preview_${alias}_${clean}`);
+  }
+  return clean;
+}
+
 async function verifyDeskAuth(request, env, fallbackDeskId) {
   const jwtSecret = String(env?.SUPABASE_JWT_SECRET || "").trim();
+  const supabaseBaseUrl = String(env?.SUPABASE_URL || DEFAULT_SUPABASE_URL)
+    .trim()
+    .replace(/\/+$/, "");
   const requireAuth = String(env?.REQUIRE_DESK_AUTH || "").toLowerCase() === "true";
-
-  if (!jwtSecret) {
-    if (requireAuth) {
-      return { ok: false, status: 503, error: "desk_auth_secret_unconfigured" };
-    }
-    return { ok: true, deskId: sanitizeDeskId(fallbackDeskId), authenticated: false };
-  }
 
   const authHeader = request.headers.get("Authorization") || "";
   let token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
@@ -94,12 +177,20 @@ async function verifyDeskAuth(request, env, fallbackDeskId) {
     const idx = protocols.indexOf("oxide-auth");
     if (idx >= 0 && protocols[idx + 1]) token = protocols[idx + 1];
   }
+
   if (!token) {
+    if (requireAuth) {
+      return { ok: false, status: 401, error: "missing_bearer_token" };
+    }
     const fallback = sanitizeDeskId(fallbackDeskId);
-    // Guest desks are random 80-bit ids minted client-side; user desks
-    // require a verified JWT so they cannot be claimed by guessing a UUID.
+    // Guest desks are random >=80-bit IDs minted client-side; user_* desks
+    // strictly require a verified ES256/HS256 JWT so they can never be claimed by UUID.
     if (/^desk_[a-zA-Z0-9_-]{16,}$/.test(fallback)) {
-      return { ok: true, deskId: fallback, authenticated: false };
+      return {
+        ok: true,
+        deskId: withEnvironmentNamespace(env, fallback),
+        authenticated: false,
+      };
     }
     return { ok: false, status: 401, error: "missing_bearer_token" };
   }
@@ -109,21 +200,46 @@ async function verifyDeskAuth(request, env, fallbackDeskId) {
     if (parts.length !== 3) return { ok: false, status: 401, error: "invalid_jwt_format" };
     const [hB64, pB64, sB64] = parts;
     const header = JSON.parse(new TextDecoder().decode(base64UrlToBytes(hB64)));
-    if (header?.alg !== "HS256") return { ok: false, status: 401, error: "unsupported_jwt_alg" };
+    const signedInput = new TextEncoder().encode(`${hB64}.${pB64}`);
+    const sigBytes = base64UrlToBytes(sB64);
 
-    const key = await crypto.subtle.importKey(
-      "raw",
-      new TextEncoder().encode(jwtSecret),
-      { name: "HMAC", hash: "SHA-256" },
-      false,
-      ["verify"]
-    );
-    const valid = await crypto.subtle.verify(
-      "HMAC",
-      key,
-      base64UrlToBytes(sB64),
-      new TextEncoder().encode(`${hB64}.${pB64}`)
-    );
+    let valid = false;
+    if (header?.alg === "ES256") {
+      let keys = await getSupabasePublicJwks(supabaseBaseUrl, false);
+      let jwk = keys.find(
+        (k) => k?.kty === "EC" && k?.crv === "P-256" && (!header.kid || k.kid === header.kid)
+      );
+      if (!jwk && header.kid) {
+        keys = await getSupabasePublicJwks(supabaseBaseUrl, true);
+        jwk = keys.find((k) => k?.kty === "EC" && k?.crv === "P-256" && k.kid === header.kid);
+      }
+      if (!jwk) return { ok: false, status: 401, error: "unknown_jwt_kid" };
+      const pubKey = await crypto.subtle.importKey(
+        "jwk",
+        jwk,
+        { name: "ECDSA", namedCurve: "P-256" },
+        false,
+        ["verify"]
+      );
+      valid = await crypto.subtle.verify(
+        { name: "ECDSA", hash: "SHA-256" },
+        pubKey,
+        sigBytes,
+        signedInput
+      );
+    } else if (header?.alg === "HS256" && jwtSecret) {
+      const hmacKey = await crypto.subtle.importKey(
+        "raw",
+        new TextEncoder().encode(jwtSecret),
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["verify"]
+      );
+      valid = await crypto.subtle.verify("HMAC", hmacKey, sigBytes, signedInput);
+    } else {
+      return { ok: false, status: 401, error: "unsupported_jwt_alg" };
+    }
+
     if (!valid) return { ok: false, status: 401, error: "invalid_jwt_signature" };
 
     const payload = JSON.parse(new TextDecoder().decode(base64UrlToBytes(pB64)));
@@ -135,9 +251,16 @@ async function verifyDeskAuth(request, env, fallbackDeskId) {
     if (!aud.includes("authenticated")) {
       return { ok: false, status: 401, error: "invalid_jwt_audience" };
     }
+    if (payload?.iss && payload.iss !== `${supabaseBaseUrl}/auth/v1`) {
+      return { ok: false, status: 401, error: "invalid_jwt_issuer" };
+    }
     const sub = String(payload?.sub || "").trim();
     if (!sub) return { ok: false, status: 401, error: "missing_jwt_sub" };
-    return { ok: true, deskId: sanitizeDeskId(`user_${sub}`), authenticated: true };
+    return {
+      ok: true,
+      deskId: withEnvironmentNamespace(env, `user_${sub}`),
+      authenticated: true,
+    };
   } catch (_) {
     return { ok: false, status: 401, error: "jwt_verification_failed" };
   }
@@ -313,7 +436,7 @@ export default {
           {
             status: "ok",
             engine: "cloudflare-edge-rust-wasm",
-            version: "4.6.0",
+            version: "4.7.0",
             edge_colo: colo,
             turnstile_sitekey: tsEnabled ? env.TURNSTILE_SITEKEY : null,
             capabilities: {
@@ -359,7 +482,10 @@ export default {
 
       // 3. Canonical Cloudflare Turnstile Server-Side Siteverify Endpoint
       if (path === "/api/turnstile/verify" && request.method === "POST") {
-        const payload = await request.json().catch(() => ({}));
+        const payload = await readBoundedJson(request).catch((e) => {
+          if (e instanceof PayloadTooLargeError) throw e;
+          return {};
+        });
         const token = payload["cf-turnstile-response"] || payload.token || "";
         const verdict = await verifyTurnstileCanonical(request, env, token, "auth_submit");
         if (!verdict.ok) {
@@ -413,7 +539,7 @@ export default {
 
       if (path === "/api/live/control" && request.method === "POST") {
         if (!env.BROKER_DO) return replyJson({ error: "Durable Object binding unavailable" }, 503);
-        const body = await request.json();
+        const body = await readBoundedJson(request);
         const auth = await verifyDeskAuth(
           request,
           env,
@@ -451,7 +577,7 @@ export default {
         (path === "/api/disciplines/portfolio" || path === "/api/masters/portfolio") &&
         request.method === "POST"
       ) {
-        const req = await request.json();
+        const req = await readBoundedJson(request);
         const verdicts = JSON.parse(
           wasm.wasm_evaluate_portfolio_disciplines_json(JSON.stringify(req))
         );
@@ -459,7 +585,7 @@ export default {
       }
 
       if (path === "/api/investor/dossier" && request.method === "POST") {
-        const req = await request.json();
+        const req = await readBoundedJson(request);
         const symbol = await resolveSymbolOrDefault(env, ctx, req.symbol);
         const limit = Math.max(160, Math.min(650, Number(req.limit) || 320));
 
@@ -490,7 +616,7 @@ export default {
       }
 
       if (path === "/api/backtest" && request.method === "POST") {
-        const req = await request.json();
+        const req = await readBoundedJson(request);
         const symbol = await resolveSymbolOrDefault(env, ctx, req.symbol);
         const tf = req.timeframe || "1d";
         const limit = Math.max(60, Math.min(1000, Number(req.limit) || 400));
@@ -521,7 +647,7 @@ export default {
       }
 
       if (path === "/api/compare" && request.method === "POST") {
-        const req = await request.json();
+        const req = await readBoundedJson(request);
         const symbol = await resolveSymbolOrDefault(env, ctx, req.symbol);
         const tf = req.timeframe || "1d";
         const limit = Math.max(60, Math.min(1000, Number(req.limit) || 400));
@@ -551,7 +677,7 @@ export default {
       }
 
       if (path === "/api/optimize" && request.method === "POST") {
-        const req = await request.json();
+        const req = await readBoundedJson(request);
         const symbol = await resolveSymbolOrDefault(env, ctx, req.symbol);
         const tf = req.timeframe || "1d";
         const limit = Math.max(80, Math.min(1000, Number(req.limit) || 400));
@@ -576,7 +702,7 @@ export default {
       }
 
       if (path === "/api/screener" && request.method === "POST") {
-        const req = await request.json();
+        const req = await readBoundedJson(request);
         const { uni, map } = await getLiveUniverseMap(env, ctx);
         const syms =
           Array.isArray(req.symbols) && req.symbols.length > 0
@@ -619,7 +745,7 @@ export default {
       }
 
       if (path === "/api/portfolio" && request.method === "POST") {
-        const req = await request.json();
+        const req = await readBoundedJson(request);
         const uniqueSyms = Array.from(
           new Set(
             (req.symbols || [])
@@ -668,6 +794,9 @@ export default {
 
       return replyJson({ error: `Unknown API endpoint: ${path}` }, 404);
     } catch (err) {
+      if (err instanceof PayloadTooLargeError) {
+        return replyJson({ error: "request_too_large" }, 413, { "X-Oxide-Colo": colo });
+      }
       console.error(
         JSON.stringify({
           event: "edge_api_error",

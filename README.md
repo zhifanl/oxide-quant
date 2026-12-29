@@ -1,4 +1,4 @@
-# OxideQuant v4.6
+# OxideQuant v4.7
 
 <p align="left">
   <img src="./web/assets/logo-128.png" alt="OxideQuant Brand Logo" width="76" height="76" />
@@ -7,6 +7,7 @@
 **100% live, zero-hardcoded Rust + WebAssembly institutional research & quantitative trading platform: 10,127+ live SEC EDGAR & exchange security discovery across 12 market sectors & 5 multi-cap screener cohorts, multi-pane Investor Hub technicals (Volume, RSI, MACD & Support/Resistance breakout guides), 10-category live SEC Form 13F-HR XML holdings & QoQ diff explorer, 10 quantitative factor disciplines, an 8-strategy causal T+1 Pure Quant Lab, and a 24/7 multi-asset Cloudflare SQLite Durable Object paper execution desk backed by Supabase Postgres.**
 
 [![Rust Quant CI](https://github.com/zhifanl/oxide-quant/actions/workflows/ci.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/ci.yml)
+[![PR Review Agent](https://github.com/zhifanl/oxide-quant/actions/workflows/pr-review-agent.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/pr-review-agent.yml)
 [![Cloudflare Edge CI/CD](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-cloudflare.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-cloudflare.yml)
 [![Supabase Edge CI/CD](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-supabase.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-supabase.yml)
 [![Deploy WASM Terminal](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml)

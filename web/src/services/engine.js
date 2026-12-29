@@ -51,7 +51,7 @@ export function getActiveBrokerDeskId() {
   if (state.user?.id) {
     return `user_${String(state.user.id).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48)}`;
   }
-  return state.brokerDeskId || "desk_guest";
+  return state.brokerDeskId;
 }
 
 export async function connectBrokerWebSocket() {
@@ -143,8 +143,8 @@ export async function initRuntimeEngine() {
         const badge = $("runtime-badge");
         if (badge) {
           badge.textContent = state.isCloudflareEdge
-            ? `CLOUDFLARE EDGE${state.edgeColo ? ` · ${state.edgeColo}` : ""}`
-            : "NATIVE RUST";
+            ? `LIVE CLOUD${state.edgeColo ? ` · ${state.edgeColo}` : ""}`
+            : "LIVE ENGINE";
           badge.classList.remove("wasm");
         }
         const [catRes, valRes, liveUni] = await Promise.all([
@@ -160,7 +160,7 @@ export async function initRuntimeEngine() {
     }
   } catch (_) {}
 
-  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=4.6.0", import.meta.url).href;
+  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=4.7.0", import.meta.url).href;
   const [wasmMod, liveUni] = await Promise.all([
     import(wasmEntryUrl),
     fetchLiveMarketUniverse(),
@@ -171,7 +171,7 @@ export async function initRuntimeEngine() {
 
   const badge = $("runtime-badge");
   if (badge) {
-    badge.textContent = "RUST WASM";
+    badge.textContent = "LOCAL ENGINE";
     badge.classList.add("wasm");
   }
 
@@ -219,7 +219,7 @@ export async function executeInvestorDossier() {
       state.customCandles && state.customCandles.length >= 30
         ? Promise.resolve({
             symbol: state.symbol,
-            source: state.customSource || "Imported OHLCV CSV (WASM)",
+            source: state.customSource || "Imported OHLCV CSV",
             candles: state.customCandles,
           })
         : loadWasmMarketDataset(state.symbol, "1d", 320),
@@ -277,7 +277,7 @@ export async function executeBacktest() {
     });
   } else {
     let candles = state.customCandles;
-    let source = state.customSource || "Imported OHLCV CSV (WASM)";
+    let source = state.customSource || "Imported OHLCV CSV";
     if (!candles || candles.length < 30) {
       const ds = await loadWasmMarketDataset(state.symbol, state.timeframe, state.limit);
       candles = ds.candles;
@@ -570,7 +570,10 @@ export async function executeScreener(opts = {}) {
       if (report) report.cohort = activeCohort;
     }
   } finally {
-    state.screenerLoading = false;
+    if (isCurrentRequest("screener", reqToken)) {
+      state.screenerLoading = false;
+      notifyStore("screener_loading");
+    }
   }
 
   if (!isCurrentRequest("screener", reqToken)) return null;
@@ -581,12 +584,13 @@ export async function executeScreener(opts = {}) {
 
 export async function executePortfolio() {
   if (state.portfolioSymbols.length < 2) return null;
+  const reqToken = nextRequestToken("portfolio");
   const params = buildParamsPayload();
   const risk = buildRiskPayload();
   let report;
 
   if (state.runtimeMode === "server") {
-    const resp = await fetch(`${ASSET_PREFIX}api/portfolio`, {
+    report = await fetchJson(`${ASSET_PREFIX}api/portfolio`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -600,8 +604,6 @@ export async function executePortfolio() {
         risk,
       }),
     });
-    if (!resp.ok) throw new Error(await resp.text());
-    report = await resp.json();
   } else {
     const datasets = await Promise.all(
       state.portfolioSymbols.map((sym) => loadWasmMarketDataset(sym, "1d", state.limit))
@@ -629,6 +631,7 @@ export async function executePortfolio() {
     );
   }
 
+  if (!isCurrentRequest("portfolio", reqToken)) return null;
   state.portfolioReport = report;
   notifyStore("portfolio");
   await executePortfolioDisciplines();

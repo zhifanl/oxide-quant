@@ -23,6 +23,12 @@ import {
   showToast,
 } from "../utils/format.js";
 
+function formatIntelCacheLabel(rawStatus) {
+  if (!rawStatus) return "";
+  if (String(rawStatus).includes("HIT")) return "INSTANT CACHE";
+  return "LIVE FEED";
+}
+
 const INSTITUTION_CATEGORIES = [
   ["all_recent", "All Live 13F Filers"],
   ["asset_managers", "Global Asset Managers"],
@@ -202,9 +208,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             <div>
               <div class="route-breadcrumb">U.S. SEC EDGAR LIVE 13F-HR &amp; 13F-HR/A DIRECTORY <span class="pill-tag" id="edge-kv-cache-pill" ${
                 state.lastIntelCacheStatus ? "" : "hidden"
-              }>${escapeHtml(
-      state.lastIntelCacheStatus ? `CLOUDFLARE ${state.lastIntelCacheStatus}` : ""
-    )}</span></div>
+              }>${escapeHtml(formatIntelCacheLabel(state.lastIntelCacheStatus))}</span></div>
               <h2 class="card-title">Live Institutional 13F Explorer (10 Institutional Categories &amp; Full EDGAR Search)</h2>
               <span class="card-subtitle">Explore asset managers, multi-strategy hedge funds, quant desks, public pensions, university endowments, banks, family offices, and venture managers live from SEC EDGAR</span>
             </div>
@@ -1051,9 +1055,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         if (topic === "portfolio_disciplines") renderPortfolioVerdicts();
         if (topic === "edge_cache" && $("edge-kv-cache-pill")) {
           $("edge-kv-cache-pill").hidden = !state.lastIntelCacheStatus;
-          $("edge-kv-cache-pill").textContent = state.lastIntelCacheStatus
-            ? `CLOUDFLARE ${state.lastIntelCacheStatus}`
-            : "";
+          $("edge-kv-cache-pill").textContent = formatIntelCacheLabel(state.lastIntelCacheStatus);
         }
       });
 

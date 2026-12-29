@@ -126,13 +126,15 @@ export function createTerminalChartsManager({ clearPresetHighlight }) {
           shape: "arrowUp",
           text: `BUY ${fmtPrice(tr.entry_price)}`,
         });
-        markers.push({
-          time: tr.exit_time,
-          position: "aboveBar",
-          color: tr.net_pnl >= 0 ? posHex() : negHex(),
-          shape: "arrowDown",
-          text: `${tr.net_pnl >= 0 ? "+" : ""}${tr.return_pct.toFixed(1)}%`,
-        });
+        if (tr.exit_reason !== "End-of-test mark-to-market close") {
+          markers.push({
+            time: tr.exit_time,
+            position: "aboveBar",
+            color: tr.net_pnl >= 0 ? posHex() : negHex(),
+            shape: "arrowDown",
+            text: `${tr.net_pnl >= 0 ? "+" : ""}${tr.return_pct.toFixed(1)}%`,
+          });
+        }
       }
     }
     if (state.chartLayers.oosSplit && res.walk_forward?.split_timestamp) {

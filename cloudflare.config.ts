@@ -26,17 +26,17 @@ export default defineConfig(({ isPreview }) => ({
     },
     env: {
       ASSETS: bindings.assets(),
-      ...(isPreview
-        ? {}
-        : {
-            OXIDE_INTEL_KV: bindings.kv({
-              id: "6f917098cb2a421f89d5d1b22f5d0425",
-            }),
-            BROKER_DO: bindings.durableObject({
-              worker: "oxide-quant",
-              exportName: "AutonomousBrokerDO",
-            }),
-          }),
+      OXIDE_ENV: bindings.text(isPreview ? "preview" : "production"),
+      PREVIEW_ALIAS: bindings.text(
+        process.env.WORKERS_CI_BRANCH || process.env.GITHUB_HEAD_REF || "preview"
+      ),
+      OXIDE_INTEL_KV: bindings.kv({
+        id: "6f917098cb2a421f89d5d1b22f5d0425",
+      }),
+      BROKER_DO: bindings.durableObject({
+        worker: "oxide-quant",
+        exportName: "AutonomousBrokerDO",
+      }),
       TURNSTILE_SITEKEY: bindings.text(
         process.env.TURNSTILE_SITEKEY || "0x4AAAAAAHHAeBSFVwymEVYQ"
       ),

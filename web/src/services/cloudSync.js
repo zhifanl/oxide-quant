@@ -1,3 +1,5 @@
+import { applyTheme } from "../charts/theme.js";
+import { renderWatchlistBar } from "../components/shell.js";
 import {
   ALLOC_LABELS,
   APP_BASE,
@@ -10,8 +12,168 @@ import {
   SUPABASE_PUBLISHABLE_KEY,
   SUPABASE_URL,
 } from "../store.js";
-import { $, showToast } from "../utils/format.js";
+import { $, escapeHtml, safeHttpUrl, showToast } from "../utils/format.js";
 import { disconnectBrokerWebSocket, executePortfolio, sendBrokerControl } from "./engine.js";
+
+export const INVESTOR_MANDATE_PRESETS = [
+  {
+    id: "preservation",
+    title: "Capital Preservation",
+    subtitle: "Low drawdown, conservative tail-risk sizing",
+    riskPct: 0.75,
+    targetVolPct: 10.0,
+    sizingMode: "cvar_tail_parity",
+    expMode: "investor",
+  },
+  {
+    id: "compounder",
+    title: "Balanced Compounder",
+    subtitle: "Steady long-horizon quality & moat focus",
+    riskPct: 1.5,
+    targetVolPct: 15.0,
+    sizingMode: "atr_risk_parity",
+    expMode: "investor",
+  },
+  {
+    id: "multifactor",
+    title: "Active Multi-Factor",
+    subtitle: "Cross-sectional factor screening & portfolios",
+    riskPct: 2.0,
+    targetVolPct: 18.0,
+    sizingMode: "volatility_target",
+    expMode: "advanced",
+  },
+  {
+    id: "systematic",
+    title: "Systematic Quant",
+    subtitle: "Full walk-forward T+1 backtesting & execution",
+    riskPct: 2.5,
+    targetVolPct: 22.0,
+    sizingMode: "half_kelly",
+    expMode: "quant",
+  },
+];
+
+export function deriveUserProfileSummary(user = state.user) {
+  if (!user) {
+    return {
+      initials: "G",
+      label: "Guest",
+      email: "",
+      avatarUrl: "",
+      primaryProvider: "guest",
+      providers: [],
+      createdAt: "",
+      lastSignInAt: "",
+    };
+  }
+  const meta = user.user_metadata || {};
+  const rawName =
+    state.displayName ||
+    meta.full_name ||
+    meta.name ||
+    meta.preferred_username ||
+    meta.user_name ||
+    (user.email || "Investor").split("@")[0];
+  const cleanName = String(rawName || "Investor").trim();
+  const parts = cleanName.split(/[\s._-]+/).filter(Boolean);
+  const initials =
+    parts.length >= 2
+      ? `${parts[0][0]}${parts[1][0]}`.toUpperCase()
+      : cleanName.slice(0, 2).toUpperCase() || "OX";
+  const rawAvatar = typeof meta.avatar_url === "string" ? meta.avatar_url.trim() : "";
+  const avatarUrl = rawAvatar.startsWith("https://") ? safeHttpUrl(rawAvatar) : "";
+
+  const identities = Array.isArray(user.identities) ? user.identities : [];
+  const providers = Array.from(
+    new Set(
+      [
+        user.app_metadata?.provider,
+        ...(Array.isArray(user.app_metadata?.providers) ? user.app_metadata.providers : []),
+        ...identities.map((id) => id?.provider),
+      ]
+        .filter(Boolean)
+        .map((p) => String(p).toLowerCase())
+    )
+  );
+  const primaryProvider = providers[0] || "email";
+
+  return {
+    initials,
+    label: cleanName,
+    email: user.email || "",
+    avatarUrl,
+    primaryProvider,
+    providers: providers.length ? providers : ["email"],
+    createdAt: user.created_at || "",
+    lastSignInAt: user.last_sign_in_at || "",
+  };
+}
+
+export async function fetchAuthExternalProviders(force = false) {
+  if (state.authExternalProviders && !force) {
+    return state.authExternalProviders;
+  }
+  try {
+    const resp = await fetch(`${SUPABASE_URL}/auth/v1/settings`, {
+      headers: {
+        apikey: SUPABASE_PUBLISHABLE_KEY,
+        Accept: "application/json",
+      },
+    });
+    if (resp.ok) {
+      const json = await resp.json();
+      state.authExternalProviders = json?.external || {};
+      return state.authExternalProviders;
+    }
+  } catch (_) {}
+  return state.authExternalProviders || {};
+}
+
+export async function startOAuthProviderFlow(provider, linkExisting = false) {
+  const cleanProvider = String(provider || "").toLowerCase();
+  const label = cleanProvider === "github" ? "GitHub" : "Google";
+  if (!state.sb) {
+    return { ok: false, message: "Account service is temporarily unavailable." };
+  }
+
+  const external = await fetchAuthExternalProviders();
+  if (external && external[cleanProvider] === false) {
+    return {
+      ok: false,
+      providerDisabled: true,
+      message: `${label} 1-click sign-in is not yet activated on this deployment. Use your email password or a 1-click email code / magic link below.`,
+    };
+  }
+
+  const redirectTo = `${window.location.origin}${APP_BASE}/workspace`;
+  if (linkExisting && state.user && typeof state.sb.auth.linkIdentity === "function") {
+    const { data, error } = await state.sb.auth.linkIdentity({
+      provider: cleanProvider,
+      options: { redirectTo },
+    });
+    if (error) {
+      return { ok: false, message: error.message || `Could not connect ${label}.` };
+    }
+    if (data?.url) window.location.assign(data.url);
+    return { ok: true };
+  }
+
+  const { data, error } = await state.sb.auth.signInWithOAuth({
+    provider: cleanProvider,
+    options: {
+      redirectTo,
+      queryParams: cleanProvider === "google" ? { prompt: "select_account" } : undefined,
+    },
+  });
+  if (error) {
+    return { ok: false, message: error.message || `${label} sign-in could not start.` };
+  }
+  if (data?.url) {
+    window.location.assign(data.url);
+  }
+  return { ok: true };
+}
 
 export function inspectAuthCallbackParams() {
   const rawHash = (window.location.hash || "").replace(/^#/, "");
@@ -25,41 +187,75 @@ export function inspectAuthCallbackParams() {
     window.history.replaceState(null, "", `${APP_BASE}/auth`);
     const friendly =
       errCode === "otp_expired"
-        ? "That email link was already used or expired. If you already clicked it once, your email is confirmed — sign in with your password below."
-        : `${errDesc || "Email confirmation error"}. Try signing in with your password or request a one-time code.`;
+        ? "That sign-in link was already used or expired. Sign in below or request a fresh one-time code."
+        : `${errDesc || "Authentication could not complete"}. Sign in below or request a one-time code.`;
     state.authUrlNotice = { message: friendly, kind: "info" };
-    return { forceRoute: "auth", hasTokenCallback: false, tokenHash: null, tokenType: null };
+    return {
+      forceRoute: "auth",
+      hasTokenCallback: false,
+      oauthCode: null,
+      tokenHash: null,
+      tokenType: null,
+    };
   }
 
   const hasAccessToken = hashParams.has("access_token") || rawHash.includes("access_token=");
-  const code = searchParams.get("code");
+  const oauthCode = searchParams.get("code");
   const tokenHash = searchParams.get("token_hash");
   const tokenType = searchParams.get("type");
 
-  if (hasAccessToken || code || (tokenHash && tokenType)) {
+  if (hasAccessToken || oauthCode || (tokenHash && tokenType)) {
     return {
       forceRoute: "workspace",
       hasTokenCallback: true,
+      oauthCode,
       tokenHash,
       tokenType,
     };
   }
-  return { forceRoute: null, hasTokenCallback: false, tokenHash: null, tokenType: null };
+  return {
+    forceRoute: null,
+    hasTokenCallback: false,
+    oauthCode: null,
+    tokenHash: null,
+    tokenType: null,
+  };
 }
 
 export function renderAuthHeaderBadge() {
   const syncPill = $("nav-sync-pill");
+  const authBtn = $("btn-header-auth");
   const authLabel = $("header-auth-label");
   if (!syncPill || !authLabel) return;
 
   if (state.user) {
-    authLabel.textContent = (state.user.email || "Account").split("@")[0];
-    syncPill.textContent = "CLOUD";
+    const profile = deriveUserProfileSummary(state.user);
+    syncPill.textContent = "SYNCED";
     syncPill.classList.add("pass");
+    if (authBtn) {
+      authBtn.classList.add("is-signed-in");
+      const avatarHtml = profile.avatarUrl
+        ? `<img src="${escapeHtml(profile.avatarUrl)}" alt="" class="header-avatar-img" referrerpolicy="no-referrer" />`
+        : `<span class="header-avatar-monogram">${escapeHtml(profile.initials)}</span>`;
+      authBtn.innerHTML = `
+        ${avatarHtml}
+        <span id="header-auth-label">${escapeHtml(profile.label.slice(0, 18))}</span>
+      `;
+    } else {
+      authLabel.textContent = profile.label.slice(0, 18);
+    }
   } else {
-    authLabel.textContent = "Sign In";
     syncPill.textContent = "LOCAL";
     syncPill.classList.remove("pass");
+    if (authBtn) {
+      authBtn.classList.remove("is-signed-in");
+      authBtn.innerHTML = `
+        <svg class="icon-14"><use href="#ic-user"></use></svg>
+        <span id="header-auth-label">Sign In</span>
+      `;
+    } else {
+      authLabel.textContent = "Sign In";
+    }
   }
 }
 
@@ -73,20 +269,32 @@ export function initSupabaseClient(onNavigate) {
     },
   });
 
+  fetchAuthExternalProviders().catch(() => {});
+
   state.sb.auth.onAuthStateChange(async (event, session) => {
     const prevUserId = state.user?.id || null;
     state.user = session?.user || null;
-    if (state.user) state.pendingSignup = null;
+    if (state.user) {
+      state.pendingSignup = null;
+      if (!state.displayName) {
+        const meta = state.user.user_metadata || {};
+        state.displayName = meta.full_name || meta.name || "";
+      }
+    }
     renderAuthHeaderBadge();
     notifyStore("auth");
 
     if (state.user && state.user.id !== prevUserId) {
-      if ((window.location.hash || "").includes("access_token=")) {
+      if (
+        (window.location.hash || "").includes("access_token=") ||
+        (window.location.search || "").includes("code=")
+      ) {
         window.history.replaceState(null, "", `${APP_BASE}/workspace`);
       }
       await syncFromSupabaseCloud();
+      renderAuthHeaderBadge();
       if (event === "SIGNED_IN" && state.activeRoute === "auth" && onNavigate) {
-        showToast(`Signed in as ${state.user.email}`);
+        showToast(`Signed in as ${state.user.email || deriveUserProfileSummary().label}`);
         await onNavigate("workspace");
       }
     } else if (!state.user && prevUserId) {
@@ -95,7 +303,7 @@ export function initSupabaseClient(onNavigate) {
   });
 }
 
-export async function syncFromSupabaseCloud() {
+export async function syncFromSupabaseCloud({ silent = false } = {}) {
   if (!state.sb || !state.user) return;
   try {
     const [prefRes, wlRes, stratRes, portRes, brokerRes, trackedRes] = await Promise.all([
@@ -112,15 +320,18 @@ export async function syncFromSupabaseCloud() {
 
     if (prefRes.data) {
       const p = prefRes.data;
-      state.displayName = p.display_name || "";
+      state.displayName = p.display_name || state.displayName || "";
+      state.investorTitle = p.ui_layout?.investorTitle || state.investorTitle || "";
       state.defaultStartupSymbol = p.default_symbol || state.symbol || "";
+      state.colorblindSafe = Boolean(p.colorblind_safe);
       state.risk.initial_capital = Number(p.initial_capital || 10000);
       state.risk.risk_per_trade_pct = Number(p.risk_per_trade_pct || 2.0);
       state.risk.commission_bps = Number(p.commission_bps ?? 4);
+      state.risk.target_volatility_pct = Number(p.target_volatility_pct || 15.0);
       state.risk.position_sizing_mode = p.position_sizing_mode || "atr_risk_parity";
       if (p.theme) {
         state.theme = p.theme === "light" ? "light" : "dark";
-        document.documentElement.setAttribute("data-theme", state.theme);
+        applyTheme(state.theme);
       }
       if (p.ui_layout?.experienceMode) {
         state.experienceMode = p.ui_layout.experienceMode;
@@ -131,18 +342,18 @@ export async function syncFromSupabaseCloud() {
       .map((r) => r.error)
       .filter(Boolean);
     if (syncErrors.length > 0) {
-      showToast(`Cloud sync incomplete: ${syncErrors[0].message}`);
+      if (!silent) showToast(`Account sync incomplete: ${syncErrors[0].message}`);
       return;
     }
+
     if (Array.isArray(wlRes.data)) {
       state.savedWatchlists = wlRes.data;
-    }
-    if (Array.isArray(wlRes.data) && wlRes.data.length > 0) {
-      state.savedWatchlists = wlRes.data;
-      const activeWl = wlRes.data.find((w) => w.is_active) || wlRes.data[0];
-      if (activeWl?.symbols?.length > 0) {
-        state.watchlist = activeWl.symbols;
-        state.activeWatchlistName = activeWl.name.toUpperCase();
+      if (wlRes.data.length > 0) {
+        const activeWl = wlRes.data.find((w) => w.is_active) || wlRes.data[0];
+        if (activeWl?.symbols?.length > 0) {
+          state.watchlist = activeWl.symbols;
+          state.activeWatchlistName = activeWl.name.toUpperCase();
+        }
       }
     }
 
@@ -167,18 +378,39 @@ export async function syncFromSupabaseCloud() {
       });
     }
 
+    state.lastCloudSyncAt = new Date().toISOString();
+    renderAuthHeaderBadge();
     notifyStore("cloud_synced");
-    showToast("Synced workspace from Supabase Cloud");
+    if (!silent) showToast("Workspace synced across devices");
   } catch (_) {}
 }
 
 export async function saveUserPreferences(formValues) {
-  state.displayName = formValues.displayName;
-  state.defaultStartupSymbol = formValues.defaultSymbol;
-  state.risk.initial_capital = formValues.initialCapital;
-  state.risk.risk_per_trade_pct = formValues.riskPct;
-  state.risk.position_sizing_mode = formValues.sizingMode;
-  state.experienceMode = formValues.expMode;
+  if (typeof formValues.displayName === "string") state.displayName = formValues.displayName;
+  if (typeof formValues.investorTitle === "string") state.investorTitle = formValues.investorTitle;
+  if (typeof formValues.defaultSymbol === "string") state.defaultStartupSymbol = formValues.defaultSymbol;
+  if (Number.isFinite(Number(formValues.initialCapital)) && Number(formValues.initialCapital) >= 100) {
+    state.risk.initial_capital = Number(formValues.initialCapital);
+  }
+  if (Number.isFinite(Number(formValues.riskPct)) && Number(formValues.riskPct) > 0) {
+    state.risk.risk_per_trade_pct = Number(formValues.riskPct);
+  }
+  if (Number.isFinite(Number(formValues.targetVolPct)) && Number(formValues.targetVolPct) > 0) {
+    state.risk.target_volatility_pct = Number(formValues.targetVolPct);
+  }
+  if (typeof formValues.sizingMode === "string") {
+    state.risk.position_sizing_mode = formValues.sizingMode;
+  }
+  if (typeof formValues.expMode === "string") {
+    state.experienceMode = formValues.expMode;
+  }
+  if (typeof formValues.colorblindSafe === "boolean") {
+    state.colorblindSafe = formValues.colorblindSafe;
+  }
+  if (formValues.theme === "light" || formValues.theme === "dark") {
+    state.theme = formValues.theme;
+    applyTheme(state.theme);
+  }
 
   const payload = {
     display_name: state.displayName,
@@ -194,6 +426,7 @@ export async function saveUserPreferences(formValues) {
     target_volatility_pct: state.risk.target_volatility_pct,
     ui_layout: {
       experienceMode: state.experienceMode,
+      investorTitle: state.investorTitle,
       visiblePanels: state.visiblePanels,
       chartLayers: state.chartLayers,
       chartSubpanes: state.chartSubpanes,
@@ -202,18 +435,214 @@ export async function saveUserPreferences(formValues) {
   saveJsonStorage("oxide_prefs_v3", payload);
 
   if (state.sb && state.user) {
-    const { error } = await state.sb
-      .from("user_preferences")
-      .upsert({ user_id: state.user.id, ...payload }, { onConflict: "user_id" });
-    if (error) {
-      showToast(`Cloud save error: ${error.message}`);
+    const [prefUpsert] = await Promise.all([
+      state.sb
+        .from("user_preferences")
+        .upsert({ user_id: state.user.id, ...payload }, { onConflict: "user_id" }),
+      state.sb.auth
+        .updateUser({
+          data: {
+            full_name: state.displayName,
+            investor_title: state.investorTitle,
+          },
+        })
+        .catch(() => ({})),
+    ]);
+    if (prefUpsert?.error) {
+      showToast(`Save error: ${prefUpsert.error.message}`);
       return;
     }
-    showToast("Saved preferences to Supabase Postgres");
+    state.lastCloudSyncAt = new Date().toISOString();
+    showToast("Profile and preferences saved to your account");
   } else {
-    showToast("Saved preferences locally (Sign in to sync to Supabase)");
+    showToast("Preferences saved on this device (sign in to sync across devices)");
   }
+  renderAuthHeaderBadge();
   notifyStore("preferences");
+}
+
+export async function updateAccountPassword(newPassword) {
+  if (!state.sb || !state.user) {
+    throw new Error("Sign in first to update your password.");
+  }
+  const clean = String(newPassword || "");
+  if (clean.length < 6) {
+    throw new Error("Password must be at least 6 characters.");
+  }
+  const { error } = await state.sb.auth.updateUser({ password: clean });
+  if (error) throw error;
+  showToast("Account password updated");
+}
+
+export function exportWorkspaceBackupJson() {
+  const backup = {
+    schema: "oxidequant.workspace.v4.7",
+    exported_at: new Date().toISOString(),
+    profile: {
+      display_name: state.displayName,
+      investor_title: state.investorTitle,
+      theme: state.theme,
+      colorblind_safe: state.colorblindSafe,
+      experience_mode: state.experienceMode,
+      default_symbol: state.defaultStartupSymbol || state.symbol,
+    },
+    risk: { ...state.risk },
+    params: { ...state.params },
+    active_watchlist: {
+      name: state.activeWatchlistName,
+      symbols: [...(state.watchlist || [])],
+    },
+    saved_watchlists: (state.savedWatchlists || []).map((w) => ({
+      name: w.name,
+      symbols: w.symbols || [],
+      is_active: Boolean(w.is_active),
+    })),
+    tracked_institutions: [...(state.trackedInstitutions || [])],
+    saved_portfolios: (state.savedPortfolios || []).map((p) => ({
+      name: p.name,
+      symbols: p.symbols || [],
+      allocation_mode: p.allocation_mode || "inverse_volatility",
+      rebalance_cadence: p.rebalance_cadence || "monthly",
+      metrics_snapshot: p.metrics_snapshot || {},
+    })),
+    saved_strategies: (state.savedStrategies || []).map((s) => ({
+      name: s.name,
+      symbol: s.symbol,
+      timeframe: s.timeframe || "1d",
+      strategy_id: s.strategy_id || "regime_ensemble",
+      params: s.params || {},
+      risk_config: s.risk_config || {},
+      metrics_snapshot: s.metrics_snapshot || {},
+      created_at: s.created_at || new Date().toISOString(),
+    })),
+  };
+
+  const blob = new Blob([JSON.stringify(backup, null, 2)], {
+    type: "application/json;charset=utf-8",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  const stamp = new Date().toISOString().slice(0, 10);
+  a.href = url;
+  a.download = `oxidequant-workspace-${stamp}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast("Exported portable workspace backup JSON");
+}
+
+export async function importWorkspaceBackupJson(rawText) {
+  const parsed = JSON.parse(rawText);
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error("Invalid workspace JSON file.");
+  }
+
+  if (parsed.profile) {
+    if (typeof parsed.profile.display_name === "string") state.displayName = parsed.profile.display_name.slice(0, 60);
+    if (typeof parsed.profile.investor_title === "string") state.investorTitle = parsed.profile.investor_title.slice(0, 80);
+    if (parsed.profile.theme === "light" || parsed.profile.theme === "dark") {
+      state.theme = parsed.profile.theme;
+      applyTheme(state.theme);
+    }
+    if (typeof parsed.profile.colorblind_safe === "boolean") {
+      state.colorblindSafe = parsed.profile.colorblind_safe;
+    }
+    if (["investor", "advanced", "quant"].includes(parsed.profile.experience_mode)) {
+      state.experienceMode = parsed.profile.experience_mode;
+    }
+    if (typeof parsed.profile.default_symbol === "string") {
+      state.defaultStartupSymbol = parsed.profile.default_symbol.toUpperCase().slice(0, 16);
+    }
+  }
+
+  if (parsed.risk && typeof parsed.risk === "object") {
+    if (Number(parsed.risk.initial_capital) >= 100) {
+      state.risk.initial_capital = Number(parsed.risk.initial_capital);
+    }
+    if (Number(parsed.risk.risk_per_trade_pct) > 0) {
+      state.risk.risk_per_trade_pct = Number(parsed.risk.risk_per_trade_pct);
+    }
+    if (Number(parsed.risk.target_volatility_pct) > 0) {
+      state.risk.target_volatility_pct = Number(parsed.risk.target_volatility_pct);
+    }
+    if (typeof parsed.risk.position_sizing_mode === "string") {
+      state.risk.position_sizing_mode = parsed.risk.position_sizing_mode;
+    }
+  }
+
+  if (Array.isArray(parsed.active_watchlist?.symbols) && parsed.active_watchlist.symbols.length > 0) {
+    state.watchlist = parsed.active_watchlist.symbols
+      .map((s) => String(s || "").trim().toUpperCase())
+      .filter(Boolean)
+      .slice(0, 24);
+    state.activeWatchlistName = String(parsed.active_watchlist.name || "LIVE WATCHLIST")
+      .toUpperCase()
+      .slice(0, 60);
+    saveJsonStorage("oxide_watchlist_v4_live", state.watchlist);
+    renderWatchlistBar();
+  }
+
+  if (Array.isArray(parsed.tracked_institutions)) {
+    const cleanInst = parsed.tracked_institutions
+      .filter((x) => x && x.cik && x.name)
+      .slice(0, 50)
+      .map((x) => ({
+        cik: String(x.cik).slice(0, 14),
+        name: String(x.name).slice(0, 120),
+        latest_filing_date: String(x.latest_filing_date || "").slice(0, 20),
+      }));
+    state.trackedInstitutions = cleanInst;
+    saveJsonStorage("oxide_tracked_13f_v4", state.trackedInstitutions);
+  }
+
+  if (Array.isArray(parsed.saved_watchlists) && parsed.saved_watchlists.length > 0) {
+    const importedWls = parsed.saved_watchlists
+      .filter((w) => w && w.name && Array.isArray(w.symbols) && w.symbols.length > 0)
+      .slice(0, 20)
+      .map((w, idx) => ({
+        id: `local-${Date.now()}-${idx}`,
+        name: String(w.name).slice(0, 60),
+        symbols: w.symbols.map((s) => String(s).trim().toUpperCase()).filter(Boolean).slice(0, 24),
+        is_active: Boolean(w.is_active),
+      }));
+    if (state.sb && state.user && importedWls.length > 0) {
+      const { data } = await state.sb
+        .from("user_watchlists")
+        .insert(
+          importedWls.map((w) => ({
+            user_id: state.user.id,
+            name: w.name,
+            symbols: w.symbols,
+            is_active: w.is_active,
+          }))
+        )
+        .select("*");
+      if (Array.isArray(data)) {
+        state.savedWatchlists = [...data, ...state.savedWatchlists];
+      }
+    } else {
+      state.savedWatchlists = [...importedWls, ...state.savedWatchlists];
+      saveJsonStorage("oxide_named_watchlists_v4_live", state.savedWatchlists);
+    }
+  }
+
+  await saveUserPreferences({
+    displayName: state.displayName,
+    investorTitle: state.investorTitle,
+    defaultSymbol: state.defaultStartupSymbol,
+    initialCapital: state.risk.initial_capital,
+    riskPct: state.risk.risk_per_trade_pct,
+    targetVolPct: state.risk.target_volatility_pct,
+    sizingMode: state.risk.position_sizing_mode,
+    expMode: state.experienceMode,
+    colorblindSafe: state.colorblindSafe,
+    theme: state.theme,
+  });
+
+  notifyStore("workspace");
+  notifyStore("cloud_synced");
+  showToast("Workspace JSON backup imported");
 }
 
 export async function saveStrategySnapshot() {
@@ -243,16 +672,16 @@ export async function saveStrategySnapshot() {
       .select("*")
       .single();
     if (error) {
-      showToast(`Cloud save error: ${error.message}`);
+      showToast(`Save error: ${error.message}`);
       return;
     }
     state.savedStrategies.unshift(data);
-    showToast("Strategy snapshot saved to Supabase Postgres");
+    showToast("Strategy snapshot saved to your account");
   } else {
     item.id = `local-${Date.now()}`;
     state.savedStrategies.unshift(item);
     saveJsonStorage("oxide_saved_strategies_v3", state.savedStrategies);
-    showToast("Snapshot saved locally (Sign in on /auth for cloud sync)");
+    showToast("Snapshot saved on this device (sign in to sync across devices)");
   }
   notifyStore("workspace");
 }
@@ -284,16 +713,16 @@ export async function savePortfolioSnapshot() {
       .select("*")
       .single();
     if (error) {
-      showToast(`Cloud save error: ${error.message}`);
+      showToast(`Save error: ${error.message}`);
       return;
     }
     state.savedPortfolios.unshift(data);
-    showToast("Portfolio saved to Supabase Postgres");
+    showToast("Portfolio saved to your account");
   } else {
     item.id = `local-${Date.now()}`;
     state.savedPortfolios.unshift(item);
     saveJsonStorage("oxide_saved_portfolios_v3", state.savedPortfolios);
-    showToast("Portfolio saved locally (Sign in on /auth for cloud sync)");
+    showToast("Portfolio saved on this device (sign in to sync across devices)");
   }
   notifyStore("workspace");
 }
@@ -310,7 +739,7 @@ export async function togglePinActiveInstitution() {
         .eq("user_id", state.user.id)
         .eq("cik", rep.cik);
       if (error) {
-        showToast(`Cloud unpin error: ${error.message}`);
+        showToast(`Unpin error: ${error.message}`);
         return;
       }
     }
@@ -329,7 +758,7 @@ export async function togglePinActiveInstitution() {
         { onConflict: "user_id,cik" }
       );
       if (error) {
-        showToast(`Cloud pin error: ${error.message}`);
+        showToast(`Pin error: ${error.message}`);
         return;
       }
     }
@@ -340,8 +769,8 @@ export async function togglePinActiveInstitution() {
     });
     showToast(
       state.user
-        ? `Pinned ${rep.institution_name} to Supabase Postgres`
-        : `Pinned ${rep.institution_name} locally`
+        ? `Pinned ${rep.institution_name} to your account`
+        : `Pinned ${rep.institution_name} on this device`
     );
   }
   saveJsonStorage("oxide_tracked_13f_v4", state.trackedInstitutions);
@@ -353,7 +782,7 @@ export async function syncPaperBrokerToCloud(onNavigate) {
   if (!snap) return;
   if (!state.sb || !state.user) {
     if (onNavigate) await onNavigate("auth");
-    showToast("Sign in to persist your paper brokerage ledger in Supabase Postgres");
+    showToast("Sign in to save your paper trading ledger across devices");
     return;
   }
   const { error } = await state.sb.from("paper_broker_accounts").upsert(
@@ -371,19 +800,23 @@ export async function syncPaperBrokerToCloud(onNavigate) {
     { onConflict: "user_id" }
   );
   showToast(
-    error ? `Ledger sync error: ${error.message}` : "Paper brokerage ledger synced to Supabase Postgres"
+    error ? `Ledger save error: ${error.message}` : "Paper trading ledger saved to your account"
   );
 }
 
-export async function signOutCloud() {
+export async function signOutCloud(scope = "local") {
   disconnectBrokerWebSocket();
   if (state.sb) {
-    const { error } = await state.sb.auth.signOut();
+    const { error } = await state.sb.auth.signOut({ scope });
     if (error) showToast(`Sign out error: ${error.message}`);
   }
   state.user = null;
   state.liveSnapshot = null;
   renderAuthHeaderBadge();
   notifyStore("auth");
-  showToast("Signed out — returned to local Guest Mode");
+  showToast(
+    scope === "global"
+      ? "Signed out of all devices — returned to Guest Mode"
+      : "Signed out — returned to Guest Mode"
+  );
 }

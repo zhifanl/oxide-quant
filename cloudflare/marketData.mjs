@@ -45,6 +45,48 @@ export function normalizeCnbcEquitySymbol(sym) {
   return upper.replace(/-/g, ".");
 }
 
+export function aggregateHourlyToSession4h(hourly) {
+  const out = [];
+  let dayBuf = [];
+  let currentUtcDay = null;
+
+  const flushDay = () => {
+    for (let i = 0; i < dayBuf.length; i += 4) {
+      const chunk = dayBuf.slice(i, i + 4);
+      if (!chunk.length) continue;
+      const first = chunk[0];
+      const last = chunk[chunk.length - 1];
+      let high = first.high;
+      let low = first.low;
+      let volume = 0;
+      for (const c of chunk) {
+        if (c.high > high) high = c.high;
+        if (c.low < low) low = c.low;
+        volume += c.volume || 0;
+      }
+      out.push({
+        timestamp: first.timestamp,
+        open: first.open,
+        high: Math.max(high, first.open, last.close),
+        low: Math.min(low, first.open, last.close),
+        close: last.close,
+        volume,
+      });
+    }
+    dayBuf = [];
+  };
+
+  for (const c of hourly || []) {
+    const sessionDay = Math.floor((c.timestamp - 18000) / 86400);
+    if (currentUtcDay !== sessionDay) {
+      if (dayBuf.length) flushDay();
+      currentUtcDay = sessionDay;
+    }
+    dayBuf.push(c);
+  }
+  if (dayBuf.length) flushDay();
+  return out;
+}
 export function dedupSortCandles(arr) {
   const byTs = new Map();
   for (const c of arr) {
@@ -169,7 +211,7 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
       },
     });
     const writes = [caches.default.put(cacheReq, toCache).catch(() => {})];
-    if (env.OXIDE_INTEL_KV) {
+    if (env.OXIDE_INTEL_KV && String(env.OXIDE_ENV || "") !== "preview") {
       writes.push(
         env.OXIDE_INTEL_KV.put(kvKey, JSON.stringify(data), {
           expirationTtl: kvTtl,
@@ -206,7 +248,7 @@ export async function loadEdgeMarketCandles(
     return {
       symbol: upper,
       timeframe,
-      source: "Controlled Multi-Regime Stress Scenario (Cloudflare Edge WASM)",
+      source: "Controlled Multi-Regime Stress Scenario",
       candles,
     };
   }
@@ -261,7 +303,7 @@ export async function loadEdgeMarketCandles(
             dataset = {
               symbol: upper,
               timeframe,
-              source: "Coinbase Exchange Spot -> Cloudflare Edge Rust-WASM",
+              source: "Coinbase Exchange Live Spot Feed",
               candles,
             };
           }
@@ -305,7 +347,7 @@ export async function loadEdgeMarketCandles(
             dataset = {
               symbol: upper,
               timeframe,
-              source: "Binance Vision Spot CDN -> Cloudflare Edge Rust-WASM",
+              source: "Binance Vision Spot Market Feed",
               candles,
             };
           }
@@ -356,7 +398,7 @@ export async function loadEdgeMarketCandles(
               dataset = {
                 symbol: upper,
                 timeframe,
-                source: "Twelve Data API -> Cloudflare Edge Rust-WASM",
+                source: "Twelve Data Live Adjusted Feed",
                 candles,
               };
             }
@@ -399,7 +441,7 @@ export async function loadEdgeMarketCandles(
       if (resp.ok) {
         const json = await resp.json();
         const bd = json.barData || {};
-        const candles = dedupSortCandles(
+        let candles = dedupSortCandles(
           (bd.priceBars || [])
             .map((b) => ({
               timestamp: Math.floor(Number(b.tradeTimeinMills) / 1000),
@@ -410,13 +452,17 @@ export async function loadEdgeMarketCandles(
               volume: parseFloat(b.volume || 0),
             }))
             .filter((c) => Number.isFinite(c.close) && c.close > 0 && Number.isFinite(c.timestamp))
-        ).slice(-limit);
+        );
+        if (effectiveTf === "4h") {
+          candles = aggregateHourlyToSession4h(candles);
+        }
+        candles = candles.slice(-limit);
         if (candles.length >= 35) {
           const name = bd.companyName ? `${bd.companyName} · ` : "";
           dataset = {
             symbol: upper,
             timeframe: effectiveTf,
-            source: `${name}Live Adjusted Feed (Cloudflare Edge)`,
+            source: `${name}Live Split/Dividend-Adjusted Feed`,
             candles,
           };
         }

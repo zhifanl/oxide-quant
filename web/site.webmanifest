@@ -1,7 +1,7 @@
 {
   "name": "OxideQuant Quantitative Terminal",
   "short_name": "OxideQuant",
-  "description": "Institutional Rust + WebAssembly quantitative trading, portfolio construction, and execution platform.",
+  "description": "Live market research, institutional SEC 13F filings explorer, portfolio construction, and quantitative backtesting platform.",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#0f1115",

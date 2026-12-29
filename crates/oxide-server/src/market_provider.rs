@@ -363,10 +363,60 @@ async fn fetch_cnbc_adjusted_equity_candles(
 
     candles.sort_by_key(|c| c.timestamp);
     candles.dedup_by_key(|c| c.timestamp);
+    if timeframe == "4h" {
+        candles = aggregate_hourly_to_session_4h(&candles);
+    }
     if candles.len() > limit {
         candles = candles.split_off(candles.len() - limit);
     }
     Ok((company, candles))
+}
+
+fn aggregate_hourly_to_session_4h(hourly: &[Candle]) -> Vec<Candle> {
+    let mut out = Vec::with_capacity(hourly.len() / 3 + 1);
+    let mut day_buf: Vec<&Candle> = Vec::with_capacity(8);
+    let mut current_utc_day: Option<i64> = None;
+
+    let flush_day = |buf: &mut Vec<&Candle>, dest: &mut Vec<Candle>| {
+        for chunk in buf.chunks(4) {
+            if chunk.is_empty() {
+                continue;
+            }
+            let first = chunk[0];
+            let last = chunk[chunk.len() - 1];
+            let high = chunk
+                .iter()
+                .map(|c| c.high)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let low = chunk.iter().map(|c| c.low).fold(f64::INFINITY, f64::min);
+            let volume: f64 = chunk.iter().map(|c| c.volume.max(0.0)).sum();
+            dest.push(Candle {
+                timestamp: first.timestamp,
+                open: first.open,
+                high: high.max(first.open).max(last.close),
+                low: low.min(first.open).min(last.close),
+                close: last.close,
+                volume,
+            });
+        }
+        buf.clear();
+    };
+
+    for c in hourly {
+        // Anchor session boundary at 00:00 EST (05:00 UTC) so US regular & extended hours stay in one session day
+        let session_day = (c.timestamp - 18_000).div_euclid(86_400);
+        if current_utc_day != Some(session_day) {
+            if !day_buf.is_empty() {
+                flush_day(&mut day_buf, &mut out);
+            }
+            current_utc_day = Some(session_day);
+        }
+        day_buf.push(c);
+    }
+    if !day_buf.is_empty() {
+        flush_day(&mut day_buf, &mut out);
+    }
+    out
 }
 
 async fn fetch_binance_vision_candles(
@@ -953,4 +1003,51 @@ pub async fn fetch_ticker_news(
     }
 
     articles
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_aggregate_hourly_to_session_4h_never_merges_across_days() {
+        // Friday 2024-12-27 00:00:00 UTC = 1_735_257_600; 09:30 EST = 14:30 UTC
+        let fri_base = 1_735_257_600_i64 + 14 * 3600 + 1800;
+        let mon_base = fri_base + 3 * 86_400;
+        let mut hourly = Vec::new();
+        for i in 0..7 {
+            hourly.push(Candle {
+                timestamp: fri_base + i * 3600,
+                open: 100.0 + i as f64,
+                high: 101.0 + i as f64,
+                low: 99.0 + i as f64,
+                close: 100.5 + i as f64,
+                volume: 10.0,
+            });
+        }
+        for i in 0..7 {
+            hourly.push(Candle {
+                timestamp: mon_base + i * 3600,
+                open: 200.0 + i as f64,
+                high: 202.0 + i as f64,
+                low: 198.0 + i as f64,
+                close: 201.0 + i as f64,
+                volume: 20.0,
+            });
+        }
+
+        let bars_4h = aggregate_hourly_to_session_4h(&hourly);
+        // 7 bars on Friday -> 2 session bars (4h + 3h); 7 bars on Monday -> 2 session bars (4h + 3h)
+        assert_eq!(bars_4h.len(), 4);
+        assert_eq!(bars_4h[0].timestamp, fri_base);
+        assert_eq!(bars_4h[0].volume, 40.0);
+        assert_eq!(bars_4h[1].timestamp, fri_base + 4 * 3600);
+        assert_eq!(bars_4h[1].close, 106.5);
+        assert_eq!(bars_4h[1].volume, 30.0);
+        assert_eq!(bars_4h[2].timestamp, mon_base);
+        assert_eq!(bars_4h[2].open, 200.0);
+        assert_eq!(bars_4h[2].volume, 80.0);
+        assert_eq!(bars_4h[3].timestamp, mon_base + 4 * 3600);
+        assert_eq!(bars_4h[3].volume, 60.0);
+    }
 }

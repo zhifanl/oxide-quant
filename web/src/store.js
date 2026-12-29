@@ -92,15 +92,17 @@ const cleanSavedWatchlists = Array.isArray(rawSavedWatchlists)
   ? rawSavedWatchlists.filter((w) => w && w.id !== "local-core" && w.id !== "local-funds")
   : [];
 
+const EPHEMERAL_GUEST_DESK_ID = `desk_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
+
 function getOrCreateDeskId() {
   try {
     const existing = localStorage.getItem("oxide_broker_desk_v1");
-    if (existing && /^[a-zA-Z0-9_-]{6,64}$/.test(existing)) return existing;
+    if (existing && /^desk_[a-zA-Z0-9_-]{16,64}$/.test(existing)) return existing;
     const created = `desk_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
     localStorage.setItem("oxide_broker_desk_v1", created);
     return created;
   } catch (_) {
-    return "desk_guest";
+    return EPHEMERAL_GUEST_DESK_ID;
   }
 }
 
@@ -152,14 +154,17 @@ export const state = {
   experienceMode:
     savedExpMode === "advanced" || savedExpMode === "quant" ? savedExpMode : "investor",
 
-  // Supabase Auth & Cloud Persistence
+  // Account Session & Cloud Persistence
   sb: null,
   user: null,
   authTabMode: "signin",
+  authExternalProviders: null,
   otpSentToEmail: "",
   pendingSignup: null,
   authUrlNotice: null,
+  lastCloudSyncAt: null,
   displayName: savedPrefs?.display_name || "",
+  investorTitle: savedPrefs?.ui_layout?.investorTitle || "",
   defaultStartupSymbol: savedPrefs?.default_symbol || "",
   savedWatchlists: cleanSavedWatchlists,
   savedStrategies: loadJsonStorage("oxide_saved_strategies_v3", []),

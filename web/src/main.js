@@ -31,7 +31,15 @@ async function bootstrapApp() {
   }
 
   initSupabaseClient(navigateTo);
-  if (state.sb && authCallback.tokenHash && authCallback.tokenType) {
+  if (state.sb && authCallback.oauthCode) {
+    try {
+      await state.sb.auth.exchangeCodeForSession(authCallback.oauthCode);
+      window.history.replaceState(null, "", `${APP_BASE}/workspace`);
+    } catch (_) {
+      await state.sb.auth.getSession().catch(() => {});
+      window.history.replaceState(null, "", `${APP_BASE}/workspace`);
+    }
+  } else if (state.sb && authCallback.tokenHash && authCallback.tokenType) {
     try {
       await state.sb.auth.verifyOtp({
         token_hash: authCallback.tokenHash,

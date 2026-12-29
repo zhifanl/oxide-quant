@@ -141,7 +141,7 @@ impl DeskHandle {
             snapshot: snap,
             edge_durable_object: DeskRuntimeTelemetry {
                 desk_id: self.desk_id.clone(),
-                storage_backend: "Native Rust Tokio Multi-Desk Actor",
+                storage_backend: "native-desk-actor",
                 autonomous_24_7: running,
                 autonomous_interval_ms: self.autonomous_interval_ms.load(Ordering::Relaxed),
                 autonomous_alarms_fired: self.autonomous_alarms_fired.load(Ordering::Relaxed),
@@ -191,11 +191,10 @@ impl DeskRegistry {
     pub async fn new(client: reqwest::Client) -> Arc<Self> {
         let live_universe = fetch_live_universe(&client).await;
         let default_symbol = live_universe
-            .instruments
-            .iter()
-            .find(|i| i.symbol.ends_with("-USD"))
-            .or_else(|| live_universe.instruments.first())
-            .map(|i| i.symbol.clone())
+            .default_watchlist
+            .first()
+            .cloned()
+            .or_else(|| live_universe.instruments.first().map(|i| i.symbol.clone()))
             .unwrap_or_else(|| "STRESS-REGIME".to_string());
 
         let reg = Arc::new(Self {
@@ -222,7 +221,7 @@ impl DeskRegistry {
         let broker = PaperBroker::new(
             init_ds.symbol,
             init_ds.timeframe,
-            format!("{} [Tokio Actor]", init_ds.source),
+            init_ds.source,
             init_ds.candles,
             StrategyId::RegimeEnsemble,
             StrategyParameters::default(),

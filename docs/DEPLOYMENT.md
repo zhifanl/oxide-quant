@@ -25,12 +25,12 @@ This document is the version-controlled source of truth for **every function, Wo
 | :--- | :--- | :--- | :--- |
 | **Deno Edge Function (`live-intel`)** | Project `ocelzaeagahhwmreothi`, slug `live-intel` (`verify_jwt = false`) | [`supabase/config.toml`](../supabase/config.toml), [`supabase/functions/live-intel/index.ts`](../supabase/functions/live-intel/index.ts) | Live market discovery & SEC EDGAR Form 13F-HR XML + QoQ diff service (`?action=universe`, `search`, `discover_institutions`, `institution_13f`). Powers the static GitHub Pages WASM mirror directly and acts as a cross-cloud fallback for Cloudflare Workers. |
 | **Postgres Schema & RLS Policies** | `public` schema (7 user tables, 100% RLS enabled) | [`supabase/migrations/`](../supabase/migrations/) | Stores user profiles, preferences, custom watchlists, pinned 13F institutions, saved strategy snapshots, saved multi-asset portfolios, and cloud paper-broker ledgers. Enforces `(select auth.uid()) = user_id` on `SELECT`, `INSERT`, `UPDATE` (`USING` + `WITH CHECK`), and `DELETE`. |
-| **Supabase Auth** | Publishable client key (`sb_publishable_...`) | [`web/src/store.js`](../web/src/store.js), [`web/src/pages/authPage.js`](../web/src/pages/authPage.js) | Password, 6-digit Email OTP, and Magic-Link authentication. Uses Supabase's publishable key only (`service_role` is never used in client or Worker code). |
+| **Supabase Auth** | Publishable client key (`sb_publishable_...`) + `ES256` JWKS | [`web/src/store.js`](../web/src/store.js), [`web/src/pages/authPage.js`](../web/src/pages/authPage.js), [`web/src/services/cloudSync.js`](../web/src/services/cloudSync.js) | 1-click Google & GitHub OAuth (`signInWithOAuth` + PKCE), Password, 6-digit Email OTP, and Magic-Link authentication. Uses Supabase's publishable key only (`service_role` is never used in client or Worker code). |
 
 #### Tracked SQL Migrations (Ordered)
-1. [`20261228234500_oxidequant_v3_schema.sql`](../supabase/migrations/20261228234500_oxidequant_v3_schema.sql) — Creates `profiles`, `user_preferences`, `user_watchlists`, `saved_strategies`, `saved_portfolios`, `paper_broker_state`, triggers, indexes, and strict `auth.uid()` RLS policies.
+1. [`20261228234500_oxidequant_v3_schema.sql`](../supabase/migrations/20261228234500_oxidequant_v3_schema.sql) — Creates `user_preferences`, `user_watchlists`, `saved_strategies`, `saved_portfolios`, `paper_broker_accounts`, triggers, indexes, and strict `(select auth.uid()) = user_id` RLS policies.
 2. [`20261229013800_user_tracked_institutions.sql`](../supabase/migrations/20261229013800_user_tracked_institutions.sql) — Creates `user_tracked_institutions` (10-digit CIK constraint + RLS policies) for cloud-synced SEC 13F pins.
-3. [`20261229022000_remove_hardcoded_symbol_defaults.sql`](../supabase/migrations/20261229022000_remove_hardcoded_symbol_defaults.sql) — Removes legacy static ticker defaults from `user_preferences` and `paper_broker_state`.
+3. [`20261229022000_remove_hardcoded_symbol_defaults.sql`](../supabase/migrations/20261229022000_remove_hardcoded_symbol_defaults.sql) — Removes legacy static ticker defaults from `user_preferences` and `paper_broker_accounts`.
 4. [`20261229072500_v44_preferences_and_13f_notes.sql`](../supabase/migrations/20261229072500_v44_preferences_and_13f_notes.sql) — Adds expanded strategy/sizing `CHECK` constraints (`kama_adaptive`, `vwap_institutional`, `hurst_momentum`, `cvar_tail_parity`) and institutional category/notes columns.
 
 ---
@@ -42,9 +42,15 @@ This document is the version-controlled source of truth for **every function, Wo
 
 ---
 
-### Optional Desk Auth & CORS Environment Variables
-- `SUPABASE_JWT_SECRET` (`secret_text`, optional): Enables HS256 JWT verification on Cloudflare Worker `/api/live/*` endpoints and binds `desk_id` to `user_<sub_claim>`. If unset and `REQUIRE_DESK_AUTH` is not `"true"`, local/preview fallback preserves anonymous desk IDs.
-- `REQUIRE_DESK_AUTH` (optional, default `"false"`): When `"true"`, rejects `/api/live/*` requests with `503` if `SUPABASE_JWT_SECRET` is missing.
+### Desk Auth, OAuth Providers & `$0.00` Free-Tier Guardrails
+- **Automatic `ES256` JWKS Verification**: `cloudflare/worker.mjs` verifies user-scoped `/api/live/*` tokens against `https://ocelzaeagahhwmreothi.supabase.co/auth/v1/.well-known/jwks.json` (ECDSA P-256 cached for 1 hour in isolate memory, with optional `HS256` fallback if `SUPABASE_JWT_SECRET` is set). Unauthenticated requests can only access `>= 80`-bit random `desk_<id>` guest desks.
+- **Enabling 1-Click Google & GitHub OAuth (`$0` Free Tier)**:
+  1. In **Supabase Dashboard -> Project `ocelzaeagahhwmreothi` -> Authentication -> URL Configuration**, add `https://oxide-quant.zhifanli2000.workers.dev/workspace` and `https://zhifanl.github.io/oxide-quant/workspace` to **Redirect URLs**.
+  2. Under **Authentication -> Providers -> GitHub** (create a free GitHub OAuth App at `https://github.com/settings/developers` with callback `https://ocelzaeagahhwmreothi.supabase.co/auth/v1/callback`) and **Providers -> Google** (create a free Web OAuth Client in Google Cloud Console with the same callback), paste the Client ID + Secret and toggle **Enable**. The **Continue with Google** and **Continue with GitHub** buttons on `/auth` immediately activate via `/auth/v1/settings` discovery.
+- **`$0.00` Free-Tier Cost Protection**:
+  - **Cloudflare `Workers Free`**: 0 paid bindings (no R2, Queues, or Vectorize); Static Assets are unlimited; unattended Durable Object alarms throttle automatically to `>= 60s` when `0` WebSockets are open and auto-pause after `12 hours` idle; PR previews namespace desks as `preview_<branch>_*` and skip KV writes.
+  - **Supabase `Free` Plan**: Org `tvfnfvvuodswngsizarx` runs strictly on `tier_free` with hard free caps and zero overage billing.
+  - **GitHub Free (Public Repo)**: Unlimited free GitHub Actions minutes on standard runners, free GitHub Pages, and `$0` deterministic PR auditing via [`.github/workflows/pr-review-agent.yml`](../.github/workflows/pr-review-agent.yml) ([`AGENTS.md`](../AGENTS.md)).
 - `ALLOWED_ORIGINS` (optional comma-separated list): Extends the default CORS origin allowlist (`localhost`, `127.0.0.1`, `https://oxide-quant.zhifanli2000.workers.dev`, `https://zhifanl.github.io`, `*.zhifanli2000.workers.dev`) in `cloudflare/worker.mjs`.
 
 ## 2. Reproducible Deployment Instructions

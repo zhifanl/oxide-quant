@@ -1,12 +1,13 @@
 {
   "name": "oxide-quant",
-  "version": "4.6.0",
+  "version": "4.7.0",
   "private": true,
   "type": "module",
   "description": "OxideQuant — Live Market Research, 10-Category SEC 13F Explorer, 8-Model Rust-WASM Quant Engine & 24/7 Cloudflare SQLite Durable Object Paper Broker",
   "scripts": {
     "build:wasm": "bash ./scripts/build-wasm.sh",
     "check:syntax": "node --input-type=module -e 'import fs from \"node:fs\"; import path from \"node:path\"; import { execFileSync } from \"node:child_process\"; function walk(d){for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);if(e.isDirectory())walk(p);else if(/\\.(m?js)$/.test(e.name)&&!p.includes(\"vendor\"))execFileSync(process.execPath,[\"--check\",p]);}} [\"cloudflare\",\"scripts\",\"web/src\"].forEach(walk); console.log(\"All JS/MJS modules passed syntax check.\");'",
+    "review:agent": "node ./scripts/pr-review-agent.mjs",
     "deploy:cloudflare": "bash ./scripts/build-wasm.sh && node ./scripts/deploy-cloudflare.mjs",
     "preview:cloudflare": "bash ./scripts/build-wasm.sh && node ./scripts/deploy-cloudflare.mjs --preview"
   },

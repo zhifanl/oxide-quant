@@ -1,0 +1,68 @@
+name: Automated PR Review Agent
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: pr-review-agent-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  review-agent:
+    name: AGENTS.md Architecture, Security, UX & $0 Free-Tier Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run 8-Domain Automated PR Review Agent ($0 Cost)
+        id: audit
+        env:
+          REVIEW_REPORT_PATH: /tmp/oxidequant-pr-review.md
+        run: node ./scripts/pr-review-agent.mjs
+
+      - name: Publish or Update Sticky Review Comment on Pull Request
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("node:fs");
+            const marker = "<!-- oxidequant-review-agent -->";
+            if (!fs.existsSync("/tmp/oxidequant-pr-review.md")) return;
+            const report = fs.readFileSync("/tmp/oxidequant-pr-review.md", "utf8");
+            const body = `${marker}\n${report}\n\nCommit audited: \`${context.payload.pull_request.head.sha.slice(0, 7)}\``;
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              per_page: 50,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }

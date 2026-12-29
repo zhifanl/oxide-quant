@@ -63,13 +63,13 @@ pub async fn apply_desk_control(
             let sym = guard.symbol.clone();
             guard.push_log(
                 "info",
-                format!("Autonomous Tokio Paper Broker STARTED ({sname} on {sym})"),
+                format!("Autonomous Paper Broker STARTED ({sname} on {sym})"),
             );
         }
         "pause" => {
             let mut guard = desk.broker.write().await;
             guard.running = false;
-            guard.push_log("info", "Autonomous Tokio Paper Broker PAUSED".to_string());
+            guard.push_log("info", "Autonomous Paper Broker PAUSED".to_string());
         }
         "step" => {
             let (fm, sym) = {
@@ -156,12 +156,7 @@ pub async fn apply_desk_control(
                 guard.speed_multiplier = spd.clamp(1, 20);
             }
             if let Some(ds) = maybe_ds {
-                guard.reload_market(
-                    ds.symbol,
-                    ds.timeframe,
-                    format!("{} [Tokio Actor]", ds.source),
-                    ds.candles,
-                );
+                guard.reload_market(ds.symbol, ds.timeframe, ds.source, ds.candles);
             }
         }
         _ => {}
@@ -198,7 +193,8 @@ pub async fn api_live_ws(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let desk_id = extract_desk_id(&query, &headers, None);
-    ws.max_message_size(64 * 1024)
+    ws.protocols(["oxide-auth"])
+        .max_message_size(64 * 1024)
         .max_frame_size(64 * 1024)
         .on_upgrade(move |socket| handle_desk_socket(socket, state, desk_id))
 }

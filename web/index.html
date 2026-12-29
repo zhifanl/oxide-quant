@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>OxideQuant — Live Market Research, SEC 13F Filings &amp; Quant Lab</title>
-  <meta name="description" content="100% live Rust and WebAssembly investment research platform: live SEC EDGAR 10,000+ security discovery, live Form 13F-HR institutional holdings XML parser, live fundamentals &amp; news dossiers, and a causal T+1 Pure Quant Lab backed by Supabase Postgres." />
+  <meta name="description" content="Live market research, 10-category SEC EDGAR Form 13F-HR institutional holdings explorer, fundamental &amp; technical dossiers, and causal T+1 quantitative backtesting platform." />
   <meta name="theme-color" content="#0f1115" />
   <link rel="icon" type="image/png" sizes="32x32" href="./favicon.png" />
   <link rel="icon" type="image/png" sizes="64x64" href="./assets/logo-64.png" />
@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=4.6.0" />
+  <link rel="stylesheet" href="./styles.css?v=4.7.0" />
   <script src="./vendor/lightweight-charts.standalone.production.js"></script>
   <script src="./vendor/supabase.min.js"></script>
 </head>
@@ -70,7 +70,7 @@
           <div class="brand-text">
             <div class="brand-title-row">
               <span class="brand-name">OxideQuant</span>
-              <span class="runtime-tag" id="runtime-badge">RUST ENGINE</span>
+              <span class="runtime-tag" id="runtime-badge">LIVE ENGINE</span>
             </div>
             <div class="brand-sub" id="global-datasource">Connecting live market feeds...</div>
           </div>
@@ -221,8 +221,8 @@
         <div class="modal-brand-head">
           <img src="./assets/logo-128.png" alt="OxideQuant Logo" class="modal-logo-img" width="42" height="42" />
           <div>
-            <h2>OxideQuant v4.6 — Cloudflare Edge Rust-WASM, Multi-Pane Investor Hub, 10-Category SEC 13F &amp; Multi-Asset Paper Desk</h2>
-            <p class="card-subtitle">Unified Cloudflare Workers + Static Assets + SQLite Durable Objects, 10 live SEC EDGAR 13F institutional categories with QoQ diffs, 12 asset sectors, 8 causal T+1 Rust quant models, and 12/12 self-auditing mathematical invariants.</p>
+            <h2>OxideQuant v4.7 — Live Market Research, 10-Category SEC 13F Explorer &amp; Multi-Asset Quant Lab</h2>
+            <p class="card-subtitle">Synchronized 4-pane technical &amp; support/resistance dossiers, 10 live SEC EDGAR Form 13F-HR institutional categories with QoQ diffs, 12 asset sectors, 8 causal T+1 quant models, and 12/12 self-auditing mathematical invariants.</p>
           </div>
         </div>
         <button type="button" class="icon-btn" id="btn-close-guide" aria-label="Close modal">
@@ -235,7 +235,7 @@
         <div class="pipe-node"><span class="pipe-idx">02</span><strong>Live Discovery</strong><span>10,000+ Live SEC Equities, ETFs/Funds &amp; 24h Crypto</span></div>
         <div class="pipe-node"><span class="pipe-idx">03</span><strong>Live SEC 13F-HR</strong><span>Real-Time EDGAR XML Holdings &amp; Factor Fingerprint</span></div>
         <div class="pipe-node"><span class="pipe-idx">04</span><strong>Pure Quant Lab</strong><span>T+1 Backtester, 54-Grid OOS, Friction &amp; PnL Histogram</span></div>
-        <div class="pipe-node"><span class="pipe-idx">05</span><strong>Supabase RLS</strong><span>Postgres Auth, Tracked 13F Institutions &amp; Portfolios</span></div>
+        <div class="pipe-node"><span class="pipe-idx">05</span><strong>Device Sync</strong><span>Cross-Device Profile, Watchlists, 13F Pins &amp; Portfolios</span></div>
       </div>
 
       <div class="guide-grid">
@@ -248,17 +248,17 @@
           <p>Search any institutional filer or 10-digit CIK on <code>/institutions</code> to download and aggregate its latest official Form 13F-HR <code>informationTable</code> XML directly from SEC EDGAR, enriched with live prices, forward P/E, ROE, and 1-click Portfolio Studio import.</p>
         </div>
         <div class="guide-box">
-          <h3>Supabase Postgres + Row-Level Security</h3>
-          <p>User preferences, tracked SEC 13F institutions, single-sponsor watchlists, strategy snapshots, multi-asset portfolios, and paper brokerage state persist in managed Postgres with per-operation <code>(select auth.uid()) = user_id</code> RLS policies.</p>
+          <h3>Account Sync &amp; Portable Backups</h3>
+          <p>Sign in with Google, GitHub, or Email to sync your investor risk mandate, tracked SEC 13F institutions, focused watchlists, strategy snapshots, multi-asset portfolios, and paper trading ledger across devices — or export and import your workspace anytime as portable JSON.</p>
         </div>
         <div class="guide-box">
           <h3>Open-Source Licenses &amp; Attribution</h3>
-          <p>Charts are powered by <strong>Lightweight Charts™ by TradingView</strong> (v5.4.0, Apache License 2.0 — <a href="https://www.tradingview.com/" target="_blank" rel="noopener">tradingview.com</a>). Cloud client powered by <strong>@supabase/supabase-js</strong> (v2.121.0, MIT License).</p>
+          <p>Interactive financial charts are powered by <strong>Lightweight Charts™ by TradingView</strong> (v5.4.0, Apache License 2.0 — <a href="https://www.tradingview.com/" target="_blank" rel="noopener">tradingview.com</a>).</p>
         </div>
       </div>
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=4.6.0"></script>
+  <script type="module" src="./src/main.js?v=4.7.0"></script>
 </body>
 </html>

@@ -450,11 +450,28 @@ pub fn build_investor_dossier_with_source(
 
     let (news_items, avg_news_score, news_sentiment_label) = score_news_catalysts(raw_news);
 
+    let has_price_data = n >= 35
+        && candles
+            .last()
+            .map(|c| c.close.is_finite() && c.close > 0.0)
+            .unwrap_or(false);
+    let has_fundamental_data = is_fund
+        || is_crypto
+        || fund.trailing_pe.is_some()
+        || fund.forward_pe.is_some()
+        || fund.trailing_eps.is_some()
+        || fund.forward_eps.is_some()
+        || fund.roe_pct.is_some()
+        || fund.net_margin_pct.is_some()
+        || fund.gross_margin_pct.is_some();
+
     let val_score = if is_fund {
         let yld = fund.dividend_yield_pct.unwrap_or(1.2);
         (74.0 + yld.min(4.5) * 4.0).clamp(55.0, 94.0)
     } else if is_crypto {
         (82.0 - range_52w_pct * 0.25).clamp(45.0, 85.0)
+    } else if !has_fundamental_data {
+        50.0
     } else if let Some(peg) = peg_ratio {
         if peg <= 0.85 {
             94.0
@@ -480,7 +497,7 @@ pub fn build_investor_dossier_with_source(
             36.0
         }
     } else {
-        65.0
+        50.0
     };
 
     let growth_score = if let Some(eg) = implied_eps_growth_pct {
@@ -493,10 +510,12 @@ pub fn build_investor_dossier_with_source(
         84.0
     } else if is_crypto {
         68.0
+    } else if !has_fundamental_data {
+        50.0
     } else {
-        let roe_s = fund.roe_pct.unwrap_or(16.0).clamp(0.0, 60.0) * 0.65;
-        let net_m = fund.net_margin_pct.unwrap_or(14.0).clamp(-10.0, 50.0) * 0.65;
-        let gross_m = fund.gross_margin_pct.unwrap_or(45.0).clamp(10.0, 80.0) * 0.35;
+        let roe_s = fund.roe_pct.unwrap_or(12.0).clamp(0.0, 60.0) * 0.65;
+        let net_m = fund.net_margin_pct.unwrap_or(10.0).clamp(-10.0, 50.0) * 0.65;
+        let gross_m = fund.gross_margin_pct.unwrap_or(38.0).clamp(10.0, 80.0) * 0.35;
         let debt_pen = (fund.debt_to_equity_pct.unwrap_or(45.0) - 80.0).max(0.0) * 0.15;
         (32.0 + roe_s + net_m + gross_m - debt_pen).clamp(24.0, 98.0)
     };
@@ -604,21 +623,7 @@ pub fn build_investor_dossier_with_source(
         },
     ];
 
-    let has_price_data = n >= 35
-        && candles
-            .last()
-            .map(|c| c.close.is_finite() && c.close > 0.0)
-            .unwrap_or(false);
-    let has_fundamental_data = is_fund
-        || is_crypto
-        || fund.trailing_pe.is_some()
-        || fund.forward_pe.is_some()
-        || fund.trailing_eps.is_some()
-        || fund.forward_eps.is_some()
-        || fund.roe_pct.is_some()
-        || fund.net_margin_pct.is_some()
-        || fund.gross_margin_pct.is_some();
-    let insufficient_data = !has_price_data || !has_fundamental_data;
+    let insufficient_data = !has_price_data;
     let overall_score = if insufficient_data {
         0.0
     } else {
@@ -2422,5 +2427,21 @@ mod tests {
             build_investor_dossier("TEST_ASSET", &[], &FundamentalSnapshot::default(), &[]);
         assert_eq!(dossier.overall_verdict, "INSUFFICIENT DATA");
         assert_eq!(dossier.overall_score, 0.0);
+    }
+
+    #[test]
+    fn test_price_only_dossier_uses_neutral_fundamentals_not_zero() {
+        let candles =
+            generate_stress_scenario_candles("STRESS-REGIME", "1d", 260, 42, 1_750_000_000);
+        let dossier = build_investor_dossier(
+            "STRESS-REGIME",
+            &candles,
+            &FundamentalSnapshot::default(),
+            &[],
+        );
+        assert_ne!(dossier.overall_verdict, "INSUFFICIENT DATA");
+        assert!(dossier.overall_score > 0.0);
+        assert_eq!(dossier.factor_grades[0].score, 50.0);
+        assert_eq!(dossier.factor_grades[2].score, 50.0);
     }
 }

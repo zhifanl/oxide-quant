@@ -224,8 +224,8 @@ export function createPageController({ navigateTo }) {
               <div class="pc-feedback" style="margin-top:6px;"><strong>Bar-Replay (1x–12x)</strong> walks forward tick-by-tick on any NYSE/Nasdaq stock, ETF, mutual fund, or crypto 24/7 (even on nights &amp; weekends when US equity markets are closed). <strong>Live Spot Quote</strong> polls real-time exchange prints.</div>
             </div>
             <div class="pc-verdict-card">
-              <div class="pc-head"><strong>3. Causal T+1 Queue &amp; 24/7 Edge SQLite</strong><span class="badge">CLOUDFLARE DO</span></div>
-              <div class="pc-feedback" style="margin-top:6px;">Bar-close signals stage a <strong>Pending T+1 Order</strong> filled on the next bar open while intrabar ticks enforce your trailing ATR Stop. On Cloudflare Edge, an active desk persists in SQLite and runs 24/7 even when your browser closes.</div>
+              <div class="pc-head"><strong>3. Causal T+1 Queue &amp; 24/7 Cloud State</strong><span class="badge">24/7 DESK</span></div>
+              <div class="pc-feedback" style="margin-top:6px;">Bar-close signals stage a <strong>Pending T+1 Order</strong> filled on the next bar open while intrabar ticks enforce your trailing ATR Stop. Active cloud desks persist state continuously even when your browser closes.</div>
             </div>
           </div>
         </div>
@@ -233,10 +233,10 @@ export function createPageController({ navigateTo }) {
         <div class="info-callout" id="edge-do-banner" ${showEdgeBar ? "" : "hidden"} style="display:${showEdgeBar ? "flex" : "none"};align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <span class="status-chip pass" id="edge-ws-badge">${
-              state.brokerWsConnected ? "WS LIVE" : "EDGE DO"
+              state.brokerWsConnected ? "LIVE STREAM" : "CLOUD DESK"
             }</span>
-            <strong>24/7 Autonomous Cloudflare Durable Object (Zero-Latency SQLite)</strong>
-            <span class="mono-val" id="edge-do-telemetry" style="font-size:11.5px;color:var(--text-secondary)">Executes on Cloudflare's edge via DO Alarms &amp; Cron Watchdog even when your browser is closed</span>
+            <strong>24/7 Autonomous Cloud Execution Desk</strong>
+            <span class="mono-val" id="edge-do-telemetry" style="font-size:11.5px;color:var(--text-secondary)">Maintains forward order book and position state continuously even when your browser is closed</span>
           </div>
           <div style="display:flex;align-items:center;gap:8px">
             <span style="font-size:11.5px;color:var(--text-secondary)">24/7 Cloud Cadence:</span>
@@ -338,9 +338,9 @@ export function createPageController({ navigateTo }) {
                   .join("")}
               </div>
 
-              <button type="button" class="btn-tonal compact" id="btn-live-sync-cloud" title="Persist current cash, open position, and trade ledger to Supabase Postgres">
+              <button type="button" class="btn-tonal compact" id="btn-live-sync-cloud" title="Save current cash, open position, and trade ledger to your account">
                 <svg class="icon-14"><use href="#ic-cloud"></use></svg>
-                <span>Sync Ledger</span>
+                <span>Save Ledger</span>
               </button>
               <button type="button" class="btn-danger-tonal compact" id="btn-live-flatten" title="Close any open position immediately to 100% cash">Flatten</button>
               <button type="button" class="btn-outline compact" id="btn-live-reset" title="Reset paper account cash &amp; reload latest market bars">
@@ -522,14 +522,14 @@ export function createPageController({ navigateTo }) {
       $("edge-do-banner").style.display = "flex";
       if ($("edge-ws-badge")) {
         $("edge-ws-badge").textContent = state.brokerWsConnected
-          ? "WS LIVE · SQLITE DO"
-          : "EDGE DO · HTTP";
+          ? "LIVE STREAM"
+          : "CLOUD DESK";
       }
       if ($("edge-do-telemetry")) {
         const lastAt = doInfo.last_alarm_at
-          ? ` · Last Edge Tick: ${doInfo.last_alarm_at.slice(11, 19)} UTC`
+          ? ` · Last Check: ${doInfo.last_alarm_at.slice(11, 19)} UTC`
           : "";
-        $("edge-do-telemetry").textContent = `Desk: ${doInfo.desk_id} · 24/7 Cloud Alarms Fired: ${doInfo.autonomous_alarms_fired}${lastAt} · Active WS Clients: ${doInfo.connected_websockets}`;
+        $("edge-do-telemetry").textContent = `Desk: ${doInfo.desk_id} · Background Cycles: ${doInfo.autonomous_alarms_fired}${lastAt} · Connected Tabs: ${doInfo.connected_websockets}`;
       }
     }
 

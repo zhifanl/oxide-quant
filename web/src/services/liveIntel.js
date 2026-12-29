@@ -42,6 +42,49 @@ function stripHtml(raw) {
     .trim();
 }
 
+export function aggregateHourlyToSession4h(hourly) {
+  const out = [];
+  let dayBuf = [];
+  let currentUtcDay = null;
+
+  const flushDay = () => {
+    for (let i = 0; i < dayBuf.length; i += 4) {
+      const chunk = dayBuf.slice(i, i + 4);
+      if (!chunk.length) continue;
+      const first = chunk[0];
+      const last = chunk[chunk.length - 1];
+      let high = first.high;
+      let low = first.low;
+      let volume = 0;
+      for (const c of chunk) {
+        if (c.high > high) high = c.high;
+        if (c.low < low) low = c.low;
+        volume += c.volume || 0;
+      }
+      out.push({
+        timestamp: first.timestamp,
+        open: first.open,
+        high: Math.max(high, first.open, last.close),
+        low: Math.min(low, first.open, last.close),
+        close: last.close,
+        volume,
+      });
+    }
+    dayBuf = [];
+  };
+
+  for (const c of hourly || []) {
+    const sessionDay = Math.floor((c.timestamp - 18000) / 86400);
+    if (currentUtcDay !== sessionDay) {
+      if (dayBuf.length) flushDay();
+      currentUtcDay = sessionDay;
+    }
+    dayBuf.push(c);
+  }
+  if (dayBuf.length) flushDay();
+  return out;
+}
+
 export function dedupSortCandles(arr) {
   const byTs = new Map();
   for (const c of arr) {
@@ -375,7 +418,7 @@ export async function loadWasmMarketDataset(symbol, timeframe, limit) {
     return {
       symbol: upper,
       timeframe,
-      source: "Controlled Multi-Regime Stress Scenario (WASM)",
+      source: "Controlled Multi-Regime Stress Scenario",
       candles,
     };
   }
@@ -421,7 +464,7 @@ export async function loadWasmMarketDataset(symbol, timeframe, limit) {
           const ds = {
             symbol: upper,
             timeframe,
-            source: "Binance Vision Market Data CDN (Live -> WASM)",
+            source: "Binance Vision Spot Market Feed",
             candles,
           };
           state.wasmCandleCache.set(cacheKey, { fetchedAt: Date.now(), dataset: ds });
@@ -466,7 +509,7 @@ export async function loadWasmMarketDataset(symbol, timeframe, limit) {
         const json = await resp.json();
         const bd = json.barData || {};
         const rawBars = bd.priceBars || [];
-        const candles = dedupSortCandles(
+        let candles = dedupSortCandles(
           rawBars
             .map((b) => ({
               timestamp: Math.floor(Number(b.tradeTimeinMills) / 1000),
@@ -479,20 +522,7 @@ export async function loadWasmMarketDataset(symbol, timeframe, limit) {
             .filter((c) => Number.isFinite(c.close) && c.close > 0 && Number.isFinite(c.timestamp))
         );
         if (effectiveTf === "4h") {
-          const aggregated = [];
-          for (let i = 0; i < candles.length; i += 4) {
-            const chunk = candles.slice(i, i + 4);
-            if (!chunk.length) continue;
-            aggregated.push({
-              timestamp: chunk[0].timestamp,
-              open: chunk[0].open,
-              high: Math.max(...chunk.map((c) => c.high)),
-              low: Math.min(...chunk.map((c) => c.low)),
-              close: chunk[chunk.length - 1].close,
-              volume: chunk.reduce((sum, c) => sum + (c.volume || 0), 0),
-            });
-          }
-          candles = aggregated;
+          candles = aggregateHourlyToSession4h(candles);
         }
         candles = candles.slice(-limit);
 

@@ -203,17 +203,14 @@ async function main() {
     },
     bindings: [
       { type: "assets", name: "ASSETS" },
-      // Preview versions must never bind production KV/DO or retain secrets.
-      ...(IS_PREVIEW
-        ? []
-        : [
-            { type: "kv_namespace", name: "OXIDE_INTEL_KV", namespace_id: KV_NAMESPACE_ID },
-            {
-              type: "durable_object_namespace",
-              name: "BROKER_DO",
-              class_name: "AutonomousBrokerDO",
-            },
-          ]),
+      { type: "plain_text", name: "OXIDE_ENV", text: IS_PREVIEW ? "preview" : "production" },
+      { type: "plain_text", name: "PREVIEW_ALIAS", text: branchAlias },
+      { type: "kv_namespace", name: "OXIDE_INTEL_KV", namespace_id: KV_NAMESPACE_ID },
+      {
+        type: "durable_object_namespace",
+        name: "BROKER_DO",
+        class_name: "AutonomousBrokerDO",
+      },
       {
         type: "plain_text",
         name: "TURNSTILE_HOSTNAMES",

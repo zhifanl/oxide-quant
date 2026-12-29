@@ -1,7 +1,7 @@
 import { APP_BASE, notifyStore, state } from "./store.js";
 import { $ } from "./utils/format.js";
 
-const ASSET_VER = "?v=4.6.0";
+const ASSET_VER = "?v=4.7.0";
 
 const ROUTE_TABLE = {
   investor: {
@@ -65,7 +65,7 @@ const ROUTE_TABLE = {
     loader: () => import(`./pages/auditPage.js${ASSET_VER}`),
   },
   auth: {
-    title: "Cloud Account & Authentication",
+    title: "Account Profile & Sign-In",
     allowedModes: ["investor", "advanced", "quant"],
     hasSymbolParam: false,
     loader: () => import(`./pages/authPage.js${ASSET_VER}`),
