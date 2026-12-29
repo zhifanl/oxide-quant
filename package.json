@@ -1,0 +1,15 @@
+{
+  "name": "oxide-quant",
+  "version": "4.3.0",
+  "private": true,
+  "type": "module",
+  "description": "OxideQuant — Live Market Research, SEC 13F Filings, Rust-WASM Quant Lab & 24/7 Cloudflare Durable Object Paper Broker",
+  "scripts": {
+    "build:wasm": "bash ./scripts/build-wasm.sh",
+    "deploy:cloudflare": "bash ./scripts/build-wasm.sh && node ./scripts/deploy-cloudflare.mjs",
+    "preview:cloudflare": "bash ./scripts/build-wasm.sh && node ./scripts/deploy-cloudflare.mjs --preview"
+  },
+  "devDependencies": {
+    "cf": "^1.0.0"
+  }
+}

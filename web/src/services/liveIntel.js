@@ -1,5 +1,20 @@
-import { LIVE_INTEL_URL, state } from "../store.js";
+import { ASSET_PREFIX, LIVE_INTEL_URL, notifyStore, state } from "../store.js";
 import { isCryptoSymbol, normalizeCnbcEquitySymbol } from "../utils/format.js";
+
+function buildIntelUrl(queryString) {
+  if (state.isCloudflareEdge) {
+    return `${ASSET_PREFIX}api/intel?${queryString}`;
+  }
+  return `${LIVE_INTEL_URL}?${queryString}`;
+}
+
+function recordEdgeCacheHeader(resp) {
+  const status = resp?.headers?.get?.("X-Oxide-Edge-Cache");
+  if (status) {
+    state.lastIntelCacheStatus = status;
+    notifyStore("edge_cache");
+  }
+}
 
 function parseCleanFloat(val) {
   if (val == null) return null;
@@ -77,8 +92,13 @@ export function getInstrumentMeta(symbol) {
 
 export async function fetchLiveMarketUniverse() {
   try {
-    const resp = await fetch(`${LIVE_INTEL_URL}?action=universe`);
+    const primaryUrl = buildIntelUrl("action=universe");
+    let resp = await fetch(primaryUrl);
+    if (!resp.ok && state.isCloudflareEdge) {
+      resp = await fetch(`${LIVE_INTEL_URL}?action=universe`);
+    }
     if (resp.ok) {
+      recordEdgeCacheHeader(resp);
       const data = await resp.json();
       if (data && Array.isArray(data.instruments) && data.instruments.length > 0) {
         return data;
@@ -131,8 +151,9 @@ export function hydrateStateFromLiveUniverse(liveUni) {
 export async function searchLiveSymbols(query) {
   const q = String(query || "").trim();
   if (!q) return [];
-  const resp = await fetch(`${LIVE_INTEL_URL}?action=search&q=${encodeURIComponent(q)}`);
+  const resp = await fetch(buildIntelUrl(`action=search&q=${encodeURIComponent(q)}`));
   if (!resp.ok) return [];
+  recordEdgeCacheHeader(resp);
   const json = await resp.json();
   const results = Array.isArray(json.results) ? json.results : [];
   for (const item of results) {
@@ -143,15 +164,19 @@ export async function searchLiveSymbols(query) {
 
 export async function fetchDiscoveredInstitutions(query = "") {
   const resp = await fetch(
-    `${LIVE_INTEL_URL}?action=discover_institutions&q=${encodeURIComponent(query)}`
+    buildIntelUrl(`action=discover_institutions&q=${encodeURIComponent(query)}`)
   );
   if (!resp.ok) throw new Error(`SEC EDGAR discovery HTTP ${resp.status}`);
+  recordEdgeCacheHeader(resp);
   const json = await resp.json();
   return Array.isArray(json.institutions) ? json.institutions : [];
 }
 
 export async function fetchInstitution13FReport(cik) {
-  const resp = await fetch(`${LIVE_INTEL_URL}?action=institution_13f&cik=${encodeURIComponent(cik)}`);
+  const resp = await fetch(
+    buildIntelUrl(`action=institution_13f&cik=${encodeURIComponent(cik)}`)
+  );
+  recordEdgeCacheHeader(resp);
   const data = await resp.json();
   if (!resp.ok || data.error) {
     throw new Error(data.error || `SEC 13F HTTP ${resp.status}`);

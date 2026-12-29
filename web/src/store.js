@@ -87,8 +87,31 @@ const cleanSavedWatchlists = Array.isArray(rawSavedWatchlists)
   ? rawSavedWatchlists.filter((w) => w && w.id !== "local-core" && w.id !== "local-funds")
   : [];
 
+function getOrCreateDeskId() {
+  try {
+    const existing = localStorage.getItem("oxide_broker_desk_v1");
+    if (existing && /^[a-zA-Z0-9_-]{6,64}$/.test(existing)) return existing;
+    const created = `desk_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
+    localStorage.setItem("oxide_broker_desk_v1", created);
+    return created;
+  } catch (_) {
+    return "desk_guest";
+  }
+}
+
 export const state = {
   runtimeMode: "detecting", // "server" | "wasm"
+  isCloudflareEdge: false,
+  edgeColo: null,
+  edgeCapabilities: null,
+  turnstileSitekey: null,
+  lastIntelCacheStatus: null,
+
+  brokerDeskId: getOrCreateDeskId(),
+  brokerWs: null,
+  brokerWsConnected: false,
+  brokerWsReconnectTimer: null,
+
   wasm: null,
   wasmBroker: null,
   wasmCandleCache: new Map(),

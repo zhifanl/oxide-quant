@@ -86,7 +86,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         <div class="surface-card">
           <div class="card-header">
             <div>
-              <div class="route-breadcrumb">U.S. SEC EDGAR LIVE 13F-HR XML FEED</div>
+              <div class="route-breadcrumb">U.S. SEC EDGAR LIVE 13F-HR XML FEED <span class="pill-tag" id="edge-kv-cache-pill" ${state.lastIntelCacheStatus ? "" : "hidden"}>${escapeHtml(state.lastIntelCacheStatus ? `CLOUDFLARE ${state.lastIntelCacheStatus}` : "")}</span></div>
               <h2 class="card-title">Live Institutional 13F Discovery &amp; Holdings Parser</h2>
               <span class="card-subtitle">Searches live SEC EDGAR 13F-HR filers, parses raw informationTable XML, resolves live symbols, and computes empirical portfolio factors</span>
             </div>
@@ -525,6 +525,12 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           renderActive13F();
         }
         if (topic === "portfolio_disciplines") renderPortfolioVerdicts();
+        if (topic === "edge_cache" && $("edge-kv-cache-pill")) {
+          $("edge-kv-cache-pill").hidden = !state.lastIntelCacheStatus;
+          $("edge-kv-cache-pill").textContent = state.lastIntelCacheStatus
+            ? `CLOUDFLARE ${state.lastIntelCacheStatus}`
+            : "";
+        }
       });
 
       if (!state.investorDossier || state.investorDossier.symbol !== state.symbol) {

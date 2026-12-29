@@ -1,6 +1,11 @@
 import { getLwc, tvThemeOptions } from "../charts/theme.js";
 import { syncPaperBrokerToCloud } from "../services/cloudSync.js";
-import { pollServerBrokerStatus, sendBrokerControl } from "../services/engine.js";
+import {
+  connectBrokerWebSocket,
+  disconnectBrokerWebSocket,
+  pollServerBrokerStatus,
+  sendBrokerControl,
+} from "../services/engine.js";
 import { state, subscribeStore } from "../store.js";
 import {
   $,
@@ -29,8 +34,39 @@ export function createPageController({ navigateTo }) {
   function template() {
     const feed = state.liveSnapshot?.feed_mode || "simulated_ticks";
     const speed = state.liveSnapshot?.speed_multiplier || 4;
+    const autoMs =
+      state.liveSnapshot?.edge_durable_object?.autonomous_interval_ms || 15000;
+    const showEdgeBar =
+      state.isCloudflareEdge || Boolean(state.liveSnapshot?.edge_durable_object);
     return `
       <section class="route-view active">
+        <div class="info-callout" id="edge-do-banner" ${showEdgeBar ? "" : "hidden"} style="display:${showEdgeBar ? "flex" : "none"};align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="status-chip pass" id="edge-ws-badge">${
+              state.brokerWsConnected ? "WS LIVE" : "EDGE DO"
+            }</span>
+            <strong>24/7 Autonomous Cloudflare Durable Object (Zero-Latency SQLite)</strong>
+            <span class="mono-val" id="edge-do-telemetry" style="font-size:11.5px;color:var(--text-secondary)">Executes on Cloudflare's edge via DO Alarms &amp; Cron Watchdog even when your browser is closed</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <span style="font-size:11.5px;color:var(--text-secondary)">24/7 Cloud Cadence:</span>
+            <div class="seg-control compact" id="edge-auto-interval-group">
+              ${[
+                [5000, "5s"],
+                [15000, "15s"],
+                [60000, "60s"],
+              ]
+                .map(
+                  ([ms, lbl]) =>
+                    `<button type="button" class="seg-item ${
+                      autoMs === ms ? "active" : ""
+                    }" data-automs="${ms}">${lbl}</button>`
+                )
+                .join("")}
+            </div>
+          </div>
+        </div>
+
         <div class="live-bar">
           <div class="live-identity">
             <span class="status-dot" id="live-orb"></span>
@@ -134,6 +170,23 @@ export function createPageController({ navigateTo }) {
     const snap = state.liveSnapshot;
     if (!snap || !$("live-title-symbol")) return;
     const LWC = getLwc();
+
+    const doInfo = snap.edge_durable_object;
+    if (doInfo && $("edge-do-banner")) {
+      $("edge-do-banner").hidden = false;
+      $("edge-do-banner").style.display = "flex";
+      if ($("edge-ws-badge")) {
+        $("edge-ws-badge").textContent = state.brokerWsConnected
+          ? "WS LIVE · SQLITE DO"
+          : "EDGE DO · HTTP";
+      }
+      if ($("edge-do-telemetry")) {
+        const lastAt = doInfo.last_alarm_at
+          ? ` · Last Edge Tick: ${doInfo.last_alarm_at.slice(11, 19)} UTC`
+          : "";
+        $("edge-do-telemetry").textContent = `Desk: ${doInfo.desk_id} · 24/7 Cloud Alarms Fired: ${doInfo.autonomous_alarms_fired}${lastAt} · Active WS Clients: ${doInfo.connected_websockets}`;
+      }
+    }
 
     $("live-orb").classList.toggle("active", snap.running);
     $("live-title-symbol").textContent = `${snap.symbol} · ${snap.timeframe}`;
@@ -354,8 +407,24 @@ export function createPageController({ navigateTo }) {
         });
       });
 
+      outlet.querySelectorAll("#edge-auto-interval-group .seg-item").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          outlet
+            .querySelectorAll("#edge-auto-interval-group .seg-item")
+            .forEach((b) => b.classList.toggle("active", b === btn));
+          sendBrokerControl({
+            action: "configure",
+            autonomous_interval_ms: Number(btn.dataset.automs),
+          });
+        });
+      });
+
+      if (state.isCloudflareEdge) {
+        connectBrokerWebSocket();
+      }
+
       unsubStore = subscribeStore((topic) => {
-        if (topic === "broker") renderSnapshot();
+        if (topic === "broker" || topic === "broker_ws") renderSnapshot();
         if (topic === "theme") {
           priceChart?.applyOptions(tvThemeOptions(true));
           eqChart?.applyOptions(tvThemeOptions(true));
@@ -375,6 +444,9 @@ export function createPageController({ navigateTo }) {
     unmount() {
       if (unsubStore) unsubStore();
       if (onResize) window.removeEventListener("resize", onResize);
+      if (state.isCloudflareEdge && !state.liveSnapshot?.running) {
+        disconnectBrokerWebSocket();
+      }
       if (priceChart) {
         priceChart.remove();
         priceChart = null;

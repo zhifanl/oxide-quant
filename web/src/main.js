@@ -11,7 +11,11 @@ import {
   inspectAuthCallbackParams,
   renderAuthHeaderBadge,
 } from "./services/cloudSync.js";
-import { initRuntimeEngine, pollServerBrokerStatus } from "./services/engine.js";
+import {
+  connectBrokerWebSocket,
+  initRuntimeEngine,
+  pollServerBrokerStatus,
+} from "./services/engine.js";
 import { APP_BASE, state } from "./store.js";
 import { $ } from "./utils/format.js";
 
@@ -67,7 +71,11 @@ async function bootstrapApp() {
 
   if (state.runtimeMode === "server") {
     await pollServerBrokerStatus();
-    state.serverPollTimer = setInterval(pollServerBrokerStatus, 1400);
+    if (state.isCloudflareEdge && state.edgeCapabilities?.websocket_streaming) {
+      connectBrokerWebSocket();
+    } else {
+      state.serverPollTimer = setInterval(pollServerBrokerStatus, 1400);
+    }
   }
 }
 

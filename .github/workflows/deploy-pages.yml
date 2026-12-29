@@ -31,7 +31,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build WebAssembly static application
-        run: bash ./scripts/build-wasm.sh
+        run: |
+          bash ./scripts/build-wasm.sh
+          sed -i 's|<base href="/" />|<base href="/oxide-quant/" />|' dist/index.html
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

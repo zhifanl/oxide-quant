@@ -1,5 +1,9 @@
 /target
 /dist
+/.cloudflare
+/node_modules
 **/*.rs.bk
 .DS_Store
 .env
+.env.*
+.dev.vars*

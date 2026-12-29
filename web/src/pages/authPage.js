@@ -6,6 +6,73 @@ export function createPageController({ navigateTo }) {
   let unsubStore = null;
   let onFocus = null;
   let onVisChange = null;
+  let turnstileWidgetId = null;
+
+  function loadTurnstileScriptOnce() {
+    if (!state.turnstileSitekey) return Promise.resolve(false);
+    if (window.turnstile && typeof window.turnstile.render === "function") {
+      return Promise.resolve(true);
+    }
+    return new Promise((resolve) => {
+      let existing = document.getElementById("cf-turnstile-script");
+      if (!existing) {
+        existing = document.createElement("script");
+        existing.id = "cf-turnstile-script";
+        existing.src =
+          "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+        existing.async = true;
+        existing.defer = true;
+        document.head.appendChild(existing);
+      }
+      const checkTimer = setInterval(() => {
+        if (window.turnstile && typeof window.turnstile.render === "function") {
+          clearInterval(checkTimer);
+          resolve(true);
+        }
+      }, 80);
+      setTimeout(() => {
+        clearInterval(checkTimer);
+        resolve(Boolean(window.turnstile));
+      }, 6000);
+    });
+  }
+
+  async function mountTurnstileWidget() {
+    const slot = $("auth-turnstile-slot");
+    const wrap = $("auth-turnstile-wrap");
+    if (!slot || !wrap || !state.turnstileSitekey) return;
+    const ready = await loadTurnstileScriptOnce();
+    if (!ready || !window.turnstile || !$("auth-turnstile-slot")) return;
+    wrap.hidden = false;
+    slot.innerHTML = "";
+    turnstileWidgetId = window.turnstile.render(slot, {
+      sitekey: state.turnstileSitekey,
+      action: "auth_submit",
+      theme: state.theme === "light" ? "light" : "dark",
+    });
+  }
+
+  async function verifyTurnstileIfEnabled() {
+    if (!state.turnstileSitekey || !state.isCloudflareEdge) return;
+    const token =
+      turnstileWidgetId != null && window.turnstile
+        ? window.turnstile.getResponse(turnstileWidgetId)
+        : "";
+    if (!token) {
+      throw new Error("Complete the Cloudflare Turnstile security check below first.");
+    }
+    const resp = await fetch(`${ASSET_PREFIX}api/turnstile/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        "cf-turnstile-response": token,
+        action: "auth_submit",
+      }),
+    });
+    if (!resp.ok) {
+      throw new Error("Cloudflare Turnstile verification failed — please try again.");
+    }
+  }
 
   function setFeedback(message, kind = "info") {
     const el = $("auth-feedback-msg");
@@ -143,6 +210,11 @@ export function createPageController({ navigateTo }) {
                     <input type="text" id="auth-otp-code" class="text-input mono-val" placeholder="123456" maxlength="10" autocomplete="one-time-code" />
                   </div>
 
+                  <div id="auth-turnstile-wrap" class="mt-8" hidden>
+                    <span class="field-label">Cloudflare Turnstile Bot Protection</span>
+                    <div id="auth-turnstile-slot"></div>
+                  </div>
+
                   <div class="auth-status-msg" id="auth-feedback-msg" hidden></div>
 
                   <button type="submit" class="btn-primary full-width" id="btn-auth-submit">
@@ -230,6 +302,9 @@ export function createPageController({ navigateTo }) {
         setFeedback("");
 
         try {
+          if (state.authTabMode === "signup" || state.authTabMode === "otp") {
+            await verifyTurnstileIfEnabled();
+          }
           if (state.authTabMode === "signin") {
             const { error } = await state.sb.auth.signInWithPassword({ email, password });
             if (error) {
@@ -342,16 +417,30 @@ export function createPageController({ navigateTo }) {
         } catch (err) {
           setFeedback(err.message || String(err), "error");
         } finally {
+          if (turnstileWidgetId != null && window.turnstile) {
+            try {
+              window.turnstile.reset(turnstileWidgetId);
+            } catch (_) {}
+          }
           submitBtn.disabled = false;
         }
       });
 
       unsubStore = subscribeStore((topic) => {
         if (topic === "auth") renderAuthState();
+        if (topic === "theme" && turnstileWidgetId != null) mountTurnstileWidget();
       });
+
+      mountTurnstileWidget();
     },
 
     unmount() {
+      if (turnstileWidgetId != null && window.turnstile) {
+        try {
+          window.turnstile.remove(turnstileWidgetId);
+        } catch (_) {}
+        turnstileWidgetId = null;
+      }
       if (unsubStore) unsubStore();
       if (onFocus) window.removeEventListener("focus", onFocus);
       if (onVisChange) document.removeEventListener("visibilitychange", onVisChange);

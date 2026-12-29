@@ -1,4 +1,4 @@
-# OxideQuant v4.2
+# OxideQuant v4.3
 
 <p align="left">
   <img src="./web/assets/logo-128.png" alt="OxideQuant Brand Logo" width="76" height="76" />
@@ -8,11 +8,12 @@
 
 [![Rust Quant CI](https://github.com/zhifanl/oxide-quant/actions/workflows/ci.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/ci.yml)
 [![Deploy WASM Terminal](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml)
-[![Live Demo](https://img.shields.io/badge/Live_Platform-Rust_%2B_WebAssembly-2563eb?style=flat&logo=webassembly)](https://zhifanl.github.io/oxide-quant/)
+[![Cloudflare Edge](https://img.shields.io/badge/Cloudflare_Edge-Workers_%2B_SQLite_DO_%2B_KV-f38020?style=flat&logo=cloudflare)](https://oxide-quant.zhifanli2000.workers.dev/)
+[![Live Demo](https://img.shields.io/badge/GitHub_Pages-Rust_%2B_WebAssembly-2563eb?style=flat&logo=webassembly)](https://zhifanl.github.io/oxide-quant/)
 [![Database](https://img.shields.io/badge/Cloud_DB-Supabase_Postgres_%2B_RLS-16a34a?style=flat)](./supabase/migrations/20261229013800_user_tracked_institutions.sql)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-> ### **[Launch the Live Multi-Hub Rust + WebAssembly Platform](https://zhifanl.github.io/oxide-quant/)**
+> ### **[Launch on Cloudflare Edge (Workers + Rust-WASM + 24/7 SQLite DO)](https://oxide-quant.zhifanli2000.workers.dev/)** · **[GitHub Pages Mirror](https://zhifanl.github.io/oxide-quant/)**
 > *Strictly zero hardcoded stock catalogs, investor names, model picks, or bundled historical candle snapshots. Every symbol universe, search result, OHLCV bar series, fundamental ratio, headline catalyst, and institutional SEC Form 13F-HR portfolio streams live on demand—identical across both the Native Axum Rust Server and Static Browser WebAssembly.*
 
 ---
@@ -48,8 +49,20 @@ OxideQuant separates workflows into three progressive experience modes controlle
 ### 3. Pure Quant Lab (Dedicated Systematic Workstation)
 - **`/terminal/:symbol` — Causal T+1 Backtest Workstation**: Strict `Bar[T+1].open` execution, collapsible parameter rail, ATR Parity / Volatility-Target / Half-Kelly sizing, rubber-band drag-to-zoom, synchronized multi-pane charts, monthly returns heatmap, and interactive trade blotter.
 - **`/research` — Walk-Forward Optimizer, Friction Attribution & Alpha Lab (`optimizer.rs`)**: 5-Strategy Matrix, 54-grid **70% In-Sample -> 30% Unseen Out-of-Sample** optimizer, **Gross-to-Net Execution Friction & Break-Even Capacity Attribution**, **Empirical Trade Return Distribution Histogram**, 3x3 parameter sensitivity plateau, and 250-path bootstrapped Monte Carlo fan.
-- **`/broker` — Forward Paper Execution Desk (`broker.rs`)**: Rehearsal tick stream and live exchange spot quote polling with Supabase Postgres ledger persistence.
+- **`/broker` — 24/7 Autonomous Forward Paper Execution Desk (`broker.rs` + `cloudflare/brokerDO.mjs`)**: Runs 24/7 on Cloudflare's edge inside a **SQLite-backed Durable Object** (`AutonomousBrokerDO`) with **WebSocket Hibernation** real-time streaming, Durable Object Alarms, a 5-minute Cron Watchdog (`*/5 * * * *`), live exchange spot quote ingestion, and Supabase Postgres ledger persistence.
 - **`/audit` — 8-Check Mathematical & Microstructure Invariant Suite (`validation.rs`)**.
+
+---
+
+## Cloudflare Free-Tier Edge Architecture (`cloudflare/` & `cloudflare.config.ts`)
+
+OxideQuant deploys as a unified full-stack Cloudflare Worker (`https://oxide-quant.zhifanli2000.workers.dev/`) at \$0/month on the Workers Free Plan:
+
+- **Workers Static Assets + Native SPA Deep-Link Routing**: Serves `./dist` globally with `notFoundHandling: "single-page-application"` (returning true HTTP `200` on deep links like `/investor/SPY`, `/institutions`, `/portfolio`, `/terminal/BTC-USD`) and `runWorkerFirst: ["/api/*"]`.
+- **Edge Rust-WASM Quantitative `/api/*` Compute (`cloudflare/worker.mjs` + `wasmEngine.mjs`)**: Executes `oxide-core` (`oxide_wasm_bg.wasm`) directly inside Cloudflare V8 isolates across 300+ global edge locations.
+- **2-Tier Workers Edge Cache + Workers KV (`OXIDE_INTEL_KV`, `cloudflare/marketData.mjs`)**: Caches parsed SEC EDGAR Form 13F-HR XML holdings (`24h` KV TTL) and the 10,127+ SEC ticker registry (`15m` KV TTL, warmed every 5 minutes via Cron Trigger) with `X-Oxide-Edge-Cache` telemetry (`HIT-EDGE-CACHE`, `HIT-KV`, `MISS`).
+- **24/7 Autonomous SQLite Durable Object Paper Broker (`cloudflare/brokerDO.mjs`)**: Per-desk deterministic Durable Object (`env.BROKER_DO.getByName(deskId)`) storing account cash, open position, ratcheting ATR stop, rolling candles, and closed trades in zero-latency SQLite, ticking 24/7 via `setAlarm()` + `*/5 * * * *` Cron Watchdog and pushing live updates over WebSockets (`/api/live/ws`).
+- **Cloudflare Turnstile + Strict Edge Security Headers (`web/_headers`)**: Protects `/auth` sign-up and OTP flows via canonical server-side `siteverify` (`POST /api/turnstile/verify`), alongside strict CSP (`'wasm-unsafe-eval'`, no `'unsafe-inline'` scripts), HSTS, `X-Frame-Options: DENY`, and `Permissions-Policy`.
 
 ---
 

@@ -1,0 +1,579 @@
+import { AutonomousBrokerDO } from "./brokerDO.mjs";
+import {
+  fetchCachedIntel,
+  fetchEdgeFundamentals,
+  fetchEdgeNews,
+  isCryptoSymbol,
+  loadEdgeMarketCandles,
+} from "./marketData.mjs";
+import { getWasm } from "./wasmEngine.mjs";
+
+export { AutonomousBrokerDO };
+
+const SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
+  "Strict-Transport-Security": "max-age=63072000; includeSubDomains; preload",
+  "Content-Security-Policy": [
+    "default-src 'self'",
+    "script-src 'self' 'wasm-unsafe-eval' https://challenges.cloudflare.com",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: https:",
+    "frame-src https://challenges.cloudflare.com",
+    "connect-src 'self' wss: https://ocelzaeagahhwmreothi.supabase.co wss://ocelzaeagahhwmreothi.supabase.co https://challenges.cloudflare.com https://quote.cnbc.com https://ts-api.cnbc.com https://symlookup.cnbc.com https://api.queryly.com https://api.rss2json.com https://data-api.binance.vision https://api.exchange.coinbase.com",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "frame-ancestors 'none'",
+  ].join("; "),
+};
+
+function jsonResponse(body, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Oxide-Desk, X-Turnstile-Token",
+      ...SECURITY_HEADERS,
+      ...extraHeaders,
+    },
+  });
+}
+
+function sanitizeDeskId(raw) {
+  const cleaned = String(raw || "default")
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, "")
+    .slice(0, 64);
+  return cleaned || "default";
+}
+
+function inferMeta(symbol, universeMap) {
+  const upper = String(symbol || "").toUpperCase();
+  const found = universeMap.get(upper);
+  if (found) return found;
+  const isCrypto = isCryptoSymbol(upper);
+  const isMf = upper.length === 5 && upper.endsWith("X");
+  return {
+    symbol: upper,
+    name: `${upper} (Live Exchange Security)`,
+    universe: isCrypto ? "Crypto Spot" : isMf ? "Mutual Funds" : "Listed Equities",
+    issuer_or_industry: isCrypto
+      ? "Digital Asset"
+      : isMf
+      ? "Open-End Mutual Fund"
+      : "Live Market Series",
+    sector: isCrypto ? "crypto_spot" : isMf ? "mutual_fund" : "listed_equity",
+    sector_label: isCrypto ? "Digital Assets (24/7)" : isMf ? "Mutual Funds" : "Listed Equities",
+    trading_days_per_year: isCrypto ? 365.25 : 252,
+  };
+}
+
+async function getLiveUniverseMap(env, ctx) {
+  const map = new Map();
+  let uni = null;
+  try {
+    const res = await fetchCachedIntel(env, ctx, "universe", new URLSearchParams());
+    uni = res.data;
+    for (const inst of uni?.instruments || []) {
+      if (inst?.symbol) map.set(inst.symbol.toUpperCase(), inst);
+    }
+  } catch (_) {}
+  return { uni, map };
+}
+
+async function resolveSymbolOrDefault(env, ctx, requested) {
+  const clean = String(requested || "").trim().toUpperCase();
+  if (clean) return clean;
+  const { uni } = await getLiveUniverseMap(env, ctx);
+  return (
+    uni?.default_watchlist?.[0] ||
+    uni?.instruments?.[0]?.symbol ||
+    "STRESS-REGIME"
+  );
+}
+
+async function verifyTurnstileCanonical(request, env, token, expectedAction) {
+  const expectedHostnames = new Set(
+    String(env.TURNSTILE_HOSTNAMES || "")
+      .split(",")
+      .map((h) => h.trim())
+      .filter(Boolean)
+  );
+
+  if (
+    !env.TURNSTILE_SECRET ||
+    typeof token !== "string" ||
+    token.length === 0 ||
+    token.length > 2048 ||
+    expectedHostnames.size === 0
+  ) {
+    return { ok: false, status: 403, reason: "missing_or_invalid_turnstile_input" };
+  }
+
+  let result;
+  try {
+    const clientIp = request.headers.get("CF-Connecting-IP") || "";
+    const body = new URLSearchParams({
+      secret: env.TURNSTILE_SECRET,
+      response: token,
+    });
+    if (clientIp) body.set("remoteip", clientIp);
+
+    const r = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      signal: AbortSignal.timeout(10_000),
+      body,
+    });
+    if (!r.ok) throw new Error(`siteverify_http_${r.status}`);
+    result = await r.json();
+  } catch (_) {
+    return { ok: false, status: 403, reason: "siteverify_upstream_error" };
+  }
+
+  const errCodes = Array.isArray(result?.["error-codes"]) ? result["error-codes"] : [];
+  if (
+    !result?.success ||
+    result.action !== expectedAction ||
+    !expectedHostnames.has(result.hostname)
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      reason: "turnstile_verification_failed",
+      error_codes: errCodes,
+    };
+  }
+
+  return { ok: true, hostname: result.hostname, action: result.action };
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const colo = request.cf?.colo || "EDGE";
+
+    if (request.method === "OPTIONS" && path.startsWith("/api/")) {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+          "Access-Control-Allow-Headers":
+            "Content-Type, Authorization, X-Oxide-Desk, X-Turnstile-Token",
+          ...SECURITY_HEADERS,
+        },
+      });
+    }
+
+    if (!path.startsWith("/api/")) {
+      if (env.ASSETS) {
+        const assetResp = await env.ASSETS.fetch(request);
+        const headers = new Headers(assetResp.headers);
+        for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+          if (!headers.has(k)) headers.set(k, v);
+        }
+        headers.set("X-Oxide-Colo", colo);
+        return new Response(assetResp.body, {
+          status: assetResp.status,
+          statusText: assetResp.statusText,
+          headers,
+        });
+      }
+      return new Response("Not Found", { status: 404, headers: SECURITY_HEADERS });
+    }
+
+    try {
+      // 1. Edge Health & Capabilities Discovery
+      if (path === "/api/health" && request.method === "GET") {
+        return jsonResponse(
+          {
+            status: "ok",
+            engine: "cloudflare-edge-rust-wasm",
+            version: "4.3.0",
+            edge_colo: colo,
+            turnstile_sitekey: env.TURNSTILE_SITEKEY || null,
+            capabilities: {
+              durable_object_sqlite_24_7: Boolean(env.BROKER_DO),
+              websocket_streaming: Boolean(env.BROKER_DO),
+              kv_13f_cache: Boolean(env.OXIDE_INTEL_KV),
+              turnstile_siteverify: Boolean(env.TURNSTILE_SECRET && env.TURNSTILE_SITEKEY),
+            },
+          },
+          200,
+          { "X-Oxide-Colo": colo }
+        );
+      }
+
+      // 2. 2-Tier Cloudflare Edge Cache + Workers KV SEC 13F & Universe Endpoint
+      if (path === "/api/intel" && request.method === "GET") {
+        const action = url.searchParams.get("action") || "universe";
+        const { data, status, cacheStatus, kvKey } = await fetchCachedIntel(
+          env,
+          ctx,
+          action,
+          url.searchParams
+        );
+        console.log(
+          JSON.stringify({
+            event: "edge_intel_query",
+            action,
+            kvKey,
+            cacheStatus,
+            colo,
+          })
+        );
+        return jsonResponse(data, status, {
+          "X-Oxide-Edge-Cache": cacheStatus,
+          "X-Oxide-Colo": colo,
+        });
+      }
+
+      // 3. Canonical Cloudflare Turnstile Server-Side Siteverify Endpoint
+      if (path === "/api/turnstile/verify" && request.method === "POST") {
+        const payload = await request.json().catch(() => ({}));
+        const token = payload["cf-turnstile-response"] || payload.token || "";
+        const expectedAction = String(payload.action || "auth_submit").slice(0, 32);
+        const verdict = await verifyTurnstileCanonical(request, env, token, expectedAction);
+        if (!verdict.ok) {
+          return jsonResponse(
+            {
+              verified: false,
+              reason: verdict.reason,
+              error_codes: verdict.error_codes || [],
+            },
+            verdict.status,
+            { "X-Oxide-Colo": colo }
+          );
+        }
+        return jsonResponse(
+          { verified: true, action: verdict.action, hostname: verdict.hostname },
+          200,
+          { "X-Oxide-Colo": colo }
+        );
+      }
+
+      // 4. Phase 2: 24/7 Autonomous SQLite Durable Object Paper Broker + WebSocket Streaming
+      if (path === "/api/live/ws") {
+        if (!env.BROKER_DO) {
+          return jsonResponse({ error: "Durable Object binding unavailable" }, 503);
+        }
+        const deskId = sanitizeDeskId(url.searchParams.get("desk") || "default");
+        const stub = env.BROKER_DO.getByName(deskId);
+        return stub.fetch(request);
+      }
+
+      if (path === "/api/live/status" && request.method === "GET") {
+        const deskId = sanitizeDeskId(
+          url.searchParams.get("desk") || request.headers.get("X-Oxide-Desk") || "default"
+        );
+        const stub = env.BROKER_DO.getByName(deskId);
+        const snap = await stub.getStatus(deskId);
+        return jsonResponse(snap, 200, { "X-Oxide-Colo": colo });
+      }
+
+      if (path === "/api/live/control" && request.method === "POST") {
+        const body = await request.json();
+        const deskId = sanitizeDeskId(
+          body.desk_id ||
+            url.searchParams.get("desk") ||
+            request.headers.get("X-Oxide-Desk") ||
+            "default"
+        );
+        const stub = env.BROKER_DO.getByName(deskId);
+        const snap = await stub.applyControl(deskId, body);
+        return jsonResponse(snap, 200, { "X-Oxide-Colo": colo });
+      }
+
+      // 5. Edge Rust-WASM Quantitative & Dossier Endpoints
+      const wasm = getWasm();
+
+      if (path === "/api/catalog" && request.method === "GET") {
+        const cat = JSON.parse(wasm.wasm_catalog_json());
+        const { uni } = await getLiveUniverseMap(env, ctx);
+        if (Array.isArray(uni?.instruments) && uni.instruments.length > 0) {
+          cat.instruments = uni.instruments;
+        }
+        return jsonResponse(cat, 200, { "X-Oxide-Colo": colo });
+      }
+
+      if (path === "/api/validate" && request.method === "GET") {
+        const rep = JSON.parse(wasm.wasm_run_validation_suite_json());
+        return jsonResponse(rep, 200, { "X-Oxide-Colo": colo });
+      }
+
+      if (
+        (path === "/api/disciplines/portfolio" || path === "/api/masters/portfolio") &&
+        request.method === "POST"
+      ) {
+        const req = await request.json();
+        const verdicts = JSON.parse(
+          wasm.wasm_evaluate_portfolio_disciplines_json(JSON.stringify(req))
+        );
+        return jsonResponse(verdicts, 200, { "X-Oxide-Colo": colo });
+      }
+
+      if (path === "/api/investor/dossier" && request.method === "POST") {
+        const req = await request.json();
+        const symbol = await resolveSymbolOrDefault(env, ctx, req.symbol);
+        const limit = Math.max(160, Math.min(650, Number(req.limit) || 320));
+
+        const hasCustom = Array.isArray(req.custom_candles) && req.custom_candles.length >= 30;
+        const [ds, fundamentals] = await Promise.all([
+          hasCustom
+            ? Promise.resolve({
+                symbol,
+                source: req.custom_source || "Imported OHLCV CSV",
+                candles: req.custom_candles,
+              })
+            : loadEdgeMarketCandles(wasm, symbol, "1d", limit, 0),
+          fetchEdgeFundamentals(symbol),
+        ]);
+        const news = await fetchEdgeNews(symbol, fundamentals?.name || "");
+        const dossier = JSON.parse(
+          wasm.wasm_build_investor_dossier_json(
+            JSON.stringify({
+              symbol: ds.symbol,
+              data_source: ds.source,
+              candles: ds.candles,
+              fundamentals,
+              news,
+            })
+          )
+        );
+        return jsonResponse(dossier, 200, { "X-Oxide-Colo": colo });
+      }
+
+      if (path === "/api/backtest" && request.method === "POST") {
+        const req = await request.json();
+        const symbol = await resolveSymbolOrDefault(env, ctx, req.symbol);
+        const tf = req.timeframe || "1d";
+        const limit = Math.max(60, Math.min(1000, Number(req.limit) || 400));
+        const hasCustom = Array.isArray(req.custom_candles) && req.custom_candles.length >= 30;
+        const ds = hasCustom
+          ? {
+              symbol,
+              timeframe: tf,
+              source: req.custom_source || "Imported OHLCV CSV",
+              candles: req.custom_candles,
+            }
+          : await loadEdgeMarketCandles(wasm, symbol, tf, limit, req.seed || 0);
+
+        const res = JSON.parse(
+          wasm.wasm_run_backtest_json(
+            JSON.stringify({
+              symbol: ds.symbol,
+              timeframe: ds.timeframe,
+              data_source: ds.source,
+              candles: ds.candles,
+              strategy_id: req.strategy_id,
+              params: req.params,
+              risk: req.risk,
+            })
+          )
+        );
+        return jsonResponse(res, 200, { "X-Oxide-Colo": colo });
+      }
+
+      if (path === "/api/compare" && request.method === "POST") {
+        const req = await request.json();
+        const symbol = await resolveSymbolOrDefault(env, ctx, req.symbol);
+        const tf = req.timeframe || "1d";
+        const limit = Math.max(60, Math.min(1000, Number(req.limit) || 400));
+        const hasCustom = Array.isArray(req.custom_candles) && req.custom_candles.length >= 30;
+        const ds = hasCustom
+          ? {
+              symbol,
+              timeframe: tf,
+              source: req.custom_source || "Imported OHLCV CSV",
+              candles: req.custom_candles,
+            }
+          : await loadEdgeMarketCandles(wasm, symbol, tf, limit, req.seed || 0);
+
+        const cmp = JSON.parse(
+          wasm.wasm_compare_strategies_json(
+            JSON.stringify({
+              symbol: ds.symbol,
+              timeframe: ds.timeframe,
+              data_source: ds.source,
+              candles: ds.candles,
+              params: req.params,
+              risk: req.risk,
+            })
+          )
+        );
+        return jsonResponse(cmp, 200, { "X-Oxide-Colo": colo });
+      }
+
+      if (path === "/api/optimize" && request.method === "POST") {
+        const req = await request.json();
+        const symbol = await resolveSymbolOrDefault(env, ctx, req.symbol);
+        const tf = req.timeframe || "1d";
+        const limit = Math.max(80, Math.min(1000, Number(req.limit) || 400));
+        const candles =
+          Array.isArray(req.custom_candles) && req.custom_candles.length >= 50
+            ? req.custom_candles
+            : (await loadEdgeMarketCandles(wasm, symbol, tf, limit, 0)).candles;
+
+        const report = JSON.parse(
+          wasm.wasm_optimize_strategy_json(
+            JSON.stringify({
+              symbol,
+              candles,
+              strategy_id: req.strategy_id,
+              objective: req.objective,
+              params: req.params,
+              risk: req.risk,
+            })
+          )
+        );
+        return jsonResponse(report, 200, { "X-Oxide-Colo": colo });
+      }
+
+      if (path === "/api/screener" && request.method === "POST") {
+        const req = await request.json();
+        const { uni, map } = await getLiveUniverseMap(env, ctx);
+        const syms =
+          Array.isArray(req.symbols) && req.symbols.length > 0
+            ? req.symbols.slice(0, 32)
+            : uni?.screener_symbols?.length > 0
+            ? uni.screener_symbols.slice(0, 28)
+            : Array.from(map.keys()).slice(0, 24);
+
+        const datasets = await Promise.all(
+          syms.map((s) => loadEdgeMarketCandles(wasm, s, "1d", 160, 0))
+        );
+        const assets = datasets.map((ds) => {
+          const meta = inferMeta(ds.symbol, map);
+          return {
+            symbol: ds.symbol,
+            name: meta.name,
+            universe: meta.universe,
+            issuer_or_industry: meta.issuer_or_industry,
+            candles: ds.candles,
+          };
+        });
+
+        const report = JSON.parse(
+          wasm.wasm_run_screener_json(
+            JSON.stringify({
+              assets,
+              strategy_id: req.strategy_id,
+              params: req.params,
+              risk: req.risk,
+            })
+          )
+        );
+        return jsonResponse(report, 200, { "X-Oxide-Colo": colo });
+      }
+
+      if (path === "/api/portfolio" && request.method === "POST") {
+        const req = await request.json();
+        const uniqueSyms = Array.from(
+          new Set(
+            (req.symbols || [])
+              .map((s) => String(s || "").trim().toUpperCase())
+              .filter(Boolean)
+          )
+        ).slice(0, 8);
+
+        if (uniqueSyms.length < 2) {
+          return jsonResponse(
+            { error: "Select at least 2 distinct symbols for a multi-asset portfolio." },
+            400
+          );
+        }
+
+        const { map } = await getLiveUniverseMap(env, ctx);
+        const limit = Math.max(120, Math.min(750, Number(req.limit) || 400));
+        const datasets = await Promise.all(
+          uniqueSyms.map((s) => loadEdgeMarketCandles(wasm, s, "1d", limit, 0))
+        );
+
+        const report = JSON.parse(
+          wasm.wasm_run_portfolio_json(
+            JSON.stringify({
+              assets: datasets.map((ds) => {
+                const meta = inferMeta(ds.symbol, map);
+                return {
+                  symbol: ds.symbol,
+                  name: meta.name,
+                  universe: meta.universe,
+                  issuer_or_industry: meta.issuer_or_industry,
+                  candles: ds.candles,
+                };
+              }),
+              allocation_mode: req.allocation_mode,
+              rebalance_cadence: req.rebalance_cadence,
+              custom_weights: req.custom_weights || null,
+              strategy_id: req.strategy_id,
+              params: req.params,
+              risk: req.risk,
+            })
+          )
+        );
+        return jsonResponse(report, 200, { "X-Oxide-Colo": colo });
+      }
+
+      return jsonResponse({ error: `Unknown API endpoint: ${path}` }, 404);
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          event: "edge_api_error",
+          path,
+          colo,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      );
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : String(err) },
+        500,
+        { "X-Oxide-Colo": colo }
+      );
+    }
+  },
+
+  // Phase 2: Scheduled Cron Trigger (every 5 minutes) — warms SEC market universe in KV & keeps 24/7 autonomous DO desks alive
+  async scheduled(controller, env, ctx) {
+    console.log(
+      JSON.stringify({
+        event: "cron_scheduled_tick",
+        cron: controller.cron,
+        scheduledTime: controller.scheduledTime,
+      })
+    );
+
+    ctx.waitUntil(
+      (async () => {
+        try {
+          await fetchCachedIntel(env, null, "universe", new URLSearchParams());
+        } catch (_) {}
+
+        if (!env.OXIDE_INTEL_KV || !env.BROKER_DO) return;
+        try {
+          const desks = (await env.OXIDE_INTEL_KV.get("active_desks:v1", "json")) || [];
+          if (!Array.isArray(desks) || desks.length === 0) return;
+          await Promise.all(
+            desks.slice(0, 50).map(async (deskId) => {
+              const stub = env.BROKER_DO.getByName(sanitizeDeskId(deskId));
+              await stub.ensureHeartbeat(deskId);
+            })
+          );
+        } catch (err) {
+          console.error(
+            JSON.stringify({
+              event: "cron_desk_watchdog_error",
+              error: err instanceof Error ? err.message : String(err),
+            })
+          );
+        }
+      })()
+    );
+  },
+};

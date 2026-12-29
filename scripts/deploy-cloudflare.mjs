@@ -1,0 +1,252 @@
+#!/usr/bin/env node
+/**
+ * Zero-dependency Cloudflare Workers Direct Upload + Static Assets + SQLite Durable Object
+ * deployer for GitHub Actions & local CI (`node ./scripts/deploy-cloudflare.mjs [--preview]`).
+ */
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+const ACCOUNT_ID =
+  process.env.CLOUDFLARE_ACCOUNT_ID || "b5f013e6fb597dfcb5d3c62cddde0073";
+const API_TOKEN = process.env.CLOUDFLARE_API_TOKEN || "";
+const SCRIPT_NAME = process.env.CLOUDFLARE_WORKER_NAME || "oxide-quant";
+const KV_NAMESPACE_ID =
+  process.env.OXIDE_INTEL_KV_ID || "6f917098cb2a421f89d5d1b22f5d0425";
+const TURNSTILE_SITEKEY =
+  process.env.TURNSTILE_SITEKEY || "0x4AAAAAAHHAeBSFVwymEVYQ";
+const IS_PREVIEW = process.argv.includes("--preview");
+
+if (!API_TOKEN) {
+  console.error("Missing CLOUDFLARE_API_TOKEN environment variable.");
+  process.exit(1);
+}
+
+const API_BASE = `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}`;
+
+function mimeFor(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  const map = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".webmanifest": "application/manifest+json; charset=utf-8",
+    ".wasm": "application/wasm",
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+  };
+  return map[ext] || "application/octet-stream";
+}
+
+function collectAssets(dir, prefix = "") {
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  const files = [];
+  for (const e of entries) {
+    if (e.name === ".nojekyll" || e.name === "_headers" || e.name === "_redirects") {
+      continue;
+    }
+    const full = path.join(dir, e.name);
+    const rel = `${prefix}/${e.name}`;
+    if (e.isDirectory()) {
+      files.push(...collectAssets(full, rel));
+    } else if (e.isFile()) {
+      const bytes = fs.readFileSync(full);
+      const b64 = bytes.toString("base64");
+      const ext = path.extname(e.name).slice(1);
+      const hash = crypto
+        .createHash("sha256")
+        .update(b64 + ext)
+        .digest("hex")
+        .slice(0, 32);
+      files.push({
+        relPath: rel,
+        fullPath: full,
+        hash,
+        size: bytes.length,
+        b64,
+        mime: mimeFor(full),
+      });
+    }
+  }
+  return files;
+}
+
+async function cfFetch(url, options = {}, token = API_TOKEN) {
+  const resp = await fetch(url, {
+    ...options,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(options.headers || {}),
+    },
+  });
+  const json = await resp.json();
+  if (!resp.ok || !json.success) {
+    throw new Error(
+      `Cloudflare API ${resp.status} on ${url}: ${JSON.stringify(json.errors || json)}`
+    );
+  }
+  return json;
+}
+
+async function main() {
+  const distDir = path.resolve("dist");
+  const assets = collectAssets(distDir);
+  const manifest = {};
+  const byHash = new Map();
+  for (const a of assets) {
+    manifest[a.relPath] = { hash: a.hash, size: a.size };
+    byHash.set(a.hash, a);
+  }
+
+  console.log(`Registering ${assets.length} static assets with Cloudflare Workers...`);
+  const session = await cfFetch(
+    `${API_BASE}/workers/scripts/${SCRIPT_NAME}/assets-upload-session`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ manifest }),
+    }
+  );
+
+  let completionJwt = session.result.jwt;
+  const buckets = session.result.buckets || [];
+  for (let i = 0; i < buckets.length; i++) {
+    const form = new FormData();
+    for (const hash of buckets[i]) {
+      const item = byHash.get(hash);
+      if (!item) continue;
+      form.append(hash, new Blob([item.b64], { type: item.mime }), hash);
+    }
+    const up = await cfFetch(
+      `${API_BASE}/workers/assets/upload?base64=true`,
+      { method: "POST", body: form },
+      session.result.jwt
+    );
+    if (up.result?.jwt) completionJwt = up.result.jwt;
+  }
+
+  const headersText = fs.existsSync(path.join(distDir, "_headers"))
+    ? fs.readFileSync(path.join(distDir, "_headers"), "utf8")
+    : undefined;
+
+  const metadata = {
+    main_module: "worker.mjs",
+    compatibility_date: "2026-12-28",
+    compatibility_flags: ["nodejs_compat"],
+    assets: {
+      jwt: completionJwt,
+      config: {
+        not_found_handling: "single-page-application",
+        run_worker_first: ["/api/*"],
+        ...(headersText ? { _headers: headersText } : {}),
+      },
+    },
+    bindings: [
+      { type: "assets", name: "ASSETS" },
+      { type: "kv_namespace", name: "OXIDE_INTEL_KV", namespace_id: KV_NAMESPACE_ID },
+      {
+        type: "durable_object_namespace",
+        name: "BROKER_DO",
+        class_name: "AutonomousBrokerDO",
+      },
+      {
+        type: "plain_text",
+        name: "TURNSTILE_HOSTNAMES",
+        text: "oxide-quant.zhifanli2000.workers.dev,zhifanl.github.io",
+      },
+      ...(TURNSTILE_SITEKEY
+        ? [{ type: "plain_text", name: "TURNSTILE_SITEKEY", text: TURNSTILE_SITEKEY }]
+        : []),
+    ],
+    keep_bindings: ["secret_text"],
+    observability: {
+      enabled: true,
+      logs: { enabled: true, invocation_logs: true, head_sampling_rate: 1 },
+      traces: { enabled: true, head_sampling_rate: 0.1 },
+    },
+  };
+
+  const form = new FormData();
+  if (IS_PREVIEW) {
+    const branchAlias = String(process.env.GITHUB_HEAD_REF || "preview")
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 40);
+    metadata.annotations = {
+      "workers/alias": branchAlias || "preview",
+      "workers/message": `PR Preview (${process.env.GITHUB_SHA?.slice(0, 7) || "local"})`,
+    };
+  } else {
+    metadata.migrations = {
+      new_tag: "v1",
+      new_sqlite_classes: ["AutonomousBrokerDO"],
+    };
+  }
+
+  form.append(
+    "metadata",
+    new Blob([JSON.stringify(metadata)], { type: "application/json" })
+  );
+
+  for (const modName of [
+    "worker.mjs",
+    "brokerDO.mjs",
+    "marketData.mjs",
+    "wasmEngine.mjs",
+  ]) {
+    const src = fs.readFileSync(path.resolve("cloudflare", modName), "utf8");
+    form.append(
+      modName,
+      new Blob([src], { type: "application/javascript+module" }),
+      modName
+    );
+  }
+
+  form.append(
+    "oxide_wasm.js",
+    new Blob([fs.readFileSync(path.resolve("dist/pkg/oxide_wasm.js"), "utf8")], {
+      type: "application/javascript+module",
+    }),
+    "oxide_wasm.js"
+  );
+  form.append(
+    "oxide_wasm_bg.wasm",
+    new Blob([fs.readFileSync(path.resolve("dist/pkg/oxide_wasm_bg.wasm"))], {
+      type: "application/wasm",
+    }),
+    "oxide_wasm_bg.wasm"
+  );
+
+  if (IS_PREVIEW) {
+    const ver = await cfFetch(`${API_BASE}/workers/scripts/${SCRIPT_NAME}/versions`, {
+      method: "POST",
+      body: form,
+    });
+    console.log("Uploaded Cloudflare Worker Preview Version:", ver.result?.id);
+  } else {
+    await cfFetch(`${API_BASE}/workers/scripts/${SCRIPT_NAME}`, {
+      method: "PUT",
+      body: form,
+    });
+    await cfFetch(`${API_BASE}/workers/scripts/${SCRIPT_NAME}/schedules`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify([{ cron: "*/5 * * * *" }]),
+    });
+    await cfFetch(`${API_BASE}/workers/scripts/${SCRIPT_NAME}/subdomain`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: true, previews_enabled: true }),
+    });
+    console.log("Deployed Production Cloudflare Worker + Assets + SQLite DO + Cron!");
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

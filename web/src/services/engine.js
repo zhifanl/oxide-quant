@@ -15,27 +15,107 @@ import {
   loadWasmMarketDataset,
 } from "./liveIntel.js";
 
-export async function initRuntimeEngine() {
-  const liveUniPromise = fetchLiveMarketUniverse();
+export function getActiveBrokerDeskId() {
+  if (state.user?.id) {
+    return `user_${String(state.user.id).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48)}`;
+  }
+  return state.brokerDeskId || "desk_guest";
+}
+
+export function connectBrokerWebSocket() {
+  if (!state.isCloudflareEdge || !state.edgeCapabilities?.websocket_streaming) return;
+  if (
+    state.brokerWs &&
+    (state.brokerWs.readyState === WebSocket.OPEN ||
+      state.brokerWs.readyState === WebSocket.CONNECTING)
+  ) {
+    return;
+  }
+
+  const deskId = getActiveBrokerDeskId();
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const wsUrl = `${proto}//${window.location.host}${ASSET_PREFIX}api/live/ws?desk=${encodeURIComponent(
+    deskId
+  )}`;
 
   try {
+    const ws = new WebSocket(wsUrl);
+    state.brokerWs = ws;
+
+    ws.addEventListener("open", () => {
+      state.brokerWsConnected = true;
+      notifyStore("broker_ws");
+    });
+
+    ws.addEventListener("message", (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "snapshot" && msg.snapshot) {
+          state.liveSnapshot = msg.snapshot;
+          updateHeaderBrokerPill();
+          notifyStore("broker");
+        }
+      } catch (_) {}
+    });
+
+    ws.addEventListener("close", () => {
+      state.brokerWsConnected = false;
+      state.brokerWs = null;
+      notifyStore("broker_ws");
+      if (state.brokerWsReconnectTimer) clearTimeout(state.brokerWsReconnectTimer);
+      if (state.activeRoute === "broker" || state.liveSnapshot?.running) {
+        state.brokerWsReconnectTimer = setTimeout(connectBrokerWebSocket, 2500);
+      }
+    });
+
+    ws.addEventListener("error", () => {
+      try {
+        ws.close();
+      } catch (_) {}
+    });
+  } catch (_) {}
+}
+
+export function disconnectBrokerWebSocket() {
+  if (state.brokerWsReconnectTimer) {
+    clearTimeout(state.brokerWsReconnectTimer);
+    state.brokerWsReconnectTimer = null;
+  }
+  if (state.brokerWs) {
+    try {
+      state.brokerWs.close(1000, "Client navigation");
+    } catch (_) {}
+    state.brokerWs = null;
+  }
+  state.brokerWsConnected = false;
+}
+
+export async function initRuntimeEngine() {
+  try {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 1400);
+    const timer = setTimeout(() => ctrl.abort(), 1800);
     const res = await fetch(`${ASSET_PREFIX}api/health`, { signal: ctrl.signal });
     clearTimeout(timer);
     if (res.ok) {
       const health = await res.json();
       if (health && health.status === "ok") {
         state.runtimeMode = "server";
+        state.isCloudflareEdge = health.engine === "cloudflare-edge-rust-wasm";
+        state.edgeColo = health.edge_colo || null;
+        state.turnstileSitekey = health.turnstile_sitekey || null;
+        state.edgeCapabilities = health.capabilities || null;
+
         const badge = $("runtime-badge");
         if (badge) {
-          badge.textContent = "NATIVE RUST";
+          badge.textContent = state.isCloudflareEdge
+            ? `CLOUDFLARE EDGE${state.edgeColo ? ` · ${state.edgeColo}` : ""}`
+            : "NATIVE RUST";
           badge.classList.remove("wasm");
         }
         const [catRes, valRes, liveUni] = await Promise.all([
           fetch(`${ASSET_PREFIX}api/catalog`),
           fetch(`${ASSET_PREFIX}api/validate`),
-          liveUniPromise,
+          fetchLiveMarketUniverse(),
         ]);
         state.catalog = await catRes.json();
         state.validationReport = await valRes.json();
@@ -45,10 +125,10 @@ export async function initRuntimeEngine() {
     }
   } catch (_) {}
 
-  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=4.2.0", import.meta.url).href;
+  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=4.3.0", import.meta.url).href;
   const [wasmMod, liveUni] = await Promise.all([
     import(wasmEntryUrl),
-    liveUniPromise,
+    fetchLiveMarketUniverse(),
   ]);
   await wasmMod.default();
   state.wasm = wasmMod;
@@ -448,7 +528,11 @@ export async function executeValidationAudit() {
 export async function pollServerBrokerStatus() {
   if (state.runtimeMode !== "server") return;
   try {
-    const res = await fetch(`${ASSET_PREFIX}api/live/status`);
+    const deskId = getActiveBrokerDeskId();
+    const res = await fetch(
+      `${ASSET_PREFIX}api/live/status?desk=${encodeURIComponent(deskId)}`,
+      { headers: { "X-Oxide-Desk": deskId } }
+    );
     if (res.ok) {
       state.liveSnapshot = await res.json();
       updateHeaderBrokerPill();
@@ -486,16 +570,29 @@ function syncWasmLiveTimer() {
 
 export async function sendBrokerControl(payload) {
   if (state.runtimeMode === "server") {
-    const resp = await fetch(`${ASSET_PREFIX}api/live/control`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ...payload,
-        twelve_data_key: state.twelveDataKey || null,
-        params: buildParamsPayload(),
-        risk: buildRiskPayload(),
-      }),
-    });
+    const deskId = getActiveBrokerDeskId();
+    const fullPayload = {
+      ...payload,
+      desk_id: deskId,
+      twelve_data_key: state.twelveDataKey || null,
+      params: buildParamsPayload(),
+      risk: buildRiskPayload(),
+    };
+    if (state.brokerWsConnected && state.brokerWs?.readyState === WebSocket.OPEN) {
+      state.brokerWs.send(JSON.stringify(fullPayload));
+      return;
+    }
+    const resp = await fetch(
+      `${ASSET_PREFIX}api/live/control?desk=${encodeURIComponent(deskId)}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Oxide-Desk": deskId,
+        },
+        body: JSON.stringify(fullPayload),
+      }
+    );
     if (resp.ok) {
       state.liveSnapshot = await resp.json();
       updateHeaderBrokerPill();
