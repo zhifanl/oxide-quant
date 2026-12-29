@@ -198,7 +198,7 @@ export default {
           {
             status: "ok",
             engine: "cloudflare-edge-rust-wasm",
-            version: "4.5.0",
+            version: "4.6.0",
             edge_colo: colo,
             turnstile_sitekey: tsEnabled ? env.TURNSTILE_SITEKEY : null,
             capabilities: {
@@ -279,8 +279,9 @@ export default {
         const deskId = sanitizeDeskId(
           url.searchParams.get("desk") || request.headers.get("X-Oxide-Desk") || "default"
         );
+        const prefSym = url.searchParams.get("symbol") || "";
         const stub = env.BROKER_DO.getByName(deskId);
-        const snap = await stub.getStatus(deskId);
+        const snap = await stub.getStatus(deskId, prefSym);
         return jsonResponse(snap, 200, { "X-Oxide-Colo": colo });
       }
 

@@ -35,9 +35,10 @@ export function connectBrokerWebSocket() {
 
   const deskId = getActiveBrokerDeskId();
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const symParam = state.symbol ? `&symbol=${encodeURIComponent(state.symbol)}` : "";
   const wsUrl = `${proto}//${window.location.host}${ASSET_PREFIX}api/live/ws?desk=${encodeURIComponent(
     deskId
-  )}`;
+  )}${symParam}`;
 
   try {
     const ws = new WebSocket(wsUrl);
@@ -126,7 +127,7 @@ export async function initRuntimeEngine() {
     }
   } catch (_) {}
 
-  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=4.5.0", import.meta.url).href;
+  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=4.6.0", import.meta.url).href;
   const [wasmMod, liveUni] = await Promise.all([
     import(wasmEntryUrl),
     fetchLiveMarketUniverse(),
@@ -146,8 +147,8 @@ export async function initRuntimeEngine() {
   hydrateStateFromLiveUniverse(liveUni);
 
   const brokerInitSym =
-    state.catalog.instruments.find((i) => isCryptoSymbol(i.symbol))?.symbol ||
     state.symbol ||
+    state.catalog.instruments[0]?.symbol ||
     "STRESS-REGIME";
   const liveInitDs = await loadWasmMarketDataset(brokerInitSym, "1h", 200);
   state.wasmBroker = new wasmMod.WasmPaperBroker(
@@ -643,8 +644,9 @@ export async function pollServerBrokerStatus() {
   if (state.runtimeMode !== "server") return;
   try {
     const deskId = getActiveBrokerDeskId();
+    const symParam = state.symbol ? `&symbol=${encodeURIComponent(state.symbol)}` : "";
     const res = await fetch(
-      `${ASSET_PREFIX}api/live/status?desk=${encodeURIComponent(deskId)}`,
+      `${ASSET_PREFIX}api/live/status?desk=${encodeURIComponent(deskId)}${symParam}`,
       { headers: { "X-Oxide-Desk": deskId } }
     );
     if (res.ok) {
@@ -726,9 +728,12 @@ export async function sendBrokerControl(payload) {
         })
       )
     );
-  } else if (payload.action === "reset" || (payload.action === "configure" && payload.symbol)) {
-    const sym = payload.symbol || state.symbol;
-    const tf = payload.timeframe || state.timeframe;
+  } else if (
+    payload.action === "reset" ||
+    (payload.action === "configure" && (payload.symbol || payload.timeframe))
+  ) {
+    const sym = payload.symbol || state.liveSnapshot?.symbol || state.symbol;
+    const tf = payload.timeframe || state.liveSnapshot?.timeframe || state.timeframe;
     const ds = await loadWasmMarketDataset(sym, tf, 200);
     state.liveSnapshot = JSON.parse(
       state.wasmBroker.reload_market(

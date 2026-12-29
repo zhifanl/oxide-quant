@@ -91,7 +91,12 @@ export class AutonomousBrokerDO extends DurableObject {
     );
   }
 
-  async resolveDefaultLiveCryptoOrTopSymbol() {
+  async resolveDefaultLiveDeskSymbol(preferredSymbol = "") {
+    const cleanPref = String(preferredSymbol || "")
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9.\-]/g, "");
+    if (cleanPref && cleanPref.length <= 12) return cleanPref;
     try {
       const { data } = await fetchCachedIntel(
         this.env,
@@ -99,15 +104,15 @@ export class AutonomousBrokerDO extends DurableObject {
         "universe",
         new URLSearchParams()
       );
+      const wl = data?.default_watchlist || [];
+      if (wl[0]) return String(wl[0]).toUpperCase();
       const insts = data?.instruments || [];
-      const crypto = insts.find((i) => isCryptoSymbol(i.symbol));
-      if (crypto?.symbol) return crypto.symbol;
       if (insts[0]?.symbol) return insts[0].symbol;
     } catch (_) {}
     return "STRESS-REGIME";
   }
 
-  async ensureBrokerHydrated(deskId = "default") {
+  async ensureBrokerHydrated(deskId = "default", preferredSymbol = "") {
     if (this.broker) return this.broker;
     const wasm = getWasm();
 
@@ -118,7 +123,7 @@ export class AutonomousBrokerDO extends DurableObject {
     let symbol = this.getMeta("symbol", "");
     const timeframe = this.getMeta("timeframe", "1h");
     const strategyId = this.getMeta("strategy_id", "regime_ensemble");
-    const feedMode = this.getMeta("feed_mode", "live_exchange_quote");
+    const feedMode = this.getMeta("feed_mode", "simulated_ticks");
     const speedMultiplier = Number(this.getMeta("speed_multiplier", 4)) || 4;
     const running = Boolean(this.getMeta("running", false));
     const params = this.getMeta("params", DEFAULT_PARAMS);
@@ -132,7 +137,7 @@ export class AutonomousBrokerDO extends DurableObject {
       .toArray();
 
     if (!symbol || candles.length < 35) {
-      if (!symbol) symbol = await this.resolveDefaultLiveCryptoOrTopSymbol();
+      if (!symbol) symbol = await this.resolveDefaultLiveDeskSymbol(preferredSymbol);
       const ds = await loadEdgeMarketCandles(wasm, symbol, timeframe, 200, 0);
       symbol = ds.symbol;
       dataSource = ds.source;
@@ -343,8 +348,8 @@ export class AutonomousBrokerDO extends DurableObject {
     }
   }
 
-  async getStatus(deskId = "default") {
-    const broker = await this.ensureBrokerHydrated(deskId);
+  async getStatus(deskId = "default", preferredSymbol = "") {
+    const broker = await this.ensureBrokerHydrated(deskId, preferredSymbol);
     const snap = JSON.parse(broker.snapshot_json());
     return this.enrichSnapshot(snap);
   }
@@ -387,9 +392,14 @@ export class AutonomousBrokerDO extends DurableObject {
           })
         )
       );
-    } else if (action === "reset" || (action === "configure" && payload.symbol)) {
+    } else if (
+      action === "reset" ||
+      (action === "configure" && (payload.symbol || payload.timeframe))
+    ) {
       const sym = String(payload.symbol || this.getMeta("symbol", "")).trim().toUpperCase();
-      const tf = payload.timeframe || this.getMeta("timeframe", "1h");
+      const isMf = sym.length === 5 && sym.endsWith("X");
+      const reqTf = payload.timeframe || this.getMeta("timeframe", "1h");
+      const tf = isMf && reqTf !== "1w" ? "1d" : reqTf;
       const strat = payload.strategy_id || this.getMeta("strategy_id", "regime_ensemble");
       const ds = await loadEdgeMarketCandles(
         wasm,
@@ -491,9 +501,10 @@ export class AutonomousBrokerDO extends DurableObject {
   async fetch(request) {
     const url = new URL(request.url);
     const deskId = url.searchParams.get("desk") || "default";
+    const prefSym = url.searchParams.get("symbol") || "";
 
     if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
-      await this.ensureBrokerHydrated(deskId);
+      await this.ensureBrokerHydrated(deskId, prefSym);
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server, [deskId]);
@@ -514,7 +525,7 @@ export class AutonomousBrokerDO extends DurableObject {
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    const snap = await this.getStatus(deskId);
+    const snap = await this.getStatus(deskId, prefSym);
     return Response.json(snap);
   }
 

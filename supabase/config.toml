@@ -1,0 +1,27 @@
+# Supabase Project & Edge Function Configuration (Committed Source of Truth)
+# Project: oxide-quant (Ref: ocelzaeagahhwmreothi)
+project_id = "ocelzaeagahhwmreothi"
+
+[api]
+enabled = true
+schemas = ["public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[auth]
+enabled = true
+site_url = "https://oxide-quant.zhifanli2000.workers.dev"
+additional_redirect_urls = [
+  "https://oxide-quant.zhifanli2000.workers.dev/**",
+  "https://zhifanl.github.io/oxide-quant/**",
+  "http://127.0.0.1:3030/**",
+  "http://localhost:3030/**"
+]
+enable_signup = true
+
+[functions.live-intel]
+enabled = true
+# Public read-only market universe, symbol search & SEC EDGAR Form 13F-HR XML discovery endpoint
+# consumed by unauthenticated Investor Hub visitors and Cloudflare cross-cloud fallback.
+verify_jwt = false
+entrypoint = "./functions/live-intel/index.ts"

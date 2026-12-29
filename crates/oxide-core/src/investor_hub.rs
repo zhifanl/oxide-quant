@@ -82,10 +82,44 @@ pub struct FactorDisciplineEvaluation {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionablePriceZones {
     pub support_level: f64,
+    pub major_support_level: f64,
     pub accumulation_low: f64,
     pub accumulation_high: f64,
     pub resistance_level: f64,
+    pub major_resistance_level: f64,
     pub protective_stop: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IndicatorTrendSignal {
+    pub indicator: String,
+    pub reading: String,
+    pub direction_badge: String,
+    pub tone: String, // "bullish" | "bearish" | "warning" | "neutral"
+    pub guidance: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TechnicalStructureGuide {
+    pub overall_direction: String,
+    pub overall_tone: String,
+    pub overall_summary: String,
+    pub sr_status_code: String,
+    pub sr_status_badge: String,
+    pub sr_tone: String,
+    pub sr_headline: String,
+    pub sr_instruction: String,
+    pub prior_resistance: f64,
+    pub prior_support: f64,
+    pub broken_level: Option<f64>,
+    pub event_bar_timestamp: Option<i64>,
+    pub event_marker_label: Option<String>,
+    pub relative_volume_20d: f64,
+    pub up_down_volume_ratio_20d: f64,
+    pub macd_line: f64,
+    pub macd_signal: f64,
+    pub macd_histogram: f64,
+    pub indicator_signals: Vec<IndicatorTrendSignal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,8 +141,26 @@ pub struct InvestorDossierReport {
     pub security_kind: String,
     pub data_source: String,
     pub candles: Vec<Candle>,
+    #[serde(default)]
+    pub ema_20_series: Vec<(i64, f64)>,
     pub sma_50_series: Vec<(i64, f64)>,
     pub sma_120_series: Vec<(i64, f64)>,
+    #[serde(default)]
+    pub bollinger_upper_series: Vec<(i64, f64)>,
+    #[serde(default)]
+    pub bollinger_lower_series: Vec<(i64, f64)>,
+    #[serde(default)]
+    pub volume_ma_20_series: Vec<(i64, f64)>,
+    #[serde(default)]
+    pub rsi_14_series: Vec<(i64, f64)>,
+    #[serde(default)]
+    pub macd_line_series: Vec<(i64, f64)>,
+    #[serde(default)]
+    pub macd_signal_series: Vec<(i64, f64)>,
+    #[serde(default)]
+    pub macd_hist_series: Vec<(i64, f64)>,
+    #[serde(default)]
+    pub technical_guide: TechnicalStructureGuide,
     pub last_price: f64,
     pub day_change_pct: f64,
     pub return_20d_pct: f64,
@@ -312,6 +364,7 @@ pub fn build_investor_dossier_with_source(
     };
     let last_ind = indicators.last();
 
+    let ema_fast = last_ind.and_then(|i| i.ema_fast).unwrap_or(last_price);
     let ema_slow = last_ind.and_then(|i| i.ema_slow).unwrap_or(last_price);
     let sma_macro = last_ind.and_then(|i| i.sma_regime).unwrap_or(ema_slow);
     let rsi = last_ind.and_then(|i| i.rsi).unwrap_or(50.0);
@@ -325,6 +378,10 @@ pub fn build_investor_dossier_with_source(
     let half_life_val = estimate_ou_half_life(&closes_vec);
     let er_val = last_ind.and_then(|i| i.efficiency_ratio).unwrap_or(0.35);
 
+    let ema_20_series: Vec<(i64, f64)> = indicators
+        .iter()
+        .filter_map(|ind| ind.ema_fast.map(|v| (ind.timestamp, round2(v))))
+        .collect();
     let sma_50_series: Vec<(i64, f64)> = indicators
         .iter()
         .filter_map(|ind| ind.ema_slow.map(|v| (ind.timestamp, round2(v))))
@@ -333,6 +390,41 @@ pub fn build_investor_dossier_with_source(
         .iter()
         .filter_map(|ind| ind.sma_regime.map(|v| (ind.timestamp, round2(v))))
         .collect();
+    let bollinger_upper_series: Vec<(i64, f64)> = indicators
+        .iter()
+        .filter_map(|ind| ind.bb_upper.map(|v| (ind.timestamp, round2(v))))
+        .collect();
+    let bollinger_lower_series: Vec<(i64, f64)> = indicators
+        .iter()
+        .filter_map(|ind| ind.bb_lower.map(|v| (ind.timestamp, round2(v))))
+        .collect();
+    let rsi_14_series: Vec<(i64, f64)> = indicators
+        .iter()
+        .filter_map(|ind| ind.rsi.map(|v| (ind.timestamp, round2(v))))
+        .collect();
+    let macd_line_series: Vec<(i64, f64)> = indicators
+        .iter()
+        .filter_map(|ind| ind.macd_line.map(|v| (ind.timestamp, round4(v))))
+        .collect();
+    let macd_signal_series: Vec<(i64, f64)> = indicators
+        .iter()
+        .filter_map(|ind| ind.macd_signal.map(|v| (ind.timestamp, round4(v))))
+        .collect();
+    let macd_hist_series: Vec<(i64, f64)> = indicators
+        .iter()
+        .filter_map(|ind| ind.macd_hist.map(|v| (ind.timestamp, round4(v))))
+        .collect();
+
+    let mut volume_ma_20_series: Vec<(i64, f64)> = Vec::with_capacity(n);
+    let mut rolling_vol_sum = 0.0_f64;
+    for (idx, c) in candles.iter().enumerate() {
+        rolling_vol_sum += c.volume.max(0.0);
+        if idx >= 20 {
+            rolling_vol_sum -= candles[idx - 20].volume.max(0.0);
+        }
+        let denom = (idx + 1).min(20) as f64;
+        volume_ma_20_series.push((c.timestamp, round2(rolling_vol_sum / denom)));
+    }
 
     let mut fund = raw_fund.clone();
     fund.symbol = sym.clone();
@@ -533,15 +625,20 @@ pub fn build_investor_dossier_with_source(
     }
     .to_string();
 
-    let recent_20 = &candles[n.saturating_sub(25)..];
-    let swing_low = recent_20.iter().map(|c| c.low).fold(last_price, f64::min);
-    let swing_high = recent_20.iter().map(|c| c.high).fold(last_price, f64::max);
-
-    let support_level = round2(swing_low.min(last_price - 1.2 * atr).max(0.01));
-    let accumulation_low = round2((last_price - 0.9 * atr).max(support_level));
-    let accumulation_high = round2(last_price + 0.35 * atr);
-    let resistance_level = round2(swing_high.max(last_price + 1.8 * atr));
-    let protective_stop = round2((support_level - 1.2 * atr).max(last_price * 0.82));
+    let (price_zones, technical_guide) = build_technical_structure_and_zones(
+        candles,
+        &indicators,
+        last_price,
+        ema_fast,
+        ema_slow,
+        sma_macro,
+        rsi,
+        adx,
+        atr,
+        high_52w,
+        low_52w,
+        is_squeeze,
+    );
 
     let (bull_case, bear_risks, headline_thesis) = synthesize_plain_english_thesis(
         &sym,
@@ -591,8 +688,17 @@ pub fn build_investor_dossier_with_source(
         security_kind,
         data_source: data_source.to_string(),
         candles: candles.to_vec(),
+        ema_20_series,
         sma_50_series,
         sma_120_series,
+        bollinger_upper_series,
+        bollinger_lower_series,
+        volume_ma_20_series,
+        rsi_14_series,
+        macd_line_series,
+        macd_signal_series,
+        macd_hist_series,
+        technical_guide,
         last_price: round2(last_price),
         day_change_pct: round2(day_change_pct),
         return_20d_pct: round2(return_20d_pct),
@@ -616,13 +722,7 @@ pub fn build_investor_dossier_with_source(
         headline_thesis,
         bull_case,
         bear_risks,
-        price_zones: ActionablePriceZones {
-            support_level,
-            accumulation_low,
-            accumulation_high,
-            resistance_level,
-            protective_stop,
-        },
+        price_zones,
         factor_grades,
         news_sentiment_label,
         news_items,
@@ -1594,6 +1694,627 @@ fn round2(v: f64) -> f64 {
     }
 }
 
+fn round4(v: f64) -> f64 {
+    if v.is_finite() {
+        (v * 10_000.0).round() / 10_000.0
+    } else {
+        0.0
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_technical_structure_and_zones(
+    candles: &[Candle],
+    indicators: &[crate::types::IndicatorPoint],
+    last_price: f64,
+    ema_fast: f64,
+    ema_slow: f64,
+    sma_macro: f64,
+    rsi: f64,
+    adx: f64,
+    atr: f64,
+    high_52w: f64,
+    low_52w: f64,
+    is_squeeze: bool,
+) -> (ActionablePriceZones, TechnicalStructureGuide) {
+    let n = candles.len();
+    // Separate the most recent 4 bars from the prior 20-day and 60-day structural windows
+    // so genuine breakouts above prior resistance or breakdowns below prior support are detected accurately.
+    let recent_breakout_bars = 4_usize.min(n.saturating_sub(5));
+    let prior_end = n.saturating_sub(recent_breakout_bars).max(1);
+    let prior_20_start = prior_end.saturating_sub(22);
+    let prior_60_start = prior_end.saturating_sub(62);
+
+    let prior_20 = &candles[prior_20_start..prior_end];
+    let prior_60 = &candles[prior_60_start..prior_end];
+
+    let raw_res_20 = prior_20
+        .iter()
+        .map(|c| c.high)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let prior_res_20 = if raw_res_20.is_finite() && raw_res_20 > 0.0 {
+        raw_res_20
+    } else {
+        last_price
+    };
+    let raw_sup_20 = prior_20.iter().map(|c| c.low).fold(f64::INFINITY, f64::min);
+    let prior_sup_20 = if raw_sup_20.is_finite() && raw_sup_20 > 0.0 {
+        raw_sup_20
+    } else {
+        last_price
+    };
+    let prior_res_60 = prior_60.iter().map(|c| c.high).fold(prior_res_20, f64::max);
+    let prior_sup_60 = prior_60.iter().map(|c| c.low).fold(prior_sup_20, f64::min);
+
+    // Volume participation & accumulation/distribution over last 20 sessions
+    let vol_window = &candles[n.saturating_sub(20)..];
+    let avg_vol_20 = if vol_window.is_empty() {
+        1.0
+    } else {
+        (vol_window.iter().map(|c| c.volume.max(0.0)).sum::<f64>() / vol_window.len() as f64)
+            .max(1e-6)
+    };
+    let last_vol = candles.last().map(|c| c.volume.max(0.0)).unwrap_or(0.0);
+    let rel_vol = if avg_vol_20 > 1e-5 && last_vol > 0.0 {
+        (last_vol / avg_vol_20).clamp(0.05, 12.0)
+    } else {
+        1.0
+    };
+
+    let mut up_vol_sum = 0.0_f64;
+    let mut down_vol_sum = 0.0_f64;
+    for i in n.saturating_sub(20)..n {
+        let prev_c = if i > 0 {
+            candles[i - 1].close
+        } else {
+            candles[i].open
+        };
+        if candles[i].close >= prev_c {
+            up_vol_sum += candles[i].volume.max(0.0);
+        } else {
+            down_vol_sum += candles[i].volume.max(0.0);
+        }
+    }
+    let up_down_vol_ratio = if down_vol_sum > 1e-5 {
+        (up_vol_sum / down_vol_sum).clamp(0.15, 6.0)
+    } else if up_vol_sum > 0.0 {
+        2.5
+    } else {
+        1.0
+    };
+
+    // MACD telemetry & recent crossover / slope detection
+    let last_ind = indicators.last();
+    let prev_ind = if indicators.len() >= 2 {
+        Some(&indicators[indicators.len() - 2])
+    } else {
+        None
+    };
+    let ind_3_ago = if indicators.len() >= 4 {
+        Some(&indicators[indicators.len() - 4])
+    } else {
+        prev_ind
+    };
+
+    let macd_line = last_ind.and_then(|i| i.macd_line).unwrap_or(0.0);
+    let macd_sig = last_ind.and_then(|i| i.macd_signal).unwrap_or(0.0);
+    let macd_hist = last_ind.and_then(|i| i.macd_hist).unwrap_or(0.0);
+    let prev_hist = prev_ind.and_then(|i| i.macd_hist).unwrap_or(macd_hist);
+    let hist_3_ago = ind_3_ago.and_then(|i| i.macd_hist).unwrap_or(prev_hist);
+    let hist_rising = macd_hist > hist_3_ago;
+
+    let recent_bull_cross = indicators[indicators.len().saturating_sub(4)..]
+        .windows(2)
+        .any(|w| w[0].macd_hist.unwrap_or(0.0) <= 0.0 && w[1].macd_hist.unwrap_or(0.0) > 0.0);
+    let recent_bear_cross = indicators[indicators.len().saturating_sub(4)..]
+        .windows(2)
+        .any(|w| w[0].macd_hist.unwrap_or(0.0) >= 0.0 && w[1].macd_hist.unwrap_or(0.0) < 0.0);
+
+    // Determine Support & Resistance Breakout / Breakdown State
+    let broke_res_60 = prior_end < n && last_price > prior_res_60 * 1.0015;
+    let broke_res_20 = prior_end < n && last_price > prior_res_20 * 1.0025;
+    let broke_sup_60 = prior_end < n && last_price < prior_sup_60 * 0.9985;
+    let broke_sup_20 = prior_end < n && last_price < prior_sup_20 * 0.9975;
+
+    let (
+        sr_code,
+        sr_badge,
+        sr_tone,
+        sr_headline,
+        sr_instruction,
+        active_support,
+        major_support,
+        active_resistance,
+        major_resistance,
+        broken_level,
+        event_ts,
+        event_label,
+    ) = if broke_res_60 || broke_res_20 {
+        let broken = if broke_res_60 {
+            prior_res_60
+        } else {
+            prior_res_20
+        };
+        let window_lbl = if broke_res_60 { "60-day" } else { "20-day" };
+        let pct_above = ((last_price - broken) / broken.max(1e-9)) * 100.0;
+        let next_res = if high_52w > last_price * 1.012 {
+            high_52w
+        } else {
+            last_price + 2.0 * atr
+        };
+        let far_res = next_res.max(last_price + 3.2 * atr);
+        let ev_ts = candles[prior_end..]
+            .iter()
+            .find(|c| c.close > broken)
+            .or_else(|| candles.last())
+            .map(|c| c.timestamp);
+        let vol_note = if rel_vol >= 1.15 || up_down_vol_ratio >= 1.2 {
+            format!(
+                "Volume confirms buyer conviction ({:.2}x 20D avg, {:.2}x up/down flow).",
+                rel_vol, up_down_vol_ratio
+            )
+        } else {
+            format!(
+                "Breakout occurred on {:.2}x 20D average volume — watch for a successful retest of ${:.2} to confirm strength.",
+                rel_vol, broken
+            )
+        };
+        (
+            "PRIOR_RESISTANCE_BROKEN".to_string(),
+            "PRIOR RESISTANCE BROKEN".to_string(),
+            "bullish".to_string(),
+            format!(
+                "Cleared prior {} resistance at ${:.2} (+{:.2}% breakout)",
+                window_lbl, broken, pct_above
+            ),
+            format!(
+                "Former resistance at ${:.2} now flips into your primary pullback support floor. {} Holding daily closes above ${:.2} keeps the upward breakout targeting ${:.2}.",
+                broken, vol_note, broken, next_res
+            ),
+            broken,
+            prior_sup_20.min(broken - 1.5 * atr).max(0.01),
+            next_res,
+            far_res,
+            Some(round2(broken)),
+            ev_ts,
+            Some(format!("RES BROKEN ${:.2}", broken)),
+        )
+    } else if broke_sup_60 || broke_sup_20 {
+        let broken = if broke_sup_60 {
+            prior_sup_60
+        } else {
+            prior_sup_20
+        };
+        let window_lbl = if broke_sup_60 { "60-day" } else { "20-day" };
+        let pct_below = ((broken - last_price) / broken.max(1e-9)) * 100.0;
+        let next_sup = if low_52w < last_price * 0.985 && low_52w > 0.0 {
+            low_52w.max(last_price - 3.0 * atr)
+        } else {
+            (last_price - 1.8 * atr).max(0.01)
+        };
+        let far_sup = (next_sup - 1.4 * atr).max(0.01);
+        let ev_ts = candles[prior_end..]
+            .iter()
+            .find(|c| c.close < broken)
+            .or_else(|| candles.last())
+            .map(|c| c.timestamp);
+        (
+            "PRIOR_SUPPORT_BROKEN".to_string(),
+            "PRIOR SUPPORT BROKEN".to_string(),
+            "bearish".to_string(),
+            format!(
+                "Slipped -{:.2}% below prior {} support floor (${:.2})",
+                pct_below, window_lbl, broken
+            ),
+            format!(
+                "Breakdown alert: former support at ${:.2} now acts as overhead supply resistance. Wait for price to reclaim ${:.2} on expanding volume or stabilize near next demand support (${:.2}) before adding.",
+                broken, broken, next_sup
+            ),
+            next_sup,
+            far_sup,
+            broken,
+            prior_res_20.max(broken + 1.5 * atr),
+            Some(round2(broken)),
+            ev_ts,
+            Some(format!("SUP BROKEN ${:.2}", broken)),
+        )
+    } else {
+        let dist_to_res_pct = ((prior_res_20 - last_price) / last_price.max(1e-9)) * 100.0;
+        let dist_to_sup_pct = ((last_price - prior_sup_20) / last_price.max(1e-9)) * 100.0;
+        if dist_to_res_pct <= 1.8 {
+            (
+                "TESTING_RESISTANCE".to_string(),
+                "TESTING RESISTANCE CEILING".to_string(),
+                "warning".to_string(),
+                format!(
+                    "Pressing within {:.2}% of prior 20-day resistance (${:.2})",
+                    dist_to_res_pct.max(0.0),
+                    prior_res_20
+                ),
+                format!(
+                    "Price is challenging overhead supply at ${:.2}. Look for a decisive daily close above ${:.2} with >1.2x average volume to confirm an upward breakout toward ${:.2}; avoid chasing into resistance without volume.",
+                    prior_res_20,
+                    prior_res_20,
+                    prior_res_60.max(prior_res_20 + 1.5 * atr)
+                ),
+                prior_sup_20,
+                prior_sup_60.min(prior_sup_20),
+                prior_res_20,
+                prior_res_60.max(high_52w),
+                None,
+                None,
+                None,
+            )
+        } else if dist_to_sup_pct <= 2.0 {
+            (
+                "TESTING_SUPPORT".to_string(),
+                "TESTING SUPPORT FLOOR".to_string(),
+                "neutral".to_string(),
+                format!(
+                    "Holding +{:.2}% above prior 20-day support floor (${:.2})",
+                    dist_to_sup_pct.max(0.0),
+                    prior_sup_20
+                ),
+                format!(
+                    "Price is testing buyer demand near ${:.2}. Favorable risk/reward zone if RSI holds/reclaims 35+ and MACD histogram turns higher; a daily close below ${:.2} warns of a support breakdown.",
+                    prior_sup_20,
+                    (prior_sup_20 - 0.8 * atr).max(0.01)
+                ),
+                prior_sup_20,
+                prior_sup_60.min(low_52w.max(0.01)),
+                prior_res_20,
+                prior_res_60.max(high_52w),
+                None,
+                None,
+                None,
+            )
+        } else {
+            (
+                "ACTIVE_STRUCTURE_CHANNEL".to_string(),
+                "BETWEEN SUPPORT & RESISTANCE".to_string(),
+                if last_price >= ema_slow {
+                    "bullish".to_string()
+                } else {
+                    "neutral".to_string()
+                },
+                format!(
+                    "Trading between ${:.2} support (-{:.1}%) and ${:.2} resistance (+{:.1}%)",
+                    prior_sup_20, dist_to_sup_pct, prior_res_20, dist_to_res_pct
+                ),
+                format!(
+                    "Mid-channel structure: staged accumulation favors pullbacks toward ${:.2}–${:.2}. A close above ${:.2} triggers an upside breakout, while a close below ${:.2} breaks structural support.",
+                    prior_sup_20,
+                    (last_price - 0.6 * atr).max(prior_sup_20),
+                    prior_res_20,
+                    prior_sup_20
+                ),
+                prior_sup_20,
+                prior_sup_60.min(prior_sup_20),
+                prior_res_20,
+                prior_res_60.max(high_52w),
+                None,
+                None,
+                None,
+            )
+        }
+    };
+
+    let support_level = round2(active_support.max(0.01));
+    let major_support_level = round2(major_support.min(support_level).max(0.01));
+    let resistance_level = round2(active_resistance.max(last_price + 0.25 * atr));
+    let major_resistance_level = round2(major_resistance.max(resistance_level));
+    let accumulation_low = round2((last_price - 0.85 * atr).max(support_level));
+    let accumulation_high = round2((last_price + 0.30 * atr).min(resistance_level));
+    let protective_stop = round2(
+        (support_level - 1.15 * atr)
+            .max(last_price * 0.82)
+            .max(0.01),
+    );
+
+    // 1. Volume Signal Card
+    let vol_signal = if avg_vol_20 <= 1.0 && last_vol <= 0.0 {
+        IndicatorTrendSignal {
+            indicator: "Volume Participation (20D)".to_string(),
+            reading: "NAV / Index Feed".to_string(),
+            direction_badge: "NAV PRICING".to_string(),
+            tone: "neutral".to_string(),
+            guidance: "End-of-day NAV series does not report intraday exchange share volume; rely on MACD, RSI, and moving-average trend alignment.".to_string(),
+        }
+    } else if up_down_vol_ratio >= 1.22 && rel_vol >= 1.10 {
+        IndicatorTrendSignal {
+            indicator: "Volume Participation (20D)".to_string(),
+            reading: format!("{:.2}x 20D Avg · {:.2}x Up/Down Flow", rel_vol, up_down_vol_ratio),
+            direction_badge: "UPWARD ACCUMULATION".to_string(),
+            tone: "bullish".to_string(),
+            guidance: format!(
+                "Up-day volume is {:.2}x heavier than down-day volume with {:.2}x recent turnover, confirming institutional buying behind upward moves.",
+                up_down_vol_ratio, rel_vol
+            ),
+        }
+    } else if up_down_vol_ratio >= 1.15 {
+        IndicatorTrendSignal {
+            indicator: "Volume Participation (20D)".to_string(),
+            reading: format!("{:.2}x 20D Avg · {:.2}x Up/Down Flow", rel_vol, up_down_vol_ratio),
+            direction_badge: "CONSTRUCTIVE DEMAND".to_string(),
+            tone: "bullish".to_string(),
+            guidance: format!(
+                "20-session buying volume outweighs selling volume ({:.2}x ratio), supporting an upward bias on dips.",
+                up_down_vol_ratio
+            ),
+        }
+    } else if up_down_vol_ratio <= 0.82 && rel_vol >= 1.10 {
+        IndicatorTrendSignal {
+            indicator: "Volume Participation (20D)".to_string(),
+            reading: format!("{:.2}x 20D Avg · {:.2}x Up/Down Flow", rel_vol, up_down_vol_ratio),
+            direction_badge: "DOWNWARD DISTRIBUTION".to_string(),
+            tone: "bearish".to_string(),
+            guidance: format!(
+                "Heavier volume is occurring on red down-days ({:.2}x up/down ratio, {:.2}x avg turnover), signaling active institutional distribution.",
+                up_down_vol_ratio, rel_vol
+            ),
+        }
+    } else if up_down_vol_ratio <= 0.88 {
+        IndicatorTrendSignal {
+            indicator: "Volume Participation (20D)".to_string(),
+            reading: format!("{:.2}x 20D Avg · {:.2}x Up/Down Flow", rel_vol, up_down_vol_ratio),
+            direction_badge: "SELLING PRESSURE".to_string(),
+            tone: "warning".to_string(),
+            guidance: "Down-day volume exceeds up-day volume over the past 20 sessions; demand a high-volume reversal bar before assuming a bottom.".to_string(),
+        }
+    } else {
+        IndicatorTrendSignal {
+            indicator: "Volume Participation (20D)".to_string(),
+            reading: format!("{:.2}x 20D Avg · {:.2}x Up/Down Flow", rel_vol, up_down_vol_ratio),
+            direction_badge: "BALANCED VOLUME".to_string(),
+            tone: "neutral".to_string(),
+            guidance: "Up-day and down-day volume are balanced; watch for a >1.3x volume expansion to validate the next directional break.".to_string(),
+        }
+    };
+
+    // 2. MACD (12, 26, 9) Signal Card
+    let macd_signal_card = if recent_bull_cross || (macd_hist > 0.0 && hist_rising) {
+        IndicatorTrendSignal {
+            indicator: "MACD (12, 26, 9) Momentum".to_string(),
+            reading: format!(
+                "MACD {:+.2} · Sig {:+.2} · Hist {:+.2}",
+                macd_line, macd_sig, macd_hist
+            ),
+            direction_badge: if recent_bull_cross {
+                "BULLISH CROSSOVER (UPWARD)".to_string()
+            } else {
+                "UPWARD ACCELERATION".to_string()
+            },
+            tone: "bullish".to_string(),
+            guidance: if macd_line >= 0.0 {
+                "MACD is above its signal line and above zero with an expanding positive histogram — strong upward trend momentum.".to_string()
+            } else {
+                "MACD crossed above its signal line with rising histogram bars — early upward momentum recovery turning up from oversold territory.".to_string()
+            },
+        }
+    } else if macd_hist > 0.0 && !hist_rising {
+        IndicatorTrendSignal {
+            indicator: "MACD (12, 26, 9) Momentum".to_string(),
+            reading: format!("MACD {:+.2} · Sig {:+.2} · Hist {:+.2}", macd_line, macd_sig, macd_hist),
+            direction_badge: "UPTREND COOLING".to_string(),
+            tone: "neutral".to_string(),
+            guidance: "MACD remains positive above its signal line, but shrinking histogram bars show upward speed is moderating into consolidation.".to_string(),
+        }
+    } else if recent_bear_cross || (macd_hist < 0.0 && !hist_rising) {
+        IndicatorTrendSignal {
+            indicator: "MACD (12, 26, 9) Momentum".to_string(),
+            reading: format!("MACD {:+.2} · Sig {:+.2} · Hist {:+.2}", macd_line, macd_sig, macd_hist),
+            direction_badge: if recent_bear_cross {
+                "BEARISH CROSSOVER (DOWNWARD)".to_string()
+            } else {
+                "DOWNWARD MOMENTUM".to_string()
+            },
+            tone: "bearish".to_string(),
+            guidance: "MACD is below its signal line with deepening negative histogram bars — downward momentum is active; wait for histogram bars to flatten before catching knives.".to_string(),
+        }
+    } else {
+        IndicatorTrendSignal {
+            indicator: "MACD (12, 26, 9) Momentum".to_string(),
+            reading: format!("MACD {:+.2} · Sig {:+.2} · Hist {:+.2}", macd_line, macd_sig, macd_hist),
+            direction_badge: "DOWNSIDE DECELERATING".to_string(),
+            tone: "warning".to_string(),
+            guidance: "MACD is still below its signal line, but rising negative histogram bars indicate downward selling pressure is losing force — watch for a bullish signal crossover.".to_string(),
+        }
+    };
+
+    // 3. Wilder RSI (14) Signal Card
+    let rsi_card = if rsi >= 70.0 {
+        IndicatorTrendSignal {
+            indicator: "Wilder RSI (14) Strength".to_string(),
+            reading: format!("RSI {:.1} (ADX {:.1})", rsi, adx),
+            direction_badge: "OVERBOUGHT STRETCH".to_string(),
+            tone: "warning".to_string(),
+            guidance: "Strong upward trend, but RSI >= 70 signals short-term extension. Avoid chasing vertical spikes; stage entries on pullbacks toward the 20-day EMA.".to_string(),
+        }
+    } else if rsi >= 53.0 {
+        IndicatorTrendSignal {
+            indicator: "Wilder RSI (14) Strength".to_string(),
+            reading: format!("RSI {:.1} (ADX {:.1})", rsi, adx),
+            direction_badge: "UPWARD BULLISH ZONE".to_string(),
+            tone: "bullish".to_string(),
+            guidance: "RSI is holding firmly in the 53–69 bullish regime above the 50 midline, confirming upward trend control without overbought exhaustion.".to_string(),
+        }
+    } else if rsi >= 45.0 {
+        IndicatorTrendSignal {
+            indicator: "Wilder RSI (14) Strength".to_string(),
+            reading: format!("RSI {:.1} (ADX {:.1})", rsi, adx),
+            direction_badge: "NEUTRAL MIDLINE (45–53)".to_string(),
+            tone: "neutral".to_string(),
+            guidance: "Momentum is balanced near the 50 equilibrium line; a push above 54 favors upward continuation while a drop under 44 shifts momentum downward.".to_string(),
+        }
+    } else if rsi <= 33.0 {
+        IndicatorTrendSignal {
+            indicator: "Wilder RSI (14) Strength".to_string(),
+            reading: format!("RSI {:.1} (ADX {:.1})", rsi, adx),
+            direction_badge: "OVERSOLD BOUNCE WATCH".to_string(),
+            tone: "warning".to_string(),
+            guidance: "Downward selling is stretched (RSI <= 33). Watch for support stabilization at the floor rather than panic-selling into exhaustion.".to_string(),
+        }
+    } else {
+        IndicatorTrendSignal {
+            indicator: "Wilder RSI (14) Strength".to_string(),
+            reading: format!("RSI {:.1} (ADX {:.1})", rsi, adx),
+            direction_badge: "DOWNWARD BEARISH ZONE".to_string(),
+            tone: "bearish".to_string(),
+            guidance: "RSI is suppressed below 45, reflecting downward seller control; wait for RSI to reclaim 50 to confirm a durable trend reversal.".to_string(),
+        }
+    };
+
+    // 4. Moving-Average Trend Stack Card
+    let ma_card = if last_price >= ema_fast && ema_fast >= ema_slow && ema_slow >= sma_macro {
+        IndicatorTrendSignal {
+            indicator: "Trend Stack (20D · 50D · 120D)".to_string(),
+            reading: format!("Px ${:.2} > 20D ${:.2} > 50D ${:.2}", last_price, ema_fast, ema_slow),
+            direction_badge: "FULL UPWARD ALIGNMENT".to_string(),
+            tone: "bullish".to_string(),
+            guidance: format!(
+                "Price leads a rising 20D EMA (${:.2}), 50D trend (${:.2}), and 120D macro baseline (${:.2}) — textbook institutional uptrend alignment.",
+                ema_fast, ema_slow, sma_macro
+            ),
+        }
+    } else if last_price >= sma_macro && last_price < ema_fast {
+        IndicatorTrendSignal {
+            indicator: "Trend Stack (20D · 50D · 120D)".to_string(),
+            reading: format!("20D ${:.2} · Px ${:.2} · 120D ${:.2}", ema_fast, last_price, sma_macro),
+            direction_badge: "PULLBACK IN UPTREND".to_string(),
+            tone: "neutral".to_string(),
+            guidance: format!(
+                "Long-term macro uptrend holds above the 120D line (${:.2}), while short-term price digests below the 20D EMA (${:.2}). Reclaiming ${:.2} resumes upward momentum.",
+                sma_macro, ema_fast, ema_fast
+            ),
+        }
+    } else if last_price < ema_fast && ema_fast < ema_slow && last_price < sma_macro {
+        IndicatorTrendSignal {
+            indicator: "Trend Stack (20D · 50D · 120D)".to_string(),
+            reading: format!("Px ${:.2} < 20D ${:.2} < 50D ${:.2}", last_price, ema_fast, ema_slow),
+            direction_badge: "FULL DOWNWARD STACK".to_string(),
+            tone: "bearish".to_string(),
+            guidance: format!(
+                "Price trades below declining 20D (${:.2}), 50D (${:.2}), and 120D (${:.2}) averages — downward trend dominates until ${:.2} is reclaimed.",
+                ema_fast, ema_slow, sma_macro, ema_fast
+            ),
+        }
+    } else {
+        IndicatorTrendSignal {
+            indicator: "Trend Stack (20D · 50D · 120D)".to_string(),
+            reading: format!("20D ${:.2} · 50D ${:.2} · 120D ${:.2}", ema_fast, ema_slow, sma_macro),
+            direction_badge: "TRANSITIONAL / INFLECTION".to_string(),
+            tone: "neutral".to_string(),
+            guidance: format!(
+                "Moving averages are crossing between regimes (50D ${:.2} vs 120D ${:.2}); rely on support (${:.2}) and resistance (${:.2}) breakouts for directional confirmation.",
+                ema_slow, sma_macro, support_level, resistance_level
+            ),
+        }
+    };
+
+    // Synthesize overall trend verdict across price structure, MACD, RSI & Volume
+    let mut bull_votes = 0_i32;
+    let mut bear_votes = 0_i32;
+    if last_price >= ema_slow {
+        bull_votes += 1;
+    } else {
+        bear_votes += 1;
+    }
+    if last_price >= sma_macro {
+        bull_votes += 1;
+    } else {
+        bear_votes += 1;
+    }
+    if macd_hist > 0.0 {
+        bull_votes += 1;
+    } else {
+        bear_votes += 1;
+    }
+    if rsi >= 52.0 {
+        bull_votes += 1;
+    } else if rsi <= 45.0 {
+        bear_votes += 1;
+    }
+    if up_down_vol_ratio >= 1.15 {
+        bull_votes += 1;
+    } else if up_down_vol_ratio <= 0.85 {
+        bear_votes += 1;
+    }
+
+    let (overall_direction, overall_tone, overall_summary) = if is_squeeze
+        && (bull_votes - bear_votes).abs() <= 2
+    {
+        (
+            "VOLATILITY SQUEEZE COIL".to_string(),
+            "warning".to_string(),
+            format!(
+                "Bollinger Bandwidth is tightly compressed between ${:.2} support and ${:.2} resistance — coiling energy typically precedes a sharp directional breakout.",
+                support_level, resistance_level
+            ),
+        )
+    } else if bull_votes >= 4 {
+        (
+            "CONFIRMED UPWARD TREND".to_string(),
+            "bullish".to_string(),
+            format!(
+                "{}/5 trend pillars align upward (Price vs MAs, MACD {:+.2}, RSI {:.1}, {:.2}x Up/Down Volume). Favor holding strength or buying pullbacks above ${:.2} support.",
+                bull_votes, macd_hist, rsi, up_down_vol_ratio, support_level
+            ),
+        )
+    } else if bear_votes >= 4 {
+        (
+            "DOWNWARD TREND PRESSURE".to_string(),
+            "bearish".to_string(),
+            format!(
+                "{}/5 trend pillars point downward (MACD {:+.2}, RSI {:.1}, {:.2}x Up/Down Volume). Respect protective support at ${:.2} and wait for price to reclaim ${:.2} before sizing up.",
+                bear_votes, macd_hist, rsi, up_down_vol_ratio, support_level, ema_fast
+            ),
+        )
+    } else {
+        (
+            "MIXED / CONSOLIDATING TREND".to_string(),
+            "neutral".to_string(),
+            format!(
+                "Indicators show a transitional range ({} bullish vs {} bearish signals; RSI {:.1}, MACD Hist {:+.2}). Trade the boundaries: accumulation near ${:.2} support, breakout confirmation above ${:.2}.",
+                bull_votes, bear_votes, rsi, macd_hist, support_level, resistance_level
+            ),
+        )
+    };
+
+    let zones = ActionablePriceZones {
+        support_level,
+        major_support_level,
+        accumulation_low,
+        accumulation_high,
+        resistance_level,
+        major_resistance_level,
+        protective_stop,
+    };
+
+    let guide = TechnicalStructureGuide {
+        overall_direction,
+        overall_tone,
+        overall_summary,
+        sr_status_code: sr_code,
+        sr_status_badge: sr_badge,
+        sr_tone,
+        sr_headline,
+        sr_instruction,
+        prior_resistance: round2(prior_res_20),
+        prior_support: round2(prior_sup_20),
+        broken_level,
+        event_bar_timestamp: event_ts,
+        event_marker_label: event_label,
+        relative_volume_20d: round2(rel_vol),
+        up_down_volume_ratio_20d: round2(up_down_vol_ratio),
+        macd_line: round4(macd_line),
+        macd_signal: round4(macd_sig),
+        macd_histogram: round4(macd_hist),
+        indicator_signals: vec![vol_signal, macd_signal_card, rsi_card, ma_card],
+    };
+
+    (zones, guide)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1626,7 +2347,51 @@ mod tests {
         let dossier = build_investor_dossier("TEST_ASSET", &candles, &fund, &news);
         assert_eq!(dossier.factor_grades.len(), 5);
         assert_eq!(dossier.factor_disciplines.len(), 10);
+        assert_eq!(dossier.technical_guide.indicator_signals.len(), 4);
+        assert!(!dossier.rsi_14_series.is_empty());
+        assert!(!dossier.macd_hist_series.is_empty());
+        assert!(!dossier.volume_ma_20_series.is_empty());
         assert!(dossier.implied_eps_growth_pct.unwrap_or(0.0) > 30.0);
         assert!(dossier.peg_ratio.unwrap_or(99.0) < 0.6);
+
+        // Verify resistance breakout detection when final bars surge above prior 60D high
+        let mut breakout_candles = candles.clone();
+        let prior_max = breakout_candles
+            .iter()
+            .map(|c| c.high)
+            .fold(100.0_f64, f64::max);
+        if let Some(last_bar) = breakout_candles.last_mut() {
+            last_bar.open = prior_max * 1.01;
+            last_bar.low = prior_max * 1.005;
+            last_bar.high = prior_max * 1.04;
+            last_bar.close = prior_max * 1.035;
+            last_bar.volume *= 2.2;
+        }
+        let bo_dossier = build_investor_dossier("TEST_ASSET", &breakout_candles, &fund, &news);
+        assert_eq!(
+            bo_dossier.technical_guide.sr_status_code,
+            "PRIOR_RESISTANCE_BROKEN"
+        );
+        assert!(bo_dossier.technical_guide.broken_level.is_some());
+
+        // Verify support breakdown detection when final bar drops below prior 60D low
+        let mut breakdown_candles = candles.clone();
+        let prior_min = breakdown_candles
+            .iter()
+            .map(|c| c.low)
+            .fold(f64::INFINITY, f64::min);
+        if let Some(last_bar) = breakdown_candles.last_mut() {
+            last_bar.open = prior_min * 0.99;
+            last_bar.high = prior_min * 0.995;
+            last_bar.low = prior_min * 0.95;
+            last_bar.close = prior_min * 0.96;
+            last_bar.volume *= 2.0;
+        }
+        let bd_dossier = build_investor_dossier("TEST_ASSET", &breakdown_candles, &fund, &news);
+        assert_eq!(
+            bd_dossier.technical_guide.sr_status_code,
+            "PRIOR_SUPPORT_BROKEN"
+        );
+        assert!(bd_dossier.technical_guide.broken_level.is_some());
     }
 }

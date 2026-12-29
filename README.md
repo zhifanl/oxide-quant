@@ -1,13 +1,14 @@
-# OxideQuant v4.4
+# OxideQuant v4.6
 
 <p align="left">
   <img src="./web/assets/logo-128.png" alt="OxideQuant Brand Logo" width="76" height="76" />
 </p>
 
-**100% live, zero-hardcoded Rust + WebAssembly institutional research & quantitative trading platform: 10,127+ live SEC EDGAR & exchange security discovery across 12 market sectors, 10-category live SEC Form 13F-HR XML holdings & QoQ diff explorer, 10 quantitative factor disciplines, an 8-strategy causal T+1 Pure Quant Lab, and a 24/7 autonomous Cloudflare SQLite Durable Object paper execution desk backed by Supabase Postgres.**
+**100% live, zero-hardcoded Rust + WebAssembly institutional research & quantitative trading platform: 10,127+ live SEC EDGAR & exchange security discovery across 12 market sectors & 5 multi-cap screener cohorts, multi-pane Investor Hub technicals (Volume, RSI, MACD & Support/Resistance breakout guides), 10-category live SEC Form 13F-HR XML holdings & QoQ diff explorer, 10 quantitative factor disciplines, an 8-strategy causal T+1 Pure Quant Lab, and a 24/7 multi-asset Cloudflare SQLite Durable Object paper execution desk backed by Supabase Postgres.**
 
 [![Rust Quant CI](https://github.com/zhifanl/oxide-quant/actions/workflows/ci.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/ci.yml)
 [![Cloudflare Edge CI/CD](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-cloudflare.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-cloudflare.yml)
+[![Supabase Edge CI/CD](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-supabase.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-supabase.yml)
 [![Deploy WASM Terminal](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml)
 [![Cloudflare Edge](https://img.shields.io/badge/Cloudflare_Edge-Workers_%2B_Rust_WASM_%2B_SQLite_DO-f38020?style=flat&logo=cloudflare)](https://oxide-quant.zhifanli2000.workers.dev/)
 [![Live Mirror](https://img.shields.io/badge/GitHub_Pages-Static_Rust_WASM-2563eb?style=flat&logo=webassembly)](https://zhifanl.github.io/oxide-quant/)
@@ -127,8 +128,11 @@ oxide-quant/
 │   ├── _headers                    # Cloudflare Workers Static Assets security & cache rules
 │   └── src/                        # Lazy per-route ES-module SPA (`router.js`, `pages/*`, `charts/*`)
 ├── supabase/
-│   ├── migrations/                 # Postgres schema + strict Row-Level Security (`auth.uid()`)
-│   └── functions/live-intel/       # Deno Edge Function mirror for static GitHub Pages deployments
+│   ├── config.toml                 # Supabase project & live-intel Edge Function config (`verify_jwt = false`)
+│   ├── migrations/                 # 4 Postgres migrations + strict Row-Level Security (`auth.uid()`)
+│   └── functions/live-intel/       # Deno Edge Function for live universe & SEC 13F XML + QoQ parsing
+├── docs/
+│   └── DEPLOYMENT.md               # Full Cloudflare + Supabase deployed inventory & CLI/CI runbook
 └── scripts/
     ├── build-wasm.sh               # Builds Rust -> `wasm32-unknown-unknown` + `./dist` bundle
     └── deploy-cloudflare.mjs       # Zero-dependency Cloudflare Direct Upload + live smoke verifier
@@ -136,17 +140,18 @@ oxide-quant/
 
 ---
 
-## 1-Click Git Auto-Deploy & Cloudflare CI/CD
+## Cloud Deployment Ledger, Git Auto-Deploy & CI/CD (`Cloudflare` + `Supabase`)
 
-Both automated Cloudflare deployment pipelines are pre-configured and committed in this repository:
+Every deployed Worker module, SQLite Durable Object class, Workers KV namespace key contract, Cron Trigger, Turnstile verification policy, Supabase SQL migration, and Supabase Deno Edge Function is tracked directly in this repository. For the complete inventory table and step-by-step CLI commands, see **[`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md)**.
 
 ### Option A: Native Cloudflare Workers Builds + Automatic PR Previews
 - Uses [`cloudflare.config.ts`](./cloudflare.config.ts) and [`package.json`](./package.json) (`Build command: npm run build:wasm`, `Deploy command: npm run deploy:cloudflare`, `Non-production branch deploy command: npm run preview:cloudflare`).
 - A scoped Cloudflare Workers Build Token (**`OxideQuant Workers Builds CI`**) is pre-provisioned on the Cloudflare account.
 - **1-Click Activation**: Open **Cloudflare Dashboard -> Workers & Pages -> `oxide-quant` -> Settings -> Build -> Connect Git repository**, select `zhifanl/oxide-quant`, and approve Cloudflare's GitHub OAuth prompt once. Every push to `main` deploys to production and every Pull Request receives an isolated Preview URL (`https://<branch>-oxide-quant.zhifanli2000.workers.dev`).
 
-### Option B: GitHub Actions Edge Pipeline (`.github/workflows/deploy-cloudflare.yml`)
-- On every push and Pull Request, [`.github/workflows/deploy-cloudflare.yml`](./.github/workflows/deploy-cloudflare.yml) compiles `oxide-core` to `wasm32-unknown-unknown`, syntax-checks every Worker and frontend ES module (`npm run check:syntax`), and—when `CLOUDFLARE_API_TOKEN` is stored in **GitHub Repository Settings -> Secrets and variables -> Actions**—runs [`scripts/deploy-cloudflare.mjs`](./scripts/deploy-cloudflare.mjs) to upload static assets, Workers modules, SQLite Durable Object bindings, and `*/5 * * * *` Cron schedules, followed by a live `/api/health` and `12/12` `/api/validate` smoke audit published directly to `$GITHUB_STEP_SUMMARY`.
+### Option B: GitHub Actions Pipelines (`deploy-cloudflare.yml` & `deploy-supabase.yml`)
+- **Cloudflare Edge ([`.github/workflows/deploy-cloudflare.yml`](./.github/workflows/deploy-cloudflare.yml))**: Compiles `oxide-core` to `wasm32-unknown-unknown`, syntax-checks every Worker and frontend ES module (`npm run check:syntax`), and—when `CLOUDFLARE_API_TOKEN` is stored in **GitHub Repository Settings -> Secrets and variables -> Actions**—runs [`scripts/deploy-cloudflare.mjs`](./scripts/deploy-cloudflare.mjs) to upload static assets, Workers modules, SQLite Durable Object bindings, and `*/5 * * * *` Cron schedules, followed by a live `/api/health` and `12/12` `/api/validate` smoke audit.
+- **Supabase Edge Functions & Migrations ([`.github/workflows/deploy-supabase.yml`](./.github/workflows/deploy-supabase.yml))**: Type-checks [`supabase/functions/live-intel/index.ts`](./supabase/functions/live-intel/index.ts) with Deno 2 on every PR touching `supabase/**`, and—when `SUPABASE_ACCESS_TOKEN` (plus optional `SUPABASE_DB_PASSWORD`) is configured in GitHub Secrets—deploys `live-intel` (`verify_jwt = false` per [`supabase/config.toml`](./supabase/config.toml)), pushes SQL migrations, and verifies live SEC universe indexing.
 
 ---
 

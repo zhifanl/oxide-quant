@@ -1,31 +1,60 @@
-import { attachTwoFingerPinchZoom } from "../charts/gestures.js";
+import { attachRubberBandDragZoom, attachTwoFingerPinchZoom } from "../charts/gestures.js";
 import { getLwc, tvThemeOptions } from "../charts/theme.js";
 import { addSymbolToPortfolio, toggleWatchlistPin } from "../components/shell.js";
 import { executeInvestorDossier } from "../services/engine.js";
-import { state, subscribeStore } from "../store.js";
+import { saveJsonStorage, state, subscribeStore } from "../store.js";
 import {
   $,
   escapeHtml,
   fmtPct,
   fmtPrice,
+  fmtTime,
+  fmtVol,
   gradeCssClass,
+  negAlpha,
   negHex,
+  posAlpha,
   posHex,
   showToast,
 } from "../utils/format.js";
 
+function toneToBadgeClass(tone) {
+  if (tone === "bullish") return "badge-pass";
+  if (tone === "bearish") return "badge-fail";
+  if (tone === "warning") return "badge-warn";
+  return "";
+}
+
 export function createPageController({ navigateTo, setExperienceMode }) {
   let chart = null;
   let candleSeries = null;
+  let ema20Series = null;
   let sma50 = null;
   let sma120 = null;
+  let bbUpperSeries = null;
+  let bbLowerSeries = null;
+  let markersPlugin = null;
+  let volumeSeries = null;
+  let volMaSeries = null;
+  let rsiSeries = null;
+  let macdHistSeries = null;
+  let macdLineSeries = null;
+  let macdSigSeries = null;
   let priceLines = [];
+  let rsiGuideLines = [];
   let detachPinch = null;
+  let detachDragZoom = null;
   let unsubStore = null;
   let onResize = null;
 
+  const candleByTs = new Map();
+  const volMaByTs = new Map();
+  const rsiByTs = new Map();
+  const macdByTs = new Map();
+
   function template() {
     const isAdv = state.experienceMode !== "investor";
+    const panes = state.investorPanes || {};
     return `
       <section class="route-view active">
         <div class="dossier-hero surface-card">
@@ -44,7 +73,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               <span class="dossier-chg" id="inv-day-chg">—</span>
               <div class="dossier-perf-pills">
                 <span class="perf-chip">20D <strong id="inv-ret-20d">—</strong></span>
-                <span class="perf-chip">60D <strong id="inv-ret-20d-60d" hidden></strong><strong id="inv-ret-60d">—</strong></span>
+                <span class="perf-chip">60D <strong id="inv-ret-60d">—</strong></span>
                 <span class="perf-chip">1Y <strong id="inv-ret-1y">—</strong></span>
                 <span class="perf-chip" title="Rescaled-Range Fractal Hurst Exponent (H) &amp; Kaufman Efficiency Ratio (ER)">Fractal <strong class="mono-val" id="inv-fractal-chip">H — · ER —</strong></span>
               </div>
@@ -94,22 +123,26 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
         <div class="investor-main-grid">
           <div class="surface-card">
-            <div class="card-header">
+            <div class="card-header" style="flex-wrap:wrap;gap:10px;">
               <div>
-                <h2 class="card-title" id="inv-chart-title">Price Action, Key Levels &amp; Primary Trend</h2>
+                <h2 class="card-title" id="inv-chart-title">Price Action, Support/Resistance &amp; Multi-Indicator Panes</h2>
                 <div class="legend-strip">
-                  <span class="leg-chip"><i class="dot" style="background:#38bdf8"></i>50-Day Trend</span>
-                  <span class="leg-chip"><i class="dot" style="background:#f59e0b"></i>120-Day Macro Trend</span>
-                  <span class="leg-chip"><i class="dot dot-primary"></i>Support / Accumulation</span>
+                  <span class="leg-chip"><i class="dot" style="background:#22d3ee"></i>20D EMA</span>
+                  <span class="leg-chip"><i class="dot" style="background:#38bdf8"></i>50D Trend</span>
+                  <span class="leg-chip"><i class="dot" style="background:#f59e0b"></i>120D Macro</span>
+                  <span class="leg-chip"><i class="dot" style="background:#7aa7f7"></i>Resistance</span>
+                  <span class="leg-chip"><i class="dot dot-primary"></i>Support</span>
                   <span class="leg-chip"><i class="dot dot-neg"></i>Protective Stop</span>
                 </div>
               </div>
-              <div class="chart-toolbar">
-                <label class="switch-row inline-switch">
-                  <span>Trend Lines</span>
-                  <input type="checkbox" id="cb-inv-trendlines" ${state.investorShowTrends ? "checked" : ""} />
-                  <span class="switch-ui"></span>
-                </label>
+              <div class="chart-toolbar" style="flex-wrap:wrap;gap:8px;">
+                <div class="seg-control compact" id="inv-pane-toggles" title="Toggle Technical Overlays &amp; Lower Indicator Sub-Panes">
+                  <button type="button" class="seg-item ${state.investorShowTrends ? "active" : ""}" data-ipane="trends">MAs</button>
+                  <button type="button" class="seg-item ${panes.bollinger ? "active" : ""}" data-ipane="bollinger">Bollinger</button>
+                  <button type="button" class="seg-item ${panes.volume ? "active" : ""}" data-ipane="volume">Volume + 20D Avg</button>
+                  <button type="button" class="seg-item ${panes.rsi ? "active" : ""}" data-ipane="rsi">RSI (14)</button>
+                  <button type="button" class="seg-item ${panes.macd ? "active" : ""}" data-ipane="macd">MACD</button>
+                </div>
                 <div class="seg-control compact" id="inv-chart-range">
                   ${["1M", "3M", "6M", "1Y", "ALL"]
                     .map(
@@ -122,8 +155,17 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                 </div>
               </div>
             </div>
-            <div class="tv-chart-wrap investor-chart-height" id="inv-chart-wrap">
+
+            <div class="inspector-bar" id="inv-chart-hud">
+              Hover any candle to inspect OHLC, Volume vs. 20D Average, Wilder RSI (14), and MACD (12, 26, 9) momentum.
+            </div>
+
+            <div class="tv-chart-wrap investor-chart-height" id="inv-chart-wrap" data-drag-mode="zoom">
               <div id="tv-investor-chart" class="tv-container"></div>
+              <div class="zoom-marquee-box" id="inv-zoom-marquee" hidden>
+                <span class="zoom-marquee-badge" id="inv-zoom-badge"></span>
+              </div>
+              <div class="chart-gesture-hint">Drag across chart to zoom · Scroll at cursor · Pinch on mobile · Double-click to reset · Lower panes: Volume, RSI (30/50/70) &amp; MACD</div>
             </div>
           </div>
 
@@ -131,15 +173,16 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             <div class="surface-card">
               <div class="card-header">
                 <div>
-                  <h2 class="card-title">Actionable Price Zones</h2>
-                  <span class="card-subtitle">ATR-calibrated support, accumulation &amp; risk levels</span>
+                  <h2 class="card-title">Support, Resistance &amp; Action Zones</h2>
+                  <span class="card-subtitle">Swing-pivot ceilings, demand floors &amp; ATR stop levels</span>
                 </div>
               </div>
               <div class="zones-list">
-                <div class="zone-row"><div><strong>Upside Resistance</strong><span>Near-term breakout &amp; trim target</span></div><span class="mono-val zone-val" id="inv-zone-res">$—</span></div>
-                <div class="zone-row highlight-acc"><div><strong>Accumulation Zone</strong><span>Favorable staged entry band</span></div><span class="mono-val zone-val positive" id="inv-zone-acc">$— – $—</span></div>
-                <div class="zone-row"><div><strong>Primary Support</strong><span>Recent demand floor</span></div><span class="mono-val zone-val" id="inv-zone-sup">$—</span></div>
-                <div class="zone-row"><div><strong>Protective Stop</strong><span>Thesis invalidation guardrail</span></div><span class="mono-val zone-val negative" id="inv-zone-stop">$—</span></div>
+                <div class="zone-row"><div><strong>Major 52W / Extension Ceiling</strong><span>Upper structural supply target</span></div><span class="mono-val zone-val" id="inv-zone-major-res">$—</span></div>
+                <div class="zone-row"><div><strong>Immediate Resistance</strong><span>Breakout trigger ceiling</span></div><span class="mono-val zone-val" id="inv-zone-res">$—</span></div>
+                <div class="zone-row highlight-acc"><div><strong>Accumulation Zone</strong><span>Staged pullback entry band</span></div><span class="mono-val zone-val positive" id="inv-zone-acc">$— – $—</span></div>
+                <div class="zone-row"><div><strong>Primary Support Floor</strong><span>Prior demand / flipped breakout floor</span></div><span class="mono-val zone-val" id="inv-zone-sup">$—</span></div>
+                <div class="zone-row"><div><strong>Protective Stop</strong><span>ATR thesis invalidation guardrail</span></div><span class="mono-val zone-val negative" id="inv-zone-stop">$—</span></div>
               </div>
             </div>
 
@@ -152,6 +195,32 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               </div>
               <div class="fund-metrics-grid" id="inv-fundamentals-grid"></div>
             </div>
+          </div>
+        </div>
+
+        <div class="surface-card" id="inv-technical-guide-card">
+          <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+            <div>
+              <div class="route-breadcrumb">TECHNICAL TREND, VOLUME &amp; SUPPORT / RESISTANCE GUIDE</div>
+              <h2 class="card-title">What Volume, MACD, RSI &amp; Price Levels Signal Right Now</h2>
+              <span class="card-subtitle" id="inv-tg-overall-summary">Evaluating multi-indicator trend direction and prior support/resistance breakouts...</span>
+            </div>
+            <span class="badge" id="inv-tg-overall-badge" style="font-size:12px;padding:5px 11px;">EVALUATING TREND</span>
+          </div>
+
+          <div style="padding:14px 16px;display:flex;flex-direction:column;gap:14px;">
+            <div class="info-callout" id="inv-sr-callout" style="display:flex;flex-direction:column;gap:6px;">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span class="badge" id="inv-sr-badge">STRUCTURE CHECK</span>
+                  <strong id="inv-sr-headline" style="font-size:13.5px;">Checking prior 20-day &amp; 60-day support and resistance pivots...</strong>
+                </div>
+                <span class="mono-val" id="inv-sr-pivots" style="font-size:11.5px;color:var(--text-secondary)">Prior Sup: $— · Prior Res: $—</span>
+              </div>
+              <div id="inv-sr-instruction" style="font-size:12.5px;line-height:1.55;color:var(--text-primary)">—</div>
+            </div>
+
+            <div class="portfolio-council-grid" id="inv-indicator-guide-grid"></div>
           </div>
         </div>
 
@@ -205,6 +274,274 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     `;
   }
 
+  function renderHudForTimestamp(ts) {
+    const hud = $("inv-chart-hud");
+    const bar = candleByTs.get(ts);
+    if (!hud || !bar) return;
+
+    const vma = volMaByTs.get(ts) || 0;
+    const relV = vma > 0 && bar.volume > 0 ? `${(bar.volume / vma).toFixed(2)}x avg` : "";
+    const rsi = rsiByTs.get(ts);
+    const macd = macdByTs.get(ts);
+    const chgPct = bar.open > 0 ? ((bar.close - bar.open) / bar.open) * 100 : 0;
+    const chgCls = chgPct >= 0 ? "positive" : "negative";
+
+    const items = [
+      `<span class="insp-item"><span class="insp-k">Date</span><span class="insp-v">${fmtTime(ts)}</span></span>`,
+      `<span class="insp-item"><span class="insp-k">O</span><span class="insp-v">${fmtPrice(bar.open)}</span></span>`,
+      `<span class="insp-item"><span class="insp-k">H</span><span class="insp-v">${fmtPrice(bar.high)}</span></span>`,
+      `<span class="insp-item"><span class="insp-k">L</span><span class="insp-v">${fmtPrice(bar.low)}</span></span>`,
+      `<span class="insp-item"><span class="insp-k">C</span><span class="insp-v ${chgCls}">${fmtPrice(bar.close)}</span></span>`,
+      `<span class="insp-item"><span class="insp-k">Vol</span><span class="insp-v">${fmtVol(bar.volume)}${relV ? ` (${relV})` : ""}</span></span>`,
+    ];
+    if (rsi != null) {
+      const rState = rsi >= 70 ? "Overbought" : rsi <= 33 ? "Oversold" : rsi >= 53 ? "Upward" : rsi < 45 ? "Downward" : "Neutral";
+      items.push(
+        `<span class="insp-item"><span class="insp-k">RSI 14</span><span class="insp-v">${rsi.toFixed(1)} (${rState})</span></span>`
+      );
+    }
+    if (macd) {
+      const mCls = macd.hist >= 0 ? "positive" : "negative";
+      items.push(
+        `<span class="insp-item"><span class="insp-k">MACD</span><span class="insp-v ${mCls}">${macd.line.toFixed(2)} / Sig ${macd.sig.toFixed(2)} (Hist ${macd.hist >= 0 ? "+" : ""}${macd.hist.toFixed(2)})</span></span>`
+      );
+    }
+    hud.innerHTML = items.join("");
+  }
+
+  function buildInvestorChart() {
+    const LWC = getLwc();
+    const chartEl = $("tv-investor-chart");
+    const wrapEl = $("inv-chart-wrap");
+    if (!chartEl || !wrapEl) return;
+
+    if (detachPinch) {
+      detachPinch();
+      detachPinch = null;
+    }
+    if (detachDragZoom) {
+      detachDragZoom();
+      detachDragZoom = null;
+    }
+    if (chart) {
+      chart.remove();
+      chart = null;
+    }
+    priceLines = [];
+    rsiGuideLines = [];
+
+    const panes = state.investorPanes || {};
+    const subCount = (panes.volume ? 1 : 0) + (panes.rsi ? 1 : 0) + (panes.macd ? 1 : 0);
+    wrapEl.style.height = `${380 + subCount * 105}px`;
+
+    chartEl.innerHTML = "";
+    chart = LWC.createChart(chartEl, tvThemeOptions(false));
+
+    candleSeries = chart.addSeries(
+      LWC.CandlestickSeries,
+      {
+        upColor: posHex(),
+        downColor: negHex(),
+        borderUpColor: posHex(),
+        borderDownColor: negHex(),
+        wickUpColor: posHex(),
+        wickDownColor: negHex(),
+      },
+      0
+    );
+    ema20Series = chart.addSeries(
+      LWC.LineSeries,
+      {
+        color: "#22d3ee",
+        lineWidth: 1.5,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        visible: state.investorShowTrends,
+      },
+      0
+    );
+    sma50 = chart.addSeries(
+      LWC.LineSeries,
+      {
+        color: "#38bdf8",
+        lineWidth: 1.9,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        visible: state.investorShowTrends,
+      },
+      0
+    );
+    sma120 = chart.addSeries(
+      LWC.LineSeries,
+      {
+        color: "#f59e0b",
+        lineWidth: 1.8,
+        lineStyle: LWC.LineStyle.Dashed,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        visible: state.investorShowTrends,
+      },
+      0
+    );
+    bbUpperSeries = chart.addSeries(
+      LWC.LineSeries,
+      {
+        color: "rgba(148, 163, 184, 0.55)",
+        lineWidth: 1,
+        lineStyle: LWC.LineStyle.Dashed,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        visible: Boolean(panes.bollinger),
+      },
+      0
+    );
+    bbLowerSeries = chart.addSeries(
+      LWC.LineSeries,
+      {
+        color: "rgba(148, 163, 184, 0.55)",
+        lineWidth: 1,
+        lineStyle: LWC.LineStyle.Dashed,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        visible: Boolean(panes.bollinger),
+      },
+      0
+    );
+    markersPlugin = LWC.createSeriesMarkers(candleSeries, []);
+
+    let paneIdx = 1;
+    const stretch = [3.25];
+
+    if (panes.volume) {
+      volumeSeries = chart.addSeries(
+        LWC.HistogramSeries,
+        {
+          priceFormat: { type: "volume" },
+          priceLineVisible: false,
+          lastValueVisible: false,
+        },
+        paneIdx
+      );
+      volMaSeries = chart.addSeries(
+        LWC.LineSeries,
+        {
+          color: "#f59e0b",
+          lineWidth: 1.4,
+          priceFormat: { type: "volume" },
+          priceLineVisible: false,
+          lastValueVisible: false,
+        },
+        paneIdx
+      );
+      paneIdx += 1;
+      stretch.push(0.85);
+    } else {
+      volumeSeries = null;
+      volMaSeries = null;
+    }
+
+    if (panes.rsi) {
+      rsiSeries = chart.addSeries(
+        LWC.LineSeries,
+        {
+          color: "#f59e0b",
+          lineWidth: 1.6,
+          priceLineVisible: false,
+        },
+        paneIdx
+      );
+      rsiGuideLines = [
+        rsiSeries.createPriceLine({
+          price: 70,
+          color: "rgba(239, 68, 68, 0.55)",
+          lineWidth: 1,
+          lineStyle: LWC.LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: "OB 70",
+        }),
+        rsiSeries.createPriceLine({
+          price: 50,
+          color: "rgba(148, 163, 184, 0.4)",
+          lineWidth: 1,
+          lineStyle: LWC.LineStyle.Dotted,
+          axisLabelVisible: false,
+          title: "",
+        }),
+        rsiSeries.createPriceLine({
+          price: 30,
+          color: "rgba(34, 197, 94, 0.55)",
+          lineWidth: 1,
+          lineStyle: LWC.LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: "OS 30",
+        }),
+      ];
+      paneIdx += 1;
+      stretch.push(0.95);
+    } else {
+      rsiSeries = null;
+    }
+
+    if (panes.macd) {
+      macdHistSeries = chart.addSeries(
+        LWC.HistogramSeries,
+        { priceLineVisible: false, lastValueVisible: false },
+        paneIdx
+      );
+      macdLineSeries = chart.addSeries(
+        LWC.LineSeries,
+        { color: "#38bdf8", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false },
+        paneIdx
+      );
+      macdSigSeries = chart.addSeries(
+        LWC.LineSeries,
+        { color: "#fb923c", lineWidth: 1.35, priceLineVisible: false, lastValueVisible: false },
+        paneIdx
+      );
+      paneIdx += 1;
+      stretch.push(1.05);
+    } else {
+      macdHistSeries = null;
+      macdLineSeries = null;
+      macdSigSeries = null;
+    }
+
+    if (typeof chart.panes === "function") {
+      const pList = chart.panes();
+      stretch.forEach((f, idx) => pList[idx]?.setStretchFactor?.(f));
+    }
+
+    chart.subscribeCrosshairMove((param) => {
+      if (param?.time) {
+        renderHudForTimestamp(Number(param.time));
+      } else if (state.investorDossier?.candles?.length) {
+        const last = state.investorDossier.candles[state.investorDossier.candles.length - 1];
+        renderHudForTimestamp(last.timestamp);
+      }
+    });
+
+    detachDragZoom = attachRubberBandDragZoom({
+      wrapEl,
+      marqueeEl: $("inv-zoom-marquee"),
+      badgeEl: $("inv-zoom-badge"),
+      getChart: () => chart,
+      getCandles: () => state.investorDossier?.candles || [],
+      isZoomMode: () => true,
+      onZoomApplied: () => {
+        document
+          .querySelectorAll("#inv-chart-range .seg-item")
+          .forEach((b) => b.classList.remove("active"));
+      },
+      onResetZoom: () => applyChartRange("ALL"),
+    });
+
+    detachPinch = attachTwoFingerPinchZoom(
+      chartEl,
+      () => chart,
+      () => state.investorDossier?.candles?.length || 0
+    );
+  }
+
   function applyChartRange(code) {
     state.investorChartRange = code;
     document
@@ -232,7 +569,29 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   function populateChart(d) {
     const LWC = getLwc();
     if (!chart || !candleSeries || !d.candles?.length) return;
-    $("inv-chart-title").textContent = `${d.symbol} — Daily Price Structure & Key Levels`;
+
+    candleByTs.clear();
+    volMaByTs.clear();
+    rsiByTs.clear();
+    macdByTs.clear();
+
+    for (const c of d.candles) candleByTs.set(c.timestamp, c);
+    for (const [t, v] of d.volume_ma_20_series || []) volMaByTs.set(t, v);
+    for (const [t, v] of d.rsi_14_series || []) rsiByTs.set(t, v);
+
+    const mLineMap = new Map(d.macd_line_series || []);
+    const mSigMap = new Map(d.macd_signal_series || []);
+    for (const [t, h] of d.macd_hist_series || []) {
+      macdByTs.set(t, {
+        line: mLineMap.get(t) ?? 0,
+        sig: mSigMap.get(t) ?? 0,
+        hist: h,
+      });
+    }
+
+    const tg = d.technical_guide || {};
+    $("inv-chart-title").textContent = `${d.symbol} — Price Structure, Support/Resistance, Volume, RSI & MACD`;
+
     candleSeries.applyOptions({
       upColor: posHex(),
       downColor: negHex(),
@@ -250,16 +609,80 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         close: c.close,
       }))
     );
-    sma50.setData((d.sma_50_series || []).map(([time, value]) => ({ time, value })));
-    sma120.setData((d.sma_120_series || []).map(([time, value]) => ({ time, value })));
-    sma50.applyOptions({ visible: state.investorShowTrends });
-    sma120.applyOptions({ visible: state.investorShowTrends });
+
+    ema20Series?.setData((d.ema_20_series || []).map(([time, value]) => ({ time, value })));
+    sma50?.setData((d.sma_50_series || []).map(([time, value]) => ({ time, value })));
+    sma120?.setData((d.sma_120_series || []).map(([time, value]) => ({ time, value })));
+    bbUpperSeries?.setData(
+      (d.bollinger_upper_series || []).map(([time, value]) => ({ time, value }))
+    );
+    bbLowerSeries?.setData(
+      (d.bollinger_lower_series || []).map(([time, value]) => ({ time, value }))
+    );
+
+    ema20Series?.applyOptions({ visible: state.investorShowTrends });
+    sma50?.applyOptions({ visible: state.investorShowTrends });
+    sma120?.applyOptions({ visible: state.investorShowTrends });
+    bbUpperSeries?.applyOptions({ visible: Boolean(state.investorPanes?.bollinger) });
+    bbLowerSeries?.applyOptions({ visible: Boolean(state.investorPanes?.bollinger) });
+
+    if (volumeSeries) {
+      volumeSeries.setData(
+        d.candles.map((c) => ({
+          time: c.timestamp,
+          value: c.volume,
+          color: c.close >= c.open ? posAlpha(0.48) : negAlpha(0.48),
+        }))
+      );
+      volMaSeries?.setData((d.volume_ma_20_series || []).map(([time, value]) => ({ time, value })));
+    }
+    if (rsiSeries) {
+      rsiSeries.setData((d.rsi_14_series || []).map(([time, value]) => ({ time, value })));
+    }
+    if (macdHistSeries) {
+      macdHistSeries.setData(
+        (d.macd_hist_series || []).map(([time, value]) => ({
+          time,
+          value,
+          color: value >= 0 ? posAlpha(0.68) : negAlpha(0.68),
+        }))
+      );
+      macdLineSeries?.setData((d.macd_line_series || []).map(([time, value]) => ({ time, value })));
+      macdSigSeries?.setData(
+        (d.macd_signal_series || []).map(([time, value]) => ({ time, value }))
+      );
+    }
+
+    if (markersPlugin) {
+      const markers = [];
+      if (tg.event_bar_timestamp && tg.event_marker_label) {
+        const isBullBreak = tg.sr_status_code === "PRIOR_RESISTANCE_BROKEN";
+        markers.push({
+          time: tg.event_bar_timestamp,
+          position: isBullBreak ? "belowBar" : "aboveBar",
+          color: isBullBreak ? posHex() : negHex(),
+          shape: isBullBreak ? "arrowUp" : "arrowDown",
+          text: tg.event_marker_label,
+        });
+      }
+      markersPlugin.setMarkers(markers);
+    }
 
     for (const pl of priceLines) {
       try {
         candleSeries.removePriceLine(pl);
       } catch (_) {}
     }
+
+    const supTitle =
+      tg.sr_status_code === "PRIOR_RESISTANCE_BROKEN"
+        ? "BROKEN RES -> SUP"
+        : "SUPPORT";
+    const resTitle =
+      tg.sr_status_code === "PRIOR_SUPPORT_BROKEN"
+        ? "BROKEN SUP -> RES"
+        : "RESISTANCE";
+
     priceLines = [
       candleSeries.createPriceLine({
         price: d.price_zones.resistance_level,
@@ -267,7 +690,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         lineWidth: 1,
         lineStyle: LWC.LineStyle.Dashed,
         axisLabelVisible: true,
-        title: "RESISTANCE",
+        title: resTitle,
       }),
       candleSeries.createPriceLine({
         price: d.price_zones.support_level,
@@ -275,7 +698,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         lineWidth: 1,
         lineStyle: LWC.LineStyle.Dashed,
         axisLabelVisible: true,
-        title: "SUPPORT",
+        title: supTitle,
       }),
       candleSeries.createPriceLine({
         price: d.price_zones.protective_stop,
@@ -286,7 +709,56 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         title: "STOP",
       }),
     ];
+
+    renderHudForTimestamp(d.candles[d.candles.length - 1].timestamp);
     applyChartRange(state.investorChartRange);
+  }
+
+  function renderTechnicalGuide(d) {
+    const tg = d.technical_guide;
+    if (!tg || !$("inv-technical-guide-card")) return;
+
+    if ($("inv-tg-overall-badge")) {
+      $("inv-tg-overall-badge").textContent = tg.overall_direction || "EVALUATED";
+      $("inv-tg-overall-badge").className = `badge ${toneToBadgeClass(tg.overall_tone)}`;
+    }
+    if ($("inv-tg-overall-summary")) {
+      $("inv-tg-overall-summary").textContent = tg.overall_summary || "";
+    }
+    if ($("inv-sr-badge")) {
+      $("inv-sr-badge").textContent = tg.sr_status_badge || "PRICE STRUCTURE";
+      $("inv-sr-badge").className = `badge ${toneToBadgeClass(tg.sr_tone)}`;
+    }
+    if ($("inv-sr-headline")) {
+      $("inv-sr-headline").textContent = tg.sr_headline || "";
+    }
+    if ($("inv-sr-instruction")) {
+      $("inv-sr-instruction").textContent = tg.sr_instruction || "";
+    }
+    if ($("inv-sr-pivots")) {
+      $("inv-sr-pivots").textContent = `Prior 20D Support: ${fmtPrice(
+        tg.prior_support
+      )} · Prior 20D Resistance: ${fmtPrice(tg.prior_resistance)}`;
+    }
+
+    const grid = $("inv-indicator-guide-grid");
+    if (grid) {
+      grid.innerHTML = (tg.indicator_signals || [])
+        .map(
+          (sig) => `
+          <div class="pc-verdict-card">
+            <div class="pc-head" style="gap:6px;flex-wrap:wrap;">
+              <strong>${escapeHtml(sig.indicator)}</strong>
+              <span class="badge ${toneToBadgeClass(sig.tone)}">${escapeHtml(sig.direction_badge)}</span>
+            </div>
+            <div class="mono-val" style="font-size:11px;color:var(--accent-primary);margin-top:2px;">${escapeHtml(
+              sig.reading
+            )}</div>
+            <div class="pc-feedback" style="margin-top:6px;">${escapeHtml(sig.guidance)}</div>
+          </div>`
+        )
+        .join("");
+    }
   }
 
   function renderDossier(d) {
@@ -365,10 +837,17 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       .join("");
 
     const pz = d.price_zones;
+    if ($("inv-zone-major-res")) {
+      $("inv-zone-major-res").textContent = fmtPrice(
+        pz.major_resistance_level ?? pz.resistance_level
+      );
+    }
     $("inv-zone-res").textContent = fmtPrice(pz.resistance_level);
     $("inv-zone-acc").textContent = `${fmtPrice(pz.accumulation_low)} – ${fmtPrice(pz.accumulation_high)}`;
     $("inv-zone-sup").textContent = fmtPrice(pz.support_level);
     $("inv-zone-stop").textContent = fmtPrice(pz.protective_stop);
+
+    renderTechnicalGuide(d);
 
     const isFund =
       d.security_kind === "Mutual Fund" ||
@@ -484,36 +963,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   return {
     async mount(outlet) {
       outlet.innerHTML = template();
-      const LWC = getLwc();
       const chartEl = $("tv-investor-chart");
-      chart = LWC.createChart(chartEl, tvThemeOptions(true));
-      candleSeries = chart.addSeries(LWC.CandlestickSeries, {
-        upColor: posHex(),
-        downColor: negHex(),
-        borderUpColor: posHex(),
-        borderDownColor: negHex(),
-        wickUpColor: posHex(),
-        wickDownColor: negHex(),
-      });
-      sma50 = chart.addSeries(LWC.LineSeries, {
-        color: "#38bdf8",
-        lineWidth: 1.9,
-        priceLineVisible: false,
-        lastValueVisible: false,
-      });
-      sma120 = chart.addSeries(LWC.LineSeries, {
-        color: "#f59e0b",
-        lineWidth: 1.8,
-        lineStyle: LWC.LineStyle.Dashed,
-        priceLineVisible: false,
-        lastValueVisible: false,
-      });
-
-      detachPinch = attachTwoFingerPinchZoom(
-        chartEl,
-        () => chart,
-        () => state.investorDossier?.candles?.length || 0
-      );
+      buildInvestorChart();
 
       onResize = () => {
         if (chart && chartEl.clientWidth > 0 && chartEl.clientHeight > 0) {
@@ -543,18 +994,42 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         await setExperienceMode("quant", { navigateIfHidden: false });
         await navigateTo("terminal", { symbol: state.symbol });
       });
-      $("cb-inv-trendlines").addEventListener("change", (e) => {
-        state.investorShowTrends = e.target.checked;
-        sma50?.applyOptions({ visible: state.investorShowTrends });
-        sma120?.applyOptions({ visible: state.investorShowTrends });
+
+      outlet.querySelectorAll("#inv-pane-toggles .seg-item").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const key = btn.dataset.ipane;
+          if (key === "trends") {
+            state.investorShowTrends = !state.investorShowTrends;
+            btn.classList.toggle("active", state.investorShowTrends);
+            ema20Series?.applyOptions({ visible: state.investorShowTrends });
+            sma50?.applyOptions({ visible: state.investorShowTrends });
+            sma120?.applyOptions({ visible: state.investorShowTrends });
+            return;
+          }
+          if (key === "bollinger") {
+            state.investorPanes.bollinger = !state.investorPanes.bollinger;
+            saveJsonStorage("oxide_inv_panes_v1", state.investorPanes);
+            btn.classList.toggle("active", state.investorPanes.bollinger);
+            bbUpperSeries?.applyOptions({ visible: state.investorPanes.bollinger });
+            bbLowerSeries?.applyOptions({ visible: state.investorPanes.bollinger });
+            return;
+          }
+          state.investorPanes[key] = !state.investorPanes[key];
+          saveJsonStorage("oxide_inv_panes_v1", state.investorPanes);
+          btn.classList.toggle("active", Boolean(state.investorPanes[key]));
+          buildInvestorChart();
+          if (state.investorDossier) populateChart(state.investorDossier);
+          requestAnimationFrame(onResize);
+        });
       });
+
       outlet.querySelectorAll("#inv-chart-range .seg-item").forEach((btn) => {
         btn.addEventListener("click", () => applyChartRange(btn.dataset.irange));
       });
 
       unsubStore = subscribeStore((topic) => {
         if (topic === "theme" && chart && state.investorDossier) {
-          chart.applyOptions(tvThemeOptions(true));
+          buildInvestorChart();
           populateChart(state.investorDossier);
         }
         if (topic === "watchlist" && $("inv-pin-label")) {
@@ -591,6 +1066,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
     unmount() {
       if (detachPinch) detachPinch();
+      if (detachDragZoom) detachDragZoom();
       if (unsubStore) unsubStore();
       if (onResize) window.removeEventListener("resize", onResize);
       if (chart) {

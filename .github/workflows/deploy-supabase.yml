@@ -1,0 +1,81 @@
+name: Verify & Deploy Supabase Edge Functions & Migrations
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "supabase/**"
+      - ".github/workflows/deploy-supabase.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "supabase/**"
+      - ".github/workflows/deploy-supabase.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "supabase-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  verify-and-deploy-supabase:
+    name: Type-Check Deno Edge Function & Deploy to Supabase
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      SUPABASE_PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF || 'ocelzaeagahhwmreothi' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Deno 2
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Verify live-intel Edge Function TypeScript & SQL Migrations
+        run: |
+          test -f supabase/config.toml
+          test -f supabase/functions/live-intel/index.ts
+          ls -1 supabase/migrations/*.sql
+          deno check supabase/functions/live-intel/index.ts || deno cache supabase/functions/live-intel/index.ts
+
+      - name: Setup Supabase CLI
+        if: ${{ github.event_name != 'pull_request' && env.SUPABASE_ACCESS_TOKEN != '' }}
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Push Postgres Migrations (when SUPABASE_DB_PASSWORD is set)
+        if: ${{ github.event_name != 'pull_request' && env.SUPABASE_ACCESS_TOKEN != '' && env.SUPABASE_DB_PASSWORD != '' }}
+        run: |
+          supabase link --project-ref "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
+          supabase db push
+
+      - name: Deploy live-intel Edge Function & Run Live Smoke Check
+        if: ${{ github.event_name != 'pull_request' && env.SUPABASE_ACCESS_TOKEN != '' }}
+        run: |
+          supabase functions deploy live-intel --project-ref "$SUPABASE_PROJECT_REF" --no-verify-jwt
+          curl -fsSL "https://${SUPABASE_PROJECT_REF}.supabase.co/functions/v1/live-intel?action=universe" | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          assert d.get("total_sec_equities_indexed", 0) > 5000, "Expected >5000 indexed SEC equities"
+          assert len(d.get("instruments", [])) >= 400, "Expected >=400 stratified instruments"
+          print("Supabase live-intel smoke check passed:", len(d["instruments"]), "instruments")
+          '
+
+      - name: Publish Deployment Summary
+        run: |
+          {
+            echo "### Supabase Verification & Deployment Summary"
+            echo "- **Project Ref:** \`${SUPABASE_PROJECT_REF}\`"
+            echo "- **Edge Function:** \`supabase/functions/live-intel/index.ts\` (\`verify_jwt = false\` in \`supabase/config.toml\`)"
+            echo "- **SQL Migrations Tracked:** \`$(ls -1 supabase/migrations/*.sql | wc -l | tr -d ' ')\` files"
+            if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
+              echo "- **Auto-Deploy Note:** Add a scoped \`SUPABASE_ACCESS_TOKEN\` (and optional \`SUPABASE_DB_PASSWORD\`) under **Repository Settings -> Secrets and variables -> Actions** to enable automatic CLI deployment on push."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

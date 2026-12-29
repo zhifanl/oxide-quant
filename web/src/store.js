@@ -215,7 +215,15 @@ export const state = {
   // Dossier & Factor Disciplines
   investorDossier: null,
   investorShowTrends: true,
-  investorChartRange: "1Y",
+  investorPanes: {
+    ema20: true,
+    bollinger: false,
+    volume: true,
+    rsi: true,
+    macd: true,
+    ...loadJsonStorage("oxide_inv_panes_v1", {}),
+  },
+  investorChartRange: "6M",
   selectedDisciplineId: "quality_moat",
   portfolioDisciplineVerdicts: null,
 
