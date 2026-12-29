@@ -87,7 +87,7 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
     kvTtl = 1800;
     edgeMaxAge = 600;
   } else if (action === "universe") {
-    kvKey = "universe:v5";
+    kvKey = "universe:v6";
     kvTtl = 900;
     edgeMaxAge = 300;
   } else if (action === "search") {

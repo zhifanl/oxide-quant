@@ -467,10 +467,15 @@ export async function buildBroadEdgeUniverse(env) {
 
   const bySymbol = new Map();
 
-  // 1. Top 650 SEC-listed Equities classified across granular industry sectors & market-cap tiers
+  // 1. Top 650 primary US exchange-listed (NYSE / Nasdaq / CBOE) SEC Equities across 12 sectors & 4 cap tiers
+  const primaryListedEquities = secCompanies.filter((c) => {
+    const ex = String(c.exchange || "").toUpperCase();
+    return ex === "NASDAQ" || ex === "NYSE" || ex === "CBOE";
+  });
+  const equityPool = primaryListedEquities.length >= 200 ? primaryListedEquities : secCompanies;
   const classifiedEquities = [];
-  for (let idx = 0; idx < Math.min(650, secCompanies.length); idx++) {
-    const c = secCompanies[idx];
+  for (let idx = 0; idx < Math.min(650, equityPool.length); idx++) {
+    const c = equityPool[idx];
     const cls = classifyEquityOrEtfSector(c.name, false, false, c.exchange);
     const tier =
       idx < 45

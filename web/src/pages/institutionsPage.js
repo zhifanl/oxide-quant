@@ -85,8 +85,11 @@ function formatDisciplineDriverCell(r, disciplineId) {
       return `Yield ${fmtOpt(r.dividend_yield_pct, "%", 2)} · Beta ${fmtOpt(r.beta, "", 2)}`;
     case "low_vol_diversification":
       return `Vol ${fmtOpt(r.annualized_volatility_pct, "%")} · Beta ${fmtOpt(r.beta, "", 2)}`;
-    case "contrarian_reversion":
-      return `Z ${fmtOpt(r.z_score_20, "SD", 2)} · -${fmtOpt(r.drawdown_52w_pct ?? 0, "%")}`;
+    case "contrarian_reversion": {
+      const dd = Number(r.drawdown_52w_pct ?? 0);
+      const ddLbl = dd >= 0.05 ? `-${dd.toFixed(1)}% 52W` : "At 52W High";
+      return `Z ${fmtOpt(r.z_score_20, "SD", 2)} · ${ddLbl}`;
+    }
     case "risk_parity_all_weather":
       return `Vol ${fmtOpt(r.annualized_volatility_pct, "%")} · Yld ${fmtOpt(
         r.dividend_yield_pct,
@@ -241,7 +244,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                 </div>
               </div>
             </div>
-            <div class="cmd-filter-bar" id="inst-13f-category-tabs" style="padding:0;border:none;">
+            <div class="cmd-filter-bar" id="inst-13f-category-tabs" style="padding:0;border:none;background:transparent;flex-wrap:wrap;overflow:visible;">
               ${INSTITUTION_CATEGORIES.map(
                 ([id, label]) =>
                   `<button type="button" class="filter-pill ${
@@ -389,7 +392,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                     .join("")}
                 </div>
               </div>
-              <div class="cmd-filter-bar" id="ms-cohort-tabs" style="padding:0;border:none;">
+              <div class="cmd-filter-bar" id="ms-cohort-tabs" style="padding:0;border:none;background:transparent;flex-wrap:wrap;overflow:visible;">
                 ${SCREENER_COHORTS.map(
                   ([key, lbl]) =>
                     `<button type="button" class="filter-pill ${

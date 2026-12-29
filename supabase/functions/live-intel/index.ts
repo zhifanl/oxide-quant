@@ -551,9 +551,14 @@ async function buildLiveMarketUniverse(): Promise<Record<string, unknown>> {
 
   const bySymbol = new Map<string, Record<string, unknown>>();
 
+  const primaryListedEquities = secCompanies.filter((c) => {
+    const ex = String(c.exchange || "").toUpperCase();
+    return ex === "NASDAQ" || ex === "NYSE" || ex === "CBOE";
+  });
+  const equityPool = primaryListedEquities.length >= 200 ? primaryListedEquities : secCompanies;
   const classifiedEquities: Array<Record<string, unknown>> = [];
-  for (let idx = 0; idx < Math.min(650, secCompanies.length); idx++) {
-    const c = secCompanies[idx];
+  for (let idx = 0; idx < Math.min(650, equityPool.length); idx++) {
+    const c = equityPool[idx];
     const cls = classifyEquityOrEtfSector(c.name, false, false, c.exchange);
     const tier =
       idx < 45

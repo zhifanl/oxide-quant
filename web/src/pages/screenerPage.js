@@ -153,7 +153,7 @@ export function createPageController({ navigateTo }) {
           <div class="surface-card">
             <div style="padding:12px 16px;border-bottom:1px solid var(--border-subtle);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
               <span class="field-label" style="margin:0">LIVE UNIVERSE COHORT (STRATIFIED ACROSS 650+ EQUITIES, ETFS, FUNDS &amp; DIGITAL ASSETS)</span>
-              <div class="cmd-filter-bar" id="screener-cohort-tabs" style="padding:0;border:none;">
+              <div class="cmd-filter-bar" id="screener-cohort-tabs" style="padding:0;border:none;background:transparent;flex-wrap:wrap;overflow:visible;">
                 ${SCREENER_COHORTS.map(
                   ([key, lbl]) =>
                     `<button type="button" class="filter-pill ${
