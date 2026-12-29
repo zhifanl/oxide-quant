@@ -4,6 +4,14 @@ import { getInstrumentMeta } from "../services/liveIntel.js";
 import { state, subscribeStore } from "../store.js";
 import { $, escapeHtml, fmtPct, fmtPrice, showToast } from "../utils/format.js";
 
+const SCREENER_COHORTS = [
+  ["broad_multi_cap", "Broad Multi-Cap (70)"],
+  ["mid_cap_specialists", "Mid-Cap Specialists (No Mega-Caps)"],
+  ["emerging_growth", "Emerging Growth"],
+  ["etfs_funds_income", "ETFs, Funds & Bonds"],
+  ["active_13f_holdings", "Active 13F Holdings"],
+];
+
 export function createPageController({ navigateTo }) {
   let unsubStore = null;
 
@@ -56,7 +64,7 @@ export function createPageController({ navigateTo }) {
     });
 
     if (!filtered.length) {
-      tbody.innerHTML = `<tr><td colspan="16" class="empty-cell">No scanned securities match the selected filter.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="18" class="empty-cell">No scanned securities match the selected filter.</td></tr>`;
       return;
     }
 
@@ -69,18 +77,28 @@ export function createPageController({ navigateTo }) {
           ? "badge-warn"
           : "";
       const primaryTargetLabel = state.experienceMode === "quant" ? "Terminal" : "Dossier";
+      const meta = getInstrumentMeta(r.symbol);
+      const tierPrefix = meta?.market_tier ? `${meta.market_tier} · ` : "";
+      const roeOrYield =
+        r.roe_pct != null
+          ? `ROE ${r.roe_pct.toFixed(1)}%`
+          : r.dividend_yield_pct != null
+          ? `Yld ${r.dividend_yield_pct.toFixed(2)}%`
+          : "—";
       const tr = document.createElement("tr");
       tr.innerHTML = `
         <td class="mono-val">#${idx + 1}</td>
         <td class="mono-val" style="font-weight:700">${escapeHtml(r.symbol)}</td>
         <td>
           <div style="font-weight:500">${escapeHtml(r.name)}</div>
-          <div style="font-size:10.5px;color:var(--text-muted)">${escapeHtml(r.universe)} · ${escapeHtml(r.issuer_or_industry)}</div>
+          <div style="font-size:10.5px;color:var(--text-muted)">${escapeHtml(tierPrefix)}${escapeHtml(r.universe)} · ${escapeHtml(r.issuer_or_industry)}</div>
         </td>
         <td class="num-col">${fmtPrice(r.last_price)}</td>
         <td class="num-col ${r.return_1d_pct >= 0 ? "positive" : "negative"}">${fmtPct(r.return_1d_pct)}</td>
         <td class="num-col ${r.return_20d_pct >= 0 ? "positive" : "negative"}">${fmtPct(r.return_20d_pct)}</td>
         <td class="num-col ${r.return_60d_pct >= 0 ? "positive" : "negative"}">${fmtPct(r.return_60d_pct)}</td>
+        <td class="num-col">${r.forward_pe != null ? `${r.forward_pe.toFixed(1)}x` : "—"}</td>
+        <td class="num-col">${escapeHtml(roeOrYield)}</td>
         <td class="num-col">${r.annualized_volatility_pct.toFixed(1)}%</td>
         <td class="num-col">${r.rsi_14.toFixed(1)}</td>
         <td class="num-col">${r.adx_14.toFixed(1)}</td>
@@ -133,6 +151,17 @@ export function createPageController({ navigateTo }) {
           </div>
 
           <div class="surface-card">
+            <div style="padding:12px 16px;border-bottom:1px solid var(--border-subtle);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+              <span class="field-label" style="margin:0">LIVE UNIVERSE COHORT (STRATIFIED ACROSS 650+ EQUITIES, ETFS, FUNDS &amp; DIGITAL ASSETS)</span>
+              <div class="cmd-filter-bar" id="screener-cohort-tabs" style="padding:0;border:none;">
+                ${SCREENER_COHORTS.map(
+                  ([key, lbl]) =>
+                    `<button type="button" class="filter-pill ${
+                      state.screenerCohort === key ? "active" : ""
+                    }" data-cohort="${key}">${escapeHtml(lbl)}</button>`
+                ).join("")}
+              </div>
+            </div>
             <div class="card-header">
               <div class="seg-control compact" id="screener-univ-filter" style="flex-wrap:wrap">
                 ${[
@@ -165,11 +194,12 @@ export function createPageController({ navigateTo }) {
                   <tr>
                     <th>Rank</th><th>Symbol</th><th>Security &amp; Universe</th>
                     <th class="num-col">Last Price</th><th class="num-col">1D %</th><th class="num-col">20D %</th><th class="num-col">60D %</th>
+                    <th class="num-col">Fwd P/E</th><th class="num-col">ROE / Yield</th>
                     <th class="num-col">Ann. Vol</th><th class="num-col">RSI 14</th><th class="num-col">ADX 14</th><th class="num-col">Hurst H</th><th class="num-col">Kaufman ER</th>
                     <th>Regime</th><th>Signal State</th><th class="num-col">Alpha Score</th><th>Actions</th>
                   </tr>
                 </thead>
-                <tbody id="screener-tbody"><tr><td colspan="16" class="empty-cell">Scanning cross-asset factor universe...</td></tr></tbody>
+                <tbody id="screener-tbody"><tr><td colspan="18" class="empty-cell">Scanning cross-asset factor universe...</td></tr></tbody>
               </table>
             </div>
           </div>
@@ -179,10 +209,30 @@ export function createPageController({ navigateTo }) {
       $("btn-run-screener").addEventListener("click", async () => {
         $("btn-run-screener").disabled = true;
         try {
-          await executeScreener();
+          await executeScreener({ cohort: state.screenerCohort });
         } finally {
           if ($("btn-run-screener")) $("btn-run-screener").disabled = false;
         }
+      });
+
+      outlet.querySelectorAll("#screener-cohort-tabs .filter-pill").forEach((pill) => {
+        pill.addEventListener("click", async () => {
+          const cohort = pill.dataset.cohort;
+          if (cohort === "active_13f_holdings" && !(state.active13fReport?.holdings?.length >= 3)) {
+            showToast("Load an institution on Institutions & 13F first to screen its holdings");
+            return;
+          }
+          state.screenerCohort = cohort;
+          outlet
+            .querySelectorAll("#screener-cohort-tabs .filter-pill")
+            .forEach((p) => p.classList.toggle("active", p === pill));
+          if ($("screener-tbody")) {
+            $("screener-tbody").innerHTML = `<tr><td colspan="18" class="empty-cell">Scanning live quotes &amp; fundamentals for ${escapeHtml(
+              pill.textContent
+            )}...</td></tr>`;
+          }
+          await executeScreener({ cohort });
+        });
       });
 
       outlet.querySelectorAll("#screener-univ-filter .seg-item").forEach((btn) => {

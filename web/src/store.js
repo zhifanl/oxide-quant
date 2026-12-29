@@ -244,8 +244,13 @@ export const state = {
 
   // Screener, Portfolio, Research & Broker Reports
   screenerReport: null,
+  screenerLoading: false,
+  screenerCohort: "broad_multi_cap",
   screenerUniverseFilter: "ALL",
   screenerSignalFilter: "ALL",
+  disciplineMatchScope: "ALL",
+  disciplineMatchLimit: 15,
+  disciplineMatchPage: 0,
 
   portfolioSymbols: [],
   portfolioMode: "inverse_volatility",

@@ -8,6 +8,7 @@ import {
 import {
   fetchDiscoveredInstitutions,
   fetchInstitution13FReport,
+  getInstrumentMeta,
 } from "../services/liveIntel.js";
 import { state, subscribeStore } from "../store.js";
 import {
@@ -34,45 +35,135 @@ const INSTITUTION_CATEGORIES = [
   ["amendments_restatements", "13F-HR/A Restatements"],
 ];
 
-function getLiveDisciplineScreenerMatches(disciplineId) {
+const SCREENER_COHORTS = [
+  ["broad_multi_cap", "Broad Multi-Cap (70)"],
+  ["mid_cap_specialists", "Mid-Cap Specialists"],
+  ["emerging_growth", "Emerging Growth"],
+  ["etfs_funds_income", "ETFs, Funds & Bonds"],
+  ["active_13f_holdings", "Active 13F Holdings"],
+];
+
+const DISCIPLINE_DRIVER_HEADERS = {
+  quality_moat: "ROE · Net Mgn",
+  deep_value_margin: "Fwd P/E · Earn Yld",
+  garp_valuation: "PEG · Implied EPS",
+  macro_trend_acceleration: "Hurst H · ADX 14",
+  roc_inflection: "20D % · Kaufman ER",
+  scalable_compounder: "Gross Mgn · Fwd P/E",
+  dividend_fcf_yield: "Div Yield · Beta",
+  low_vol_diversification: "Ann. Vol · Beta",
+  contrarian_reversion: "Z-Score · 52W Pullback",
+  risk_parity_all_weather: "Ann. Vol · Yield",
+};
+
+function formatDisciplineDriverCell(r, disciplineId) {
+  const fmtOpt = (v, suffix = "", digits = 1) =>
+    v != null && Number.isFinite(Number(v)) ? `${Number(v).toFixed(digits)}${suffix}` : "—";
+
+  switch (disciplineId) {
+    case "quality_moat":
+      return `ROE ${fmtOpt(r.roe_pct, "%")} · Net ${fmtOpt(r.net_margin_pct, "%")}`;
+    case "deep_value_margin": {
+      const ep =
+        r.forward_pe != null && r.forward_pe > 0 ? `${(100 / r.forward_pe).toFixed(1)}%` : "—";
+      return `Fwd ${fmtOpt(r.forward_pe, "x")} · E/P ${ep}`;
+    }
+    case "garp_valuation": {
+      const gr =
+        r.implied_eps_growth_pct != null
+          ? `${r.implied_eps_growth_pct >= 0 ? "+" : ""}${r.implied_eps_growth_pct.toFixed(1)}%`
+          : "—";
+      return `PEG ${fmtOpt(r.peg_ratio, "x", 2)} · EPS ${gr}`;
+    }
+    case "macro_trend_acceleration":
+      return `H ${fmtOpt(r.hurst_exponent ?? 0.5, "", 2)} · ADX ${fmtOpt(r.adx_14, "", 1)}`;
+    case "roc_inflection":
+      return `20D ${fmtPct(r.return_20d_pct)} · ER ${fmtOpt(r.efficiency_ratio ?? 0.3, "", 2)}`;
+    case "scalable_compounder":
+      return `Gross ${fmtOpt(r.gross_margin_pct, "%")} · Fwd ${fmtOpt(r.forward_pe, "x")}`;
+    case "dividend_fcf_yield":
+      return `Yield ${fmtOpt(r.dividend_yield_pct, "%", 2)} · Beta ${fmtOpt(r.beta, "", 2)}`;
+    case "low_vol_diversification":
+      return `Vol ${fmtOpt(r.annualized_volatility_pct, "%")} · Beta ${fmtOpt(r.beta, "", 2)}`;
+    case "contrarian_reversion":
+      return `Z ${fmtOpt(r.z_score_20, "SD", 2)} · -${fmtOpt(r.drawdown_52w_pct ?? 0, "%")}`;
+    case "risk_parity_all_weather":
+      return `Vol ${fmtOpt(r.annualized_volatility_pct, "%")} · Yld ${fmtOpt(
+        r.dividend_yield_pct,
+        "%",
+        2
+      )}`;
+    default:
+      return `Alpha ${fmtOpt(r.composite_alpha_score, "", 1)}`;
+  }
+}
+
+function getDisciplineScoreForRow(r, disciplineId) {
+  const fromRust = r?.discipline_scores?.[disciplineId];
+  if (typeof fromRust === "number" && Number.isFinite(fromRust)) {
+    return fromRust;
+  }
+  return Number(r?.composite_alpha_score || 0);
+}
+
+function getAllDisciplineScreenerMatches(disciplineId) {
   const rows = state.screenerReport?.rows || [];
   if (rows.length === 0) return [];
-  const copy = [...rows];
-  if (disciplineId === "low_vol_diversification" || disciplineId === "dividend_fcf_yield") {
-    return copy
-      .filter((r) => r.universe !== "Crypto Spot")
-      .sort((a, b) => a.annualized_volatility_pct - b.annualized_volatility_pct)
-      .slice(0, 7);
+
+  const nonCryptoFundamentalOnly = new Set([
+    "quality_moat",
+    "deep_value_margin",
+    "garp_valuation",
+    "scalable_compounder",
+    "dividend_fcf_yield",
+    "low_vol_diversification",
+  ]);
+
+  let filtered = rows.filter((r) => {
+    const isCrypto = r.universe === "Crypto Spot";
+    const isFundOrEtf =
+      r.universe === "Passive ETFs" ||
+      r.universe === "Bond & Commodity ETFs" ||
+      r.universe === "Mutual Funds";
+
+    if (isCrypto && nonCryptoFundamentalOnly.has(disciplineId)) return false;
+
+    const scope = state.disciplineMatchScope || "ALL";
+    if (scope === "NO_MEGA") {
+      const meta = getInstrumentMeta(r.symbol);
+      if (meta?.market_tier === "Mega-Cap" || (meta?.sec_rank && meta.sec_rank <= 45)) {
+        return false;
+      }
+    } else if (scope === "EQUITIES") {
+      if (isCrypto || isFundOrEtf) return false;
+    } else if (scope === "FUNDS_ETFS") {
+      if (!isFundOrEtf) return false;
+    }
+    return true;
+  });
+
+  if (disciplineId === "dividend_fcf_yield") {
+    const withYield = filtered.filter((r) => (r.dividend_yield_pct || 0) >= 0.35);
+    if (withYield.length >= 4) filtered = withYield;
+  } else if (disciplineId === "deep_value_margin") {
+    const withVal = filtered.filter(
+      (r) =>
+        (r.forward_pe != null && r.forward_pe > 0 && r.forward_pe <= 26) ||
+        r.universe === "Passive ETFs" ||
+        r.universe === "Mutual Funds" ||
+        r.universe === "Bond & Commodity ETFs"
+    );
+    if (withVal.length >= 5) filtered = withVal;
+  } else if (disciplineId === "garp_valuation") {
+    const withPeg = filtered.filter(
+      (r) => (r.peg_ratio != null && r.peg_ratio > 0) || (r.implied_eps_growth_pct || 0) > 4
+    );
+    if (withPeg.length >= 5) filtered = withPeg;
   }
-  if (disciplineId === "macro_trend_acceleration") {
-    return copy.sort((a, b) => b.return_60d_pct - a.return_60d_pct).slice(0, 7);
-  }
-  if (disciplineId === "roc_inflection") {
-    return copy
-      .sort(
-        (a, b) =>
-          b.return_20d_pct - a.return_20d_pct + (b.is_squeeze ? 10 : 0) - (a.is_squeeze ? 10 : 0)
-      )
-      .slice(0, 7);
-  }
-  if (disciplineId === "contrarian_reversion") {
-    return copy.sort((a, b) => a.z_score_20 - b.z_score_20).slice(0, 7);
-  }
-  if (disciplineId === "deep_value_margin" || disciplineId === "garp_valuation") {
-    return copy
-      .filter((r) => r.rsi_14 < 72 && r.universe !== "Crypto Spot")
-      .sort((a, b) => b.composite_alpha_score - a.composite_alpha_score)
-      .slice(0, 7);
-  }
-  return copy
-    .filter((r) => r.universe !== "Crypto Spot" || disciplineId === "risk_parity_all_weather")
-    .sort(
-      (a, b) =>
-        b.composite_alpha_score -
-        b.annualized_volatility_pct * 0.22 -
-        (a.composite_alpha_score - a.annualized_volatility_pct * 0.22)
-    )
-    .slice(0, 7);
+
+  return filtered.sort(
+    (a, b) => getDisciplineScoreForRow(b, disciplineId) - getDisciplineScoreForRow(a, disciplineId)
+  );
 }
 
 export function createPageController({ navigateTo, setExperienceMode }) {
@@ -265,22 +356,82 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               <div>
                 <div class="route-breadcrumb">LIVE SCREENED UNIVERSE MATCHES</div>
                 <h2 class="card-title" id="ms-picks-title">Live Ranked Securities Matching This Discipline</h2>
-                <span class="card-subtitle">Computed dynamically from live market feeds (zero hardcoded picks) — click any row to inspect</span>
+                <span class="card-subtitle" id="ms-picks-subtitle">Computed dynamically from live fundamentals &amp; market feeds (zero hardcoded picks) — click any row to inspect</span>
               </div>
-              <button type="button" class="btn-primary compact" id="btn-ms-load-portfolio">
-                <svg class="icon-14"><use href="#ic-pie"></use></svg>
-                <span>Load Live Matches into Portfolio</span>
-              </button>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn-outline compact" id="btn-ms-rescan" title="Refresh live quotes &amp; fundamentals for active cohort">
+                  <svg class="icon-13"><use href="#ic-radar"></use></svg>
+                  <span>Rescan</span>
+                </button>
+                <button type="button" class="btn-primary compact" id="btn-ms-load-portfolio">
+                  <svg class="icon-14"><use href="#ic-pie"></use></svg>
+                  <span>Load Top Matches into Portfolio</span>
+                </button>
+              </div>
             </div>
-            <div class="table-scroll">
+
+            <div style="padding:10px 16px;border-bottom:1px solid var(--border-subtle);display:flex;flex-direction:column;gap:8px;">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+                <span class="field-label" style="margin:0">LIVE UNIVERSE COHORT</span>
+                <div class="seg-control compact" id="ms-scope-group" title="Market-Cap &amp; Asset-Class Scope">
+                  ${[
+                    ["ALL", "All Tiers"],
+                    ["NO_MEGA", "Exclude Mega-Caps"],
+                    ["EQUITIES", "Equities Only"],
+                    ["FUNDS_ETFS", "ETFs & Funds"],
+                  ]
+                    .map(
+                      ([val, lbl]) =>
+                        `<button type="button" class="seg-item ${
+                          state.disciplineMatchScope === val ? "active" : ""
+                        }" data-mscope="${val}">${lbl}</button>`
+                    )
+                    .join("")}
+                </div>
+              </div>
+              <div class="cmd-filter-bar" id="ms-cohort-tabs" style="padding:0;border:none;">
+                ${SCREENER_COHORTS.map(
+                  ([key, lbl]) =>
+                    `<button type="button" class="filter-pill ${
+                      state.screenerCohort === key ? "active" : ""
+                    }" data-cohort="${key}">${escapeHtml(lbl)}</button>`
+                ).join("")}
+              </div>
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+                <span class="card-subtitle" id="ms-picks-page-meta">Scanning cohort...</span>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <div class="seg-control compact" id="ms-limit-group" title="Rows per page">
+                    ${[
+                      [15, "15"],
+                      [30, "30"],
+                      [70, "All"],
+                    ]
+                      .map(
+                        ([n, lbl]) =>
+                          `<button type="button" class="seg-item ${
+                            state.disciplineMatchLimit === n ? "active" : ""
+                          }" data-mlimit="${n}">${lbl}</button>`
+                      )
+                      .join("")}
+                  </div>
+                  <button type="button" class="btn-outline xs" id="btn-ms-prev-page" disabled>&larr; Prev</button>
+                  <button type="button" class="btn-outline xs" id="btn-ms-next-page" disabled>Next &rarr;</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="table-scroll" style="max-height:460px;">
               <table class="quant-table interactive-rows">
                 <thead>
                   <tr>
+                    <th>#</th>
                     <th>Symbol</th>
-                    <th>Live Security</th>
+                    <th>Live Security &amp; Tier</th>
                     <th class="num-col">Live Price</th>
                     <th class="num-col">60D %</th>
-                    <th>Live Factor Signal</th>
+                    <th id="ms-driver-col-header">Discipline Drivers</th>
+                    <th class="num-col">Fit Score</th>
+                    <th>Signal</th>
                   </tr>
                 </thead>
                 <tbody id="ms-picks-tbody"></tbody>
@@ -383,6 +534,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     try {
       state.active13fReport = await fetchInstitution13FReport(cik, state.inst13fLimit);
       renderActive13F();
+      if (state.screenerCohort === "active_13f_holdings") {
+        executeScreener({ cohort: "active_13f_holdings" });
+      }
     } catch (err) {
       if (tbody) {
         tbody.innerHTML = `<tr><td colspan="11" class="empty-cell">SEC 13F load error: ${escapeHtml(
@@ -574,6 +728,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       `;
       btn.addEventListener("click", () => {
         state.selectedDisciplineId = m.id;
+        state.disciplineMatchPage = 0;
         renderDisciplines();
       });
       cardsWrap.appendChild(btn);
@@ -602,36 +757,94 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       .join("");
 
     $("ms-picks-title").textContent = `Live Screened Matches — ${activeDisc.title}`;
+    if ($("ms-driver-col-header")) {
+      $("ms-driver-col-header").textContent =
+        DISCIPLINE_DRIVER_HEADERS[activeDisc.id] || "Discipline Drivers";
+    }
+
     const picksTbody = $("ms-picks-tbody");
-    const liveMatches = getLiveDisciplineScreenerMatches(activeDisc.id);
-    if (!liveMatches.length) {
-      picksTbody.innerHTML = `<tr><td colspan="5" class="empty-cell">Scanning live market universe for top factor matches...</td></tr>`;
+    const allMatches = getAllDisciplineScreenerMatches(activeDisc.id);
+    const pageSize = Math.max(10, Number(state.disciplineMatchLimit) || 15);
+    const totalPages = Math.max(1, Math.ceil(allMatches.length / pageSize));
+    if ((state.disciplineMatchPage || 0) >= totalPages) {
+      state.disciplineMatchPage = Math.max(0, totalPages - 1);
+    }
+    const pageIdx = state.disciplineMatchPage || 0;
+    const startIdx = pageIdx * pageSize;
+    const pageRows = allMatches.slice(startIdx, startIdx + pageSize);
+
+    const cohortLabel =
+      SCREENER_COHORTS.find((c) => c[0] === state.screenerCohort)?.[1] || "Broad Multi-Cap";
+    if ($("ms-picks-page-meta")) {
+      if (state.screenerLoading) {
+        $("ms-picks-page-meta").textContent = `Scanning live quotes & fundamentals for ${cohortLabel}...`;
+      } else if (allMatches.length > 0) {
+        $("ms-picks-page-meta").textContent = `${cohortLabel} · Showing #${startIdx + 1}–${
+          startIdx + pageRows.length
+        } of ${allMatches.length} eligible live securities (${
+          state.screenerReport?.scanned_count || allMatches.length
+        } scanned)`;
+      } else {
+        $("ms-picks-page-meta").textContent = `${cohortLabel} · 0 matches for active scope`;
+      }
+    }
+    if ($("btn-ms-prev-page")) $("btn-ms-prev-page").disabled = pageIdx <= 0 || state.screenerLoading;
+    if ($("btn-ms-next-page")) {
+      $("btn-ms-next-page").disabled = pageIdx + 1 >= totalPages || state.screenerLoading;
+    }
+
+    if (state.screenerLoading && !allMatches.length) {
+      picksTbody.innerHTML = `<tr><td colspan="8" class="empty-cell">Batch-scanning live OHLCV &amp; fundamental ratios across ${escapeHtml(
+        cohortLabel
+      )}...</td></tr>`;
+    } else if (!pageRows.length) {
+      picksTbody.innerHTML = `<tr><td colspan="8" class="empty-cell">No securities in ${escapeHtml(
+        cohortLabel
+      )} matched the selected scope. Switch scope to "All Tiers" or pick another cohort above.</td></tr>`;
     } else {
       picksTbody.innerHTML = "";
-      for (const r of liveMatches) {
+      pageRows.forEach((r, idx) => {
         const sig = plainSignalLabel(r);
+        const fitScore = getDisciplineScoreForRow(r, activeDisc.id);
+        const fitCls = fitScore >= 72 ? "positive" : fitScore < 42 ? "negative" : "";
+        const meta = getInstrumentMeta(r.symbol);
+        const tierSub = [
+          meta?.market_tier,
+          r.market_cap_view ? `Mkt Cap ${r.market_cap_view}` : null,
+          r.universe,
+        ]
+          .filter(Boolean)
+          .join(" · ");
         const tr = document.createElement("tr");
         tr.innerHTML = `
+          <td class="mono-val" style="color:var(--text-muted)">#${startIdx + idx + 1}</td>
           <td class="mono-val" style="font-weight:700">${escapeHtml(r.symbol)}</td>
-          <td style="font-weight:500">${escapeHtml(r.name)}</td>
+          <td>
+            <div style="font-weight:500">${escapeHtml(r.name)}</div>
+            <div style="font-size:10.5px;color:var(--text-muted)">${escapeHtml(tierSub)}</div>
+          </td>
           <td class="num-col">${fmtPrice(r.last_price)}</td>
           <td class="num-col ${r.return_60d_pct >= 0 ? "positive" : "negative"}">${fmtPct(r.return_60d_pct)}</td>
+          <td class="mono-val" style="font-size:11.5px">${escapeHtml(
+            formatDisciplineDriverCell(r, activeDisc.id)
+          )}</td>
+          <td class="num-col mono-val ${fitCls}" style="font-weight:700">${fitScore.toFixed(0)} / 100</td>
           <td><span class="badge ${sig.cls}">${escapeHtml(sig.text)}</span></td>
         `;
         tr.addEventListener("click", () => navigateTo("investor", { symbol: r.symbol }));
         picksTbody.appendChild(tr);
-      }
+      });
     }
 
     $("btn-ms-load-portfolio").onclick = async () => {
-      const syms = liveMatches.map((m) => m.symbol).slice(0, 7);
+      const syms = pageRows.map((m) => m.symbol).slice(0, 8);
       if (syms.length < 2) return;
       state.portfolioSymbols = syms;
       state.portfolioReport = null;
       if (state.experienceMode === "investor") {
         await setExperienceMode("advanced", { navigateIfHidden: false });
       }
-      showToast(`Loaded live ${activeDisc.title} matches into Portfolio Studio`);
+      showToast(`Loaded top ${syms.length} live ${activeDisc.title} matches into Portfolio Studio`);
       await navigateTo("portfolio");
     };
   }
@@ -746,6 +959,64 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         });
       });
 
+      outlet.querySelectorAll("#ms-cohort-tabs .filter-pill").forEach((pill) => {
+        pill.addEventListener("click", async () => {
+          const cohort = pill.dataset.cohort;
+          if (cohort === "active_13f_holdings" && !(state.active13fReport?.holdings?.length >= 3)) {
+            showToast("Select a Form 13F-HR filing above first to screen its live holdings");
+            return;
+          }
+          state.screenerCohort = cohort;
+          state.disciplineMatchPage = 0;
+          outlet
+            .querySelectorAll("#ms-cohort-tabs .filter-pill")
+            .forEach((p) => p.classList.toggle("active", p === pill));
+          renderDisciplines();
+          await executeScreener({ cohort });
+        });
+      });
+
+      outlet.querySelectorAll("#ms-scope-group .seg-item").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.disciplineMatchScope = btn.dataset.mscope;
+          state.disciplineMatchPage = 0;
+          outlet
+            .querySelectorAll("#ms-scope-group .seg-item")
+            .forEach((b) => b.classList.toggle("active", b === btn));
+          renderDisciplines();
+        });
+      });
+
+      outlet.querySelectorAll("#ms-limit-group .seg-item").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.disciplineMatchLimit = Number(btn.dataset.mlimit) || 15;
+          state.disciplineMatchPage = 0;
+          outlet
+            .querySelectorAll("#ms-limit-group .seg-item")
+            .forEach((b) => b.classList.toggle("active", b === btn));
+          renderDisciplines();
+        });
+      });
+
+      $("btn-ms-prev-page").addEventListener("click", () => {
+        if ((state.disciplineMatchPage || 0) > 0) {
+          state.disciplineMatchPage -= 1;
+          renderDisciplines();
+        }
+      });
+      $("btn-ms-next-page").addEventListener("click", () => {
+        state.disciplineMatchPage = (state.disciplineMatchPage || 0) + 1;
+        renderDisciplines();
+      });
+      $("btn-ms-rescan").addEventListener("click", async () => {
+        $("btn-ms-rescan").disabled = true;
+        try {
+          await executeScreener({ cohort: state.screenerCohort });
+        } finally {
+          if ($("btn-ms-rescan")) $("btn-ms-rescan").disabled = false;
+        }
+      });
+
       $("btn-pin-institution").addEventListener("click", togglePinActiveInstitution);
       $("btn-load-13f-portfolio").addEventListener("click", async () => {
         const syms = (state.active13fReport?.holdings || [])
@@ -768,7 +1039,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       });
 
       unsubStore = subscribeStore((topic) => {
-        if (topic === "screener") renderDisciplines();
+        if (topic === "screener" || topic === "screener_loading") renderDisciplines();
         if (topic === "institutions") {
           renderInstitutionPills();
           renderActive13F();

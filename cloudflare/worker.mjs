@@ -1,6 +1,7 @@
 import { AutonomousBrokerDO } from "./brokerDO.mjs";
 import {
   fetchCachedIntel,
+  fetchEdgeBatchFundamentals,
   fetchEdgeFundamentals,
   fetchEdgeNews,
   isCryptoSymbol,
@@ -197,7 +198,7 @@ export default {
           {
             status: "ok",
             engine: "cloudflare-edge-rust-wasm",
-            version: "4.4.0",
+            version: "4.5.0",
             edge_colo: colo,
             turnstile_sitekey: tsEnabled ? env.TURNSTILE_SITEKEY : null,
             capabilities: {
@@ -451,11 +452,14 @@ export default {
             ? uni.screener_symbols.slice(0, 20)
             : Array.from(map.keys()).slice(0, 20);
 
-        const datasets = await Promise.all(
-          syms.map((s) =>
-            loadEdgeMarketCandles(wasm, s, "1d", 160, 0, ctx, req.twelve_data_key, true)
-          )
-        );
+        const [datasets, fundMap] = await Promise.all([
+          Promise.all(
+            syms.map((s) =>
+              loadEdgeMarketCandles(wasm, s, "1d", 160, 0, ctx, req.twelve_data_key, true)
+            )
+          ),
+          fetchEdgeBatchFundamentals(syms),
+        ]);
         const assets = datasets.map((ds) => {
           const meta = inferMeta(ds.symbol, map);
           return {
@@ -463,6 +467,7 @@ export default {
             name: meta.name,
             universe: meta.universe,
             issuer_or_industry: meta.issuer_or_industry,
+            fundamentals: fundMap.get(ds.symbol) || null,
             candles: ds.candles,
           };
         });

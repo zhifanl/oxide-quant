@@ -112,6 +112,7 @@ export async function fetchLiveMarketUniverse() {
     default_watchlist: [],
     default_portfolio: [],
     screener_symbols: [],
+    screener_cohorts: {},
   };
 }
 
@@ -213,55 +214,88 @@ export async function fetchInstitution13FReport(cik, limit = state.inst13fLimit 
   return data;
 }
 
+function mapWasmQuoteToSnap(upper, q) {
+  const ev = q?.EventData || {};
+  return {
+    symbol: upper,
+    name: parseCleanString(q?.name),
+    security_subtype: parseCleanString(q?.subType),
+    exchange: parseCleanString(q?.exchange),
+    market_cap_view: parseCleanString(q?.mktcapView) || parseCleanString(q?.mktcap),
+    trailing_pe: parseCleanFloat(q?.pe),
+    forward_pe: parseCleanFloat(q?.fpe),
+    trailing_eps: parseCleanFloat(q?.eps),
+    forward_eps: parseCleanFloat(q?.feps),
+    price_to_sales: parseCleanFloat(q?.psales),
+    forward_price_to_sales: parseCleanFloat(q?.fpsales),
+    revenue_ttm: parseCleanString(q?.revenuettm),
+    gross_margin_pct: parseCleanFloat(q?.GROSMGNTTM),
+    net_margin_pct: parseCleanFloat(q?.NETPROFTTM),
+    roe_pct: parseCleanFloat(q?.ROETTM),
+    debt_to_equity_pct: parseCleanFloat(q?.DEBTEQTYQ),
+    dividend_yield_pct: parseCleanFloat(q?.dividendyield),
+    beta: parseCleanFloat(q?.beta),
+    high_52w: parseCleanFloat(q?.yrhiprice),
+    low_52w: parseCleanFloat(q?.yrloprice),
+    next_earnings_date: parseCleanString(ev.next_earnings_date),
+    div_ex_date: parseCleanString(ev.div_ex_date),
+  };
+}
+
+export async function fetchWasmBatchFundamentals(symbols) {
+  const out = new Map();
+  const aliasToOrig = new Map();
+  const querySyms = [];
+
+  for (const raw of symbols || []) {
+    const upper = String(raw || "").trim().toUpperCase();
+    if (!upper || upper.startsWith("STRESS-") || isCryptoSymbol(upper)) continue;
+    const cached = state.wasmFundCache.get(upper);
+    if (cached && Date.now() - cached.ts < 120_000) {
+      out.set(upper, cached.data);
+      continue;
+    }
+    const cnbcSym = normalizeCnbcEquitySymbol(upper);
+    if (!aliasToOrig.has(cnbcSym)) {
+      aliasToOrig.set(cnbcSym, []);
+      querySyms.push(cnbcSym);
+    }
+    aliasToOrig.get(cnbcSym).push(upper);
+  }
+
+  for (let i = 0; i < querySyms.length; i += 25) {
+    const chunk = querySyms.slice(i, i + 25);
+    try {
+      const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
+        chunk.join("|")
+      )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1`;
+      const resp = await fetch(url);
+      if (!resp.ok) continue;
+      const json = await resp.json();
+      const rawFq = json?.FormattedQuoteResult?.FormattedQuote;
+      const list = Array.isArray(rawFq) ? rawFq : rawFq ? [rawFq] : [];
+      for (const q of list) {
+        const qSym = String(q?.symbol ?? "").trim().toUpperCase();
+        if (!qSym) continue;
+        for (const orig of aliasToOrig.get(qSym) || []) {
+          const snap = mapWasmQuoteToSnap(orig, q);
+          state.wasmFundCache.set(orig, { ts: Date.now(), data: snap });
+          out.set(orig, snap);
+        }
+      }
+    } catch (_) {}
+  }
+
+  return out;
+}
+
 export async function fetchWasmFundamentals(symbol) {
   const upper = symbol.trim().toUpperCase();
   if (upper.startsWith("STRESS-") || isCryptoSymbol(upper)) {
     return { symbol: upper };
   }
-  const cached = state.wasmFundCache.get(upper);
-  if (cached && Date.now() - cached.ts < 120_000) return cached.data;
-
-  try {
-    const cnbcSym = normalizeCnbcEquitySymbol(upper);
-    const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
-      cnbcSym
-    )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1`;
-    const resp = await fetch(url);
-    if (resp.ok) {
-      const json = await resp.json();
-      const q = json?.FormattedQuoteResult?.FormattedQuote?.[0];
-      if (q) {
-        const ev = q.EventData || {};
-        const snap = {
-          symbol: upper,
-          name: parseCleanString(q.name),
-          security_subtype: parseCleanString(q.subType),
-          exchange: parseCleanString(q.exchange),
-          market_cap_view: parseCleanString(q.mktcapView) || parseCleanString(q.mktcap),
-          trailing_pe: parseCleanFloat(q.pe),
-          forward_pe: parseCleanFloat(q.fpe),
-          trailing_eps: parseCleanFloat(q.eps),
-          forward_eps: parseCleanFloat(q.feps),
-          price_to_sales: parseCleanFloat(q.psales),
-          forward_price_to_sales: parseCleanFloat(q.fpsales),
-          revenue_ttm: parseCleanString(q.revenuettm),
-          gross_margin_pct: parseCleanFloat(q.GROSMGNTTM),
-          net_margin_pct: parseCleanFloat(q.NETPROFTTM),
-          roe_pct: parseCleanFloat(q.ROETTM),
-          debt_to_equity_pct: parseCleanFloat(q.DEBTEQTYQ),
-          dividend_yield_pct: parseCleanFloat(q.dividendyield),
-          beta: parseCleanFloat(q.beta),
-          high_52w: parseCleanFloat(q.yrhiprice),
-          low_52w: parseCleanFloat(q.yrloprice),
-          next_earnings_date: parseCleanString(ev.next_earnings_date),
-          div_ex_date: parseCleanString(ev.div_ex_date),
-        };
-        state.wasmFundCache.set(upper, { ts: Date.now(), data: snap });
-        return snap;
-      }
-    }
-  } catch (_) {}
-  return { symbol: upper };
+  const map = await fetchWasmBatchFundamentals([upper]);
+  return map.get(upper) || { symbol: upper };
 }
 
 export async function fetchWasmNews(symbol) {

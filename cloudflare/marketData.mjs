@@ -87,7 +87,7 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
     kvTtl = 1800;
     edgeMaxAge = 600;
   } else if (action === "universe") {
-    kvKey = "universe:v4";
+    kvKey = "universe:v5";
     kvTtl = 900;
     edgeMaxAge = 300;
   } else if (action === "search") {
@@ -506,6 +506,77 @@ export async function fetchLiveSpotQuote(symbol) {
   return null;
 }
 
+function mapCnbcQuoteToFundamental(symbol, q) {
+  const ev = q?.EventData || {};
+  return {
+    symbol,
+    name: parseCleanString(q?.name),
+    security_subtype: parseCleanString(q?.subType),
+    exchange: parseCleanString(q?.exchange),
+    market_cap_view: parseCleanString(q?.mktcapView) || parseCleanString(q?.mktcap),
+    trailing_pe: parseCleanFloat(q?.pe),
+    forward_pe: parseCleanFloat(q?.fpe),
+    trailing_eps: parseCleanFloat(q?.eps),
+    forward_eps: parseCleanFloat(q?.feps),
+    price_to_sales: parseCleanFloat(q?.psales),
+    forward_price_to_sales: parseCleanFloat(q?.fpsales),
+    revenue_ttm: parseCleanString(q?.revenuettm),
+    gross_margin_pct: parseCleanFloat(q?.GROSMGNTTM),
+    net_margin_pct: parseCleanFloat(q?.NETPROFTTM),
+    roe_pct: parseCleanFloat(q?.ROETTM),
+    debt_to_equity_pct: parseCleanFloat(q?.DEBTEQTYQ),
+    dividend_yield_pct: parseCleanFloat(q?.dividendyield),
+    beta: parseCleanFloat(q?.beta),
+    high_52w: parseCleanFloat(q?.yrhiprice),
+    low_52w: parseCleanFloat(q?.yrloprice),
+    next_earnings_date: parseCleanString(ev.next_earnings_date),
+    div_ex_date: parseCleanString(ev.div_ex_date),
+  };
+}
+
+export async function fetchEdgeBatchFundamentals(symbols) {
+  const out = new Map();
+  const aliasToOrig = new Map();
+  const querySyms = [];
+
+  for (const raw of symbols || []) {
+    const upper = String(raw || "").trim().toUpperCase();
+    if (!upper || upper.startsWith("STRESS-") || isCryptoSymbol(upper)) continue;
+    const cnbcSym = normalizeCnbcEquitySymbol(upper);
+    if (!aliasToOrig.has(cnbcSym)) {
+      aliasToOrig.set(cnbcSym, []);
+      querySyms.push(cnbcSym);
+    }
+    aliasToOrig.get(cnbcSym).push(upper);
+  }
+
+  for (let i = 0; i < querySyms.length; i += 25) {
+    const chunk = querySyms.slice(i, i + 25);
+    try {
+      const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
+        chunk.join("|")
+      )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1`;
+      const resp = await fetch(url, { signal: AbortSignal.timeout(7_000) });
+      if (!resp.ok) continue;
+      const json = await resp.json();
+      const rawFq = json?.FormattedQuoteResult?.FormattedQuote;
+      const list = Array.isArray(rawFq) ? rawFq : rawFq ? [rawFq] : [];
+      for (const q of list) {
+        const qSym = String(q?.symbol ?? "").trim().toUpperCase();
+        if (!qSym) continue;
+        for (const orig of aliasToOrig.get(qSym) || []) {
+          out.set(orig, mapCnbcQuoteToFundamental(orig, q));
+        }
+        if (!out.has(qSym)) {
+          out.set(qSym, mapCnbcQuoteToFundamental(qSym, q));
+        }
+      }
+    } catch (_) {}
+  }
+
+  return out;
+}
+
 export async function fetchEdgeFundamentals(symbol, ctx = null) {
   const upper = String(symbol || "").trim().toUpperCase();
   if (!upper || upper.startsWith("STRESS-") || isCryptoSymbol(upper)) {
@@ -520,55 +591,23 @@ export async function fetchEdgeFundamentals(symbol, ctx = null) {
   } catch (_) {}
 
   try {
-    const cnbcSym = normalizeCnbcEquitySymbol(upper);
-    const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
-      cnbcSym
-    )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1`;
-    const resp = await fetch(url, { signal: AbortSignal.timeout(7_000) });
-    if (resp.ok) {
-      const json = await resp.json();
-      const q = json?.FormattedQuoteResult?.FormattedQuote?.[0];
-      if (q) {
-        const ev = q.EventData || {};
-        const snap = {
-          symbol: upper,
-          name: parseCleanString(q.name),
-          security_subtype: parseCleanString(q.subType),
-          exchange: parseCleanString(q.exchange),
-          market_cap_view: parseCleanString(q.mktcapView) || parseCleanString(q.mktcap),
-          trailing_pe: parseCleanFloat(q.pe),
-          forward_pe: parseCleanFloat(q.fpe),
-          trailing_eps: parseCleanFloat(q.eps),
-          forward_eps: parseCleanFloat(q.feps),
-          price_to_sales: parseCleanFloat(q.psales),
-          forward_price_to_sales: parseCleanFloat(q.fpsales),
-          revenue_ttm: parseCleanString(q.revenuettm),
-          gross_margin_pct: parseCleanFloat(q.GROSMGNTTM),
-          net_margin_pct: parseCleanFloat(q.NETPROFTTM),
-          roe_pct: parseCleanFloat(q.ROETTM),
-          debt_to_equity_pct: parseCleanFloat(q.DEBTEQTYQ),
-          dividend_yield_pct: parseCleanFloat(q.dividendyield),
-          beta: parseCleanFloat(q.beta),
-          high_52w: parseCleanFloat(q.yrhiprice),
-          low_52w: parseCleanFloat(q.yrloprice),
-          next_earnings_date: parseCleanString(ev.next_earnings_date),
-          div_ex_date: parseCleanString(ev.div_ex_date),
-        };
-        const cachePut = caches.default
-          .put(
-            cacheReq,
-            new Response(JSON.stringify(snap), {
-              headers: {
-                "Content-Type": "application/json",
-                "Cache-Control": "public, max-age=120",
-              },
-            })
-          )
-          .catch(() => {});
-        if (ctx) ctx.waitUntil(cachePut);
-        else await cachePut;
-        return snap;
-      }
+    const batch = await fetchEdgeBatchFundamentals([upper]);
+    const snap = batch.get(upper);
+    if (snap) {
+      const cachePut = caches.default
+        .put(
+          cacheReq,
+          new Response(JSON.stringify(snap), {
+            headers: {
+              "Content-Type": "application/json",
+              "Cache-Control": "public, max-age=120",
+            },
+          })
+        )
+        .catch(() => {});
+      if (ctx) ctx.waitUntil(cachePut);
+      else await cachePut;
+      return snap;
     }
   } catch (_) {}
   return { symbol: upper };

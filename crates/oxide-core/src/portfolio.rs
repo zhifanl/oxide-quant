@@ -1,5 +1,6 @@
 use crate::backtest::{compute_performance_metrics, run_backtest};
 use crate::catalog::lookup_instrument_meta;
+use crate::investor_hub::FundamentalSnapshot;
 use crate::types::{
     Candle, EquityPoint, ExecutionRiskConfig, PerformanceMetrics, StrategyId, StrategyParameters,
 };
@@ -39,6 +40,8 @@ pub struct AssetSeriesInput {
     pub universe: Option<String>,
     #[serde(default)]
     pub issuer_or_industry: Option<String>,
+    #[serde(default)]
+    pub fundamentals: Option<FundamentalSnapshot>,
     pub candles: Vec<Candle>,
 }
 
@@ -689,6 +692,7 @@ mod tests {
                 name: None,
                 universe: None,
                 issuer_or_industry: None,
+                fundamentals: None,
                 candles: a1,
             },
             AssetSeriesInput {
@@ -696,6 +700,7 @@ mod tests {
                 name: None,
                 universe: None,
                 issuer_or_industry: None,
+                fundamentals: None,
                 candles: a2,
             },
             AssetSeriesInput {
@@ -703,6 +708,7 @@ mod tests {
                 name: None,
                 universe: None,
                 issuer_or_industry: None,
+                fundamentals: None,
                 candles: a3,
             },
         ];

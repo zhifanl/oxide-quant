@@ -865,6 +865,7 @@ async fn api_portfolio(
                 name: meta.map(|m| m.name.clone()),
                 universe: meta.map(|m| m.universe.clone()),
                 issuer_or_industry: meta.map(|m| m.issuer_or_industry.clone()),
+                fundamentals: None,
                 candles: ds.candles,
             });
         }
@@ -901,22 +902,25 @@ async fn api_screener(
     let syms: Vec<String> = req
         .symbols
         .filter(|v| !v.is_empty())
-        .map(|v| v.into_iter().take(48).collect())
+        .map(|v| v.into_iter().take(84).collect())
         .unwrap_or_else(|| {
             if !universe.screener_symbols.is_empty() {
-                universe.screener_symbols.into_iter().take(40).collect()
+                universe.screener_symbols.into_iter().take(70).collect()
             } else {
                 universe
                     .instruments
                     .iter()
-                    .take(36)
+                    .take(48)
                     .map(|i| i.symbol.clone())
                     .collect()
             }
         });
 
+    let fund_fut = market_provider::fetch_batch_fundamental_snapshots(&state.http_client, &syms);
+
     let mut set = JoinSet::new();
-    for sym in syms {
+    for sym_ref in &syms {
+        let sym = sym_ref.clone();
         let client = state.http_client.clone();
         let td_key = req.twelve_data_key.clone();
         set.spawn(async move {
@@ -924,11 +928,18 @@ async fn api_screener(
         });
     }
 
-    let mut assets = Vec::new();
+    let mut raw_datasets = Vec::new();
     while let Some(Ok(ds)) = set.join_next().await {
+        raw_datasets.push(ds);
+    }
+    let mut batch_funds = fund_fut.await;
+
+    let mut assets = Vec::with_capacity(raw_datasets.len());
+    for ds in raw_datasets {
         let sym_up = ds.symbol.to_uppercase();
         let meta = meta_map.get(&sym_up);
         let fallback_sector = infer_sector_for_symbol(&sym_up);
+        let fund = batch_funds.remove(&sym_up);
         assets.push(AssetSeriesInput {
             symbol: sym_up.clone(),
             name: meta.map(|m| m.name.clone()),
@@ -936,14 +947,25 @@ async fn api_screener(
                 .map(|m| m.universe.clone())
                 .or_else(|| Some(fallback_sector.label().to_string())),
             issuer_or_industry: meta.map(|m| m.issuer_or_industry.clone()),
+            fundamentals: fund,
             candles: ds.candles,
         });
     }
 
-    Json(run_multi_factor_screener(
-        &assets,
-        req.strategy_id,
-        &req.params,
-        &req.risk,
-    ))
+    let strategy_id = req.strategy_id;
+    let params = req.params;
+    let risk = req.risk;
+    let report = tokio::task::spawn_blocking(move || {
+        run_multi_factor_screener(&assets, strategy_id, &params, &risk)
+    })
+    .await
+    .unwrap_or_else(|_| ScreenerReport {
+        scanned_count: 0,
+        bull_regime_count: 0,
+        squeeze_count: 0,
+        actionable_signals_count: 0,
+        rows: Vec::new(),
+    });
+
+    Json(report)
 }

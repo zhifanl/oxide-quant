@@ -28,6 +28,7 @@ pub struct LiveUniversePayload {
     pub default_watchlist: Vec<String>,
     pub default_portfolio: Vec<String>,
     pub screener_symbols: Vec<String>,
+    pub screener_cohorts: std::collections::HashMap<String, Vec<String>>,
 }
 
 fn live_intel_base_url() -> String {
@@ -113,6 +114,7 @@ pub async fn fetch_live_universe(client: &reqwest::Client) -> LiveUniversePayloa
                         default_watchlist: syms.iter().take(8).cloned().collect(),
                         default_portfolio: syms.iter().take(5).cloned().collect(),
                         screener_symbols: syms.iter().take(24).cloned().collect(),
+                        screener_cohorts: std::collections::HashMap::new(),
                         instruments,
                     };
                 }
@@ -665,74 +667,10 @@ fn strip_html_tags(raw: &str) -> String {
         .join(" ")
 }
 
-/// Fetches real-time fundamental valuation, margin, ROE, leverage, 52W range, exchange, and
-/// earnings/dividend calendar snapshot from CNBC's public REST quote service.
-pub async fn fetch_fundamental_snapshot(
-    client: &reqwest::Client,
-    symbol: &str,
-) -> FundamentalSnapshot {
-    let upper = sanitize_market_symbol(symbol);
-    if upper.starts_with("STRESS-") || upper.ends_with("-USD") || upper.ends_with("USDT") {
-        return FundamentalSnapshot {
-            symbol: upper,
-            ..Default::default()
-        };
-    }
-
-    let cnbc_sym = normalize_cnbc_equity_symbol(&upper);
-    let url = format!(
-        "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols={cnbc_sym}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1"
-    );
-
-    let resp = match client
-        .get(&url)
-        .header(
-            "User-Agent",
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        )
-        .header("Accept", "application/json")
-        .timeout(StdDuration::from_secs(6))
-        .send()
-        .await
-    {
-        Ok(r) if r.status().is_success() => r,
-        _ => {
-            return FundamentalSnapshot {
-                symbol: upper,
-                ..Default::default()
-            }
-        }
-    };
-
-    let root: serde_json::Value = match resp.json().await {
-        Ok(v) => v,
-        Err(_) => {
-            return FundamentalSnapshot {
-                symbol: upper,
-                ..Default::default()
-            }
-        }
-    };
-
-    let quote = match root
-        .get("FormattedQuoteResult")
-        .and_then(|r| r.get("FormattedQuote"))
-        .and_then(|arr| arr.as_array())
-        .and_then(|arr| arr.first())
-    {
-        Some(q) => q,
-        None => {
-            return FundamentalSnapshot {
-                symbol: upper,
-                ..Default::default()
-            }
-        }
-    };
-
+fn parse_cnbc_quote_to_snapshot(symbol: String, quote: &serde_json::Value) -> FundamentalSnapshot {
     let events = quote.get("EventData");
-
     FundamentalSnapshot {
-        symbol: upper,
+        symbol,
         name: parse_clean_str(quote.get("name")),
         security_subtype: parse_clean_str(quote.get("subType")),
         exchange: parse_clean_str(quote.get("exchange")),
@@ -756,6 +694,101 @@ pub async fn fetch_fundamental_snapshot(
         next_earnings_date: events.and_then(|e| parse_clean_str(e.get("next_earnings_date"))),
         div_ex_date: events.and_then(|e| parse_clean_str(e.get("div_ex_date"))),
     }
+}
+
+/// Batch-fetches real-time fundamental valuation, margin, ROE, leverage, dividend yield, and beta
+/// snapshots for up to 100 symbols in 25-symbol pipe-delimited chunks (only 1 HTTP request per 25 tickers).
+pub async fn fetch_batch_fundamental_snapshots(
+    client: &reqwest::Client,
+    symbols: &[String],
+) -> std::collections::HashMap<String, FundamentalSnapshot> {
+    let mut out = std::collections::HashMap::new();
+    let mut alias_to_orig: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    let mut query_syms: Vec<String> = Vec::new();
+
+    for raw in symbols {
+        let upper = sanitize_market_symbol(raw);
+        if upper.starts_with("STRESS-") || upper.ends_with("-USD") || upper.ends_with("USDT") {
+            continue;
+        }
+        let cnbc_sym = normalize_cnbc_equity_symbol(&upper);
+        let entry = alias_to_orig.entry(cnbc_sym.clone()).or_default();
+        if entry.is_empty() {
+            query_syms.push(cnbc_sym);
+        }
+        if !entry.contains(&upper) {
+            entry.push(upper);
+        }
+    }
+
+    for chunk in query_syms.chunks(25) {
+        let joined = percent_encode_param(&chunk.join("|"));
+        let url = format!(
+            "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols={joined}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1"
+        );
+        let resp = match client
+            .get(&url)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            )
+            .header("Accept", "application/json")
+            .timeout(StdDuration::from_secs(6))
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r,
+            _ => continue,
+        };
+        let root: serde_json::Value = match resp.json().await {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let fq = root
+            .get("FormattedQuoteResult")
+            .and_then(|r| r.get("FormattedQuote"));
+        let items: Vec<&serde_json::Value> = match fq {
+            Some(serde_json::Value::Array(arr)) => arr.iter().collect(),
+            Some(obj @ serde_json::Value::Object(_)) => vec![obj],
+            _ => Vec::new(),
+        };
+        for q in items {
+            let Some(q_sym) = parse_clean_str(q.get("symbol")).map(|s| s.to_uppercase()) else {
+                continue;
+            };
+            if let Some(origs) = alias_to_orig.get(&q_sym) {
+                for orig in origs {
+                    out.insert(orig.clone(), parse_cnbc_quote_to_snapshot(orig.clone(), q));
+                }
+            }
+            out.entry(q_sym.clone())
+                .or_insert_with(|| parse_cnbc_quote_to_snapshot(q_sym, q));
+        }
+    }
+
+    out
+}
+
+/// Fetches real-time fundamental valuation, margin, ROE, leverage, 52W range, exchange, and
+/// earnings/dividend calendar snapshot from CNBC's public REST quote service.
+pub async fn fetch_fundamental_snapshot(
+    client: &reqwest::Client,
+    symbol: &str,
+) -> FundamentalSnapshot {
+    let upper = sanitize_market_symbol(symbol);
+    if upper.starts_with("STRESS-") || upper.ends_with("-USD") || upper.ends_with("USDT") {
+        return FundamentalSnapshot {
+            symbol: upper,
+            ..Default::default()
+        };
+    }
+
+    let mut map = fetch_batch_fundamental_snapshots(client, std::slice::from_ref(&upper)).await;
+    map.remove(&upper).unwrap_or(FundamentalSnapshot {
+        symbol: upper,
+        ..Default::default()
+    })
 }
 
 /// Fetches recent live financial headlines & news catalysts for any symbol using live company name

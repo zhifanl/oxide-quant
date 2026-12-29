@@ -551,18 +551,32 @@ async function buildLiveMarketUniverse(): Promise<Record<string, unknown>> {
 
   const bySymbol = new Map<string, Record<string, unknown>>();
 
-  for (const c of secCompanies.slice(0, 180)) {
+  const classifiedEquities: Array<Record<string, unknown>> = [];
+  for (let idx = 0; idx < Math.min(650, secCompanies.length); idx++) {
+    const c = secCompanies[idx];
     const cls = classifyEquityOrEtfSector(c.name, false, false, c.exchange);
-    bySymbol.set(c.ticker, {
+    const tier =
+      idx < 45
+        ? "Mega-Cap"
+        : idx < 180
+        ? "Large-Cap"
+        : idx < 420
+        ? "Mid-Cap"
+        : "Emerging Cap";
+    const entry = {
       symbol: c.ticker,
       name: c.name,
       universe: c.exchange === "Nasdaq" ? "Nasdaq Listed" : "NYSE Listed",
-      issuer_or_industry: `${cls.sector_label} · CIK ${c.cik}`,
+      issuer_or_industry: `${tier} · ${cls.sector_label} · CIK ${c.cik}`,
+      market_tier: tier,
+      sec_rank: idx + 1,
       sector: cls.sector,
       sector_label: cls.sector_label,
       provider: "SEC EDGAR Live Registry + CNBC Feed",
       trading_days_per_year: 252.0,
-    });
+    };
+    classifiedEquities.push(entry);
+    bySymbol.set(c.ticker, entry);
   }
 
   const rawEtfCandidates: string[] = [];
@@ -685,14 +699,42 @@ async function buildLiveMarketUniverse(): Promise<Record<string, unknown>> {
     }
   }
 
+  const sampleStratifiedEquities = (startIdx: number, endIdx: number, targetCount: number) => {
+    const slice = classifiedEquities.slice(startIdx, endIdx);
+    const buckets = new Map<string, string[]>();
+    for (const item of slice) {
+      const key = String(item.sector || "listed_equity");
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key)!.push(String(item.symbol));
+    }
+    const queues = Array.from(buckets.values());
+    const picked: string[] = [];
+    let cursor = 0;
+    while (picked.length < targetCount && queues.some((q) => cursor < q.length)) {
+      for (const q of queues) {
+        if (cursor < q.length) {
+          picked.push(q[cursor]);
+          if (picked.length >= targetCount) break;
+        }
+      }
+      cursor++;
+    }
+    return picked;
+  };
+
   const instruments = Array.from(bySymbol.values());
-  const equitySymbols = secCompanies.slice(0, 30).map((c) => c.ticker);
+  const megaStratified = sampleStratifiedEquities(0, 45, 14);
+  const largeStratified = sampleStratifiedEquities(45, 190, 16);
+  const midStratified = sampleStratifiedEquities(190, 440, 12);
+  const specialistMidPool = sampleStratifiedEquities(45, 380, 44);
+  const emergingGrowthPool = sampleStratifiedEquities(280, 650, 46);
 
   const defaultWatchlist = Array.from(
     new Set([
       ...etfSymbols.slice(0, 2),
       ...bondCmdSymbols.slice(0, 1),
-      ...equitySymbols.slice(0, 5),
+      ...megaStratified.slice(0, 3),
+      ...largeStratified.slice(0, 2),
       ...fundSymbols.slice(0, 2),
       ...cryptoSymbols.slice(0, 2),
     ])
@@ -703,19 +745,46 @@ async function buildLiveMarketUniverse(): Promise<Record<string, unknown>> {
       ...etfSymbols.slice(0, 2),
       ...bondCmdSymbols.slice(0, 1),
       ...fundSymbols.slice(0, 1),
-      ...equitySymbols.slice(0, 2),
+      ...megaStratified.slice(0, 1),
+      ...largeStratified.slice(0, 1),
     ])
   )
     .filter(Boolean)
     .slice(0, 6);
 
-  const screenerSymbols = Array.from(
+  const broadMultiCapCohort = Array.from(
     new Set([
-      ...equitySymbols.slice(0, 18),
-      ...etfSymbols.slice(0, 7),
-      ...bondCmdSymbols.slice(0, 5),
-      ...fundSymbols.slice(0, 6),
+      ...megaStratified,
+      ...largeStratified,
+      ...midStratified,
+      ...etfSymbols.slice(0, 9),
+      ...bondCmdSymbols.slice(0, 6),
+      ...fundSymbols.slice(0, 7),
       ...cryptoSymbols.slice(0, 6),
+    ])
+  ).slice(0, 70);
+
+  const midCapSpecialistsCohort = Array.from(
+    new Set([
+      ...specialistMidPool,
+      ...etfSymbols.slice(3, 9),
+      ...fundSymbols.slice(0, 6),
+    ])
+  ).slice(0, 56);
+
+  const emergingGrowthCohort = Array.from(
+    new Set([
+      ...emergingGrowthPool,
+      ...etfSymbols.slice(0, 4),
+      ...cryptoSymbols.slice(0, 6),
+    ])
+  ).slice(0, 56);
+
+  const etfsFundsIncomeCohort = Array.from(
+    new Set([
+      ...etfSymbols.slice(0, 16),
+      ...bondCmdSymbols.slice(0, 12),
+      ...fundSymbols.slice(0, 14),
     ])
   ).slice(0, 42);
 
@@ -726,7 +795,13 @@ async function buildLiveMarketUniverse(): Promise<Record<string, unknown>> {
     instruments,
     default_watchlist: defaultWatchlist,
     default_portfolio: defaultPortfolio,
-    screener_symbols: screenerSymbols,
+    screener_symbols: broadMultiCapCohort,
+    screener_cohorts: {
+      broad_multi_cap: broadMultiCapCohort,
+      mid_cap_specialists: midCapSpecialistsCohort,
+      emerging_growth: emergingGrowthCohort,
+      etfs_funds_income: etfsFundsIncomeCohort,
+    },
   };
 
   universeCache = { ts: Date.now(), data: payload };
