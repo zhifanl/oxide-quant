@@ -19,9 +19,9 @@ OxideQuant compiles a single pure-Rust quantitative core across three execution 
 
 ---
 
-## 2. Four-Domain PR Review Rubric
+## 2. Five-Domain PR Review Rubric
 
-Every pull request must pass all four specialist review angles below (enforced automatically in CI by [`scripts/pr-review-agent.mjs`](./scripts/pr-review-agent.mjs) and `.github/workflows/pr-review-agent.yml`):
+Every pull request must pass all five specialist review angles below (enforced automatically in CI by [`scripts/pr-review-agent.mjs`](./scripts/pr-review-agent.mjs) and `.github/workflows/pr-review-agent.yml`):
 
 ### Agent Angle A — Quantitative Causality & Tri-Runtime Parity
 - **Zero Look-Ahead Bias**: Strategy signals computed at bar `t` close must **never** fill at bar `t` close. Entries and signal exits stage into the pending order book and fill at bar `t+1` open plus half-spread and square-root market impact.
@@ -48,6 +48,13 @@ Every pull request must pass all four specialist review angles below (enforced a
   - Keep unattended background Durable Object alarms throttled to `>= 120,000 ms` when `connected_websockets === 0`, keep scheduled cron heartbeat at `*/15 * * * *`, and auto-pause idle desks after `12 hours` without client activity.
   - Isolate PR preview deployments (`OXIDE_ENV === "preview"`) with `preview_<alias>_` desk prefixes and skip KV writes on previews so preview testing never consumes free daily KV write quotas or mutates production state.
 
+### Agent Angle E — Cross-Repo Mobile Companion Sync (`zhifanl/oxide-quant-mobile`)
+- **Backward-Compatible Edge API & Invite Token Auth**: `POST /api/invite/verify` must always return `invite_token` alongside `Set-Cookie`, and `isInviteCookieValid()` + `buildCorsHeaders()` must always accept **`X-Oxide-Invite-Token`** so native iOS/Android/Expo clients (`zhifanl/oxide-quant-mobile`) authenticate cleanly without relying on cross-origin cookies.
+- **Shared Supabase Schema Contract**: Never rename or break columns consumed by Mobile (`portfolio_lots.cost_basis_per_share`, `portfolio_lots.id uuid`, `synced_trades.dedupe_hash`, `synced_trades.account_label`, `user_watchlists.symbols`) or add new user-owned tables without updating Mobile's `ALL_USER_CLOUD_TABLES` in `src/utils/cloudMappers.ts`.
+- **Cross-Device Dedupe Hash Parity**: Preserve the 40-char SHA-256 hex digest formula in `web/src/services/brokerImporter.js` (`broker|account_label|executed_at|symbol|side|qty(6)|price(4)|fee(2)|currency#<occ>`) so importing the same broker CSV on Web and Mobile never duplicates rows.
+- **Native Mobile OAuth Redirects**: Preserve `oxidequant://auth/callback`, `oxidequant://**`, `exp://**`, and `http://localhost:8081/**` in `supabase/config.toml` (`additional_redirect_urls`).
+- **App Store Compliance (Apple Guideline 3.1.1)**: Any membership entitlements exposed to Mobile must be read-only server entitlements (sign-in only); never require Mobile to render external Stripe checkout links inside the native binary.
+
 ---
 
 ## 3. Required Pre-Merge Verification Commands
@@ -64,7 +71,7 @@ cargo test --workspace
 # 2. Build WebAssembly package and stage dist/
 bash ./scripts/build-wasm.sh
 
-# 3. Run Node unit test suites, check JS/MJS syntax, and run the 10-check Automated PR Review Agent
+# 3. Run Node unit test suites, check JS/MJS syntax, and run the 11-check Automated PR Review Agent
 npm test
 npm run check:syntax
 npm run review:agent

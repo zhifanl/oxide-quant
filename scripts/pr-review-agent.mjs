@@ -440,6 +440,36 @@ function walkFiles(relDir, filterFn) {
   );
 }
 
+// 11. Cross-Repo Mobile Companion Sync Contract (zhifanl/oxide-quant-mobile)
+{
+  const workerSrc = fs.readFileSync(path.join(ROOT, "cloudflare/worker.mjs"), "utf8");
+  const edgeSecSrc = fs.readFileSync(path.join(ROOT, "cloudflare/edgeSecurity.mjs"), "utf8");
+  const supaCfg = fs.readFileSync(path.join(ROOT, "supabase/config.toml"), "utf8");
+  const readmeSrc = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
+  const allSql = walkFiles("supabase/migrations", (f) => f.endsWith(".sql"))
+    .map((f) => fs.readFileSync(path.join(ROOT, f), "utf8"))
+    .join("\n");
+
+  const missing = [];
+  if (!edgeSecSrc.includes("X-Oxide-Invite-Token")) missing.push("edgeSecurity:X-Oxide-Invite-Token");
+  if (!workerSrc.includes("invite_token")) missing.push("worker:invite_token");
+  if (!supaCfg.includes("oxidequant://auth/callback")) missing.push("supabase/config.toml:oxidequant://auth/callback");
+  for (const col of ["cost_basis_per_share", "dedupe_hash", "account_label"]) {
+    if (!allSql.includes(col)) missing.push(`migrations:${col}`);
+  }
+  if (!readmeSrc.includes("zhifanl/oxide-quant-mobile")) missing.push("README:mobile-companion-link");
+
+  recordCheck(
+    "cross-repo-mobile-parity",
+    "Cross-Repo Sync",
+    "Mobile companion contract parity (invite token header, OAuth deep-link, shared SQL & README link)",
+    missing.length === 0,
+    missing.length === 0
+      ? "Verified X-Oxide-Invite-Token, invite_token, oxidequant:// callback, shared SQL columns & mobile README link"
+      : missing.join("; ")
+  );
+}
+
 const passedCount = checks.filter((c) => c.passed).length;
 const allPassed = passedCount === checks.length;
 

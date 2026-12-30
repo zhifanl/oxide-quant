@@ -15,7 +15,11 @@ additional_redirect_urls = [
   "https://oxide-quant.zhifanli2000.workers.dev/**",
   "https://zhifanl.github.io/oxide-quant/**",
   "http://127.0.0.1:3030/**",
-  "http://localhost:3030/**"
+  "http://localhost:3030/**",
+  "oxidequant://auth/callback",
+  "oxidequant://**",
+  "exp://**",
+  "http://localhost:8081/**"
 ]
 enable_signup = true
 enable_manual_linking = true
