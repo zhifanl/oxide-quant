@@ -88,7 +88,7 @@ export function buildCorsHeaders(request, env) {
   const headers = {
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers":
-      "Content-Type, Authorization, X-Oxide-Desk, X-Oxide-AI-Key, X-Turnstile-Token",
+      "Content-Type, Authorization, X-Oxide-Desk, X-Oxide-AI-Key, X-Oxide-Invite-Token, X-Turnstile-Token",
     "Access-Control-Expose-Headers":
       "X-Oxide-Colo, X-Oxide-Edge-Cache, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Retry-After",
     Vary: "Origin",
@@ -379,7 +379,12 @@ export function parseCookieHeader(headerVal, name) {
 }
 
 export async function isInviteCookieValid(request, env) {
-  const token = parseCookieHeader(request?.headers?.get("Cookie"), INVITE_COOKIE_NAME);
+  // Cookie for same-origin web; X-Oxide-Invite-Token for mobile/cross-origin
+  // clients that cannot rely on cookies. Same signed value, same HMAC check.
+  const token =
+    parseCookieHeader(request?.headers?.get("Cookie"), INVITE_COOKIE_NAME) ||
+    String(request?.headers?.get("X-Oxide-Invite-Token") || "").trim() ||
+    null;
   if (!token) return false;
   const parts = token.split(".");
   if (parts.length !== 3 || parts[0] !== "v1") return false;

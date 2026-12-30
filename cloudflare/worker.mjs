@@ -367,7 +367,7 @@ export default {
           cookieVal
         )}; Path=/; Max-Age=${INVITE_TTL_SEC}; HttpOnly; SameSite=Lax${isHttps ? "; Secure" : ""}`;
         return replyJson(
-          { unlocked: true },
+          { unlocked: true, invite_token: cookieVal },
           200,
           { "Cache-Control": "no-store", "Set-Cookie": setCookie, "X-Oxide-Colo": colo }
         );

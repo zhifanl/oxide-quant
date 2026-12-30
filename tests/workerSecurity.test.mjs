@@ -226,3 +226,16 @@ test("only health/invite/turnstile API paths are public", () => {
     assert.equal(isPublicApiPath(p), false, p);
   }
 });
+
+test("mobile invite token header verifies with same HMAC as cookie", async () => {
+  const env = { INVITE_CODE: "test-secret-code-99", INVITE_SIGNING_SECRET: "hmac-key-v1" };
+  const token = await createSignedInviteCookieValue(env, 3600);
+  const req = makeReq("https://example.com/api/validate", {
+    headers: { "X-Oxide-Invite-Token": token },
+  });
+  assert.equal(await isInviteCookieValid(req, env), true);
+  const bad = makeReq("https://example.com/api/validate", {
+    headers: { "X-Oxide-Invite-Token": token.slice(0, -2) + "00" },
+  });
+  assert.equal(await isInviteCookieValid(bad, env), false);
+});
