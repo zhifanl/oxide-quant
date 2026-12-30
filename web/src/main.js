@@ -18,10 +18,12 @@ import {
   pollServerBrokerStatus,
 } from "./services/engine.js";
 import { APP_BASE, state } from "./store.js";
+import { installEntityIconFallbackHandler } from "./utils/entityIcons.js";
 import { $ } from "./utils/format.js";
 import { applyLanguageToSubtree, initI18n } from "./utils/i18n.js";
 
 async function bootstrapApp() {
+  installEntityIconFallbackHandler(document);
   initI18n();
   initInviteGate();
   restoreSpaRedirectIfNeeded();

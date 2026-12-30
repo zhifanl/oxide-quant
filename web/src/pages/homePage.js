@@ -10,6 +10,7 @@ import {
   getInstrumentMeta,
 } from "../services/liveIntel.js";
 import { notifyStore, saveJsonStorage, state, subscribeStore } from "../store.js";
+import { renderInstitutionIconHtml, renderTickerIconHtml } from "../utils/entityIcons.js";
 import {
   $,
   escapeHtml,
@@ -346,7 +347,7 @@ export function createPageController({ navigateTo }) {
           return `
             <button type="button" class="macro-tile" data-inspect="${escapeHtml(b.inspect_symbol)}">
               <div class="macro-tile-head">
-                <strong>${escapeHtml(b.label)}</strong>
+                <span class="entity-cell" style="gap:6px;">${renderTickerIconHtml(b.inspect_symbol, { size: 18 })}<strong>${escapeHtml(b.label)}</strong></span>
                 <span class="mono-val">${escapeHtml(b.inspect_symbol)}</span>
               </div>
               <div class="macro-tile-price">${escapeHtml(fmtLast)}</div>
@@ -454,7 +455,7 @@ export function createPageController({ navigateTo }) {
             <button type="button" class="sector-heat-tile" style="background:${bg}" data-sector-sym="${escapeHtml(
             s.symbol
           )}">
-              <div class="sector-heat-sym"><span>${escapeHtml(s.symbol)} · ${fmtPrice(s.last)}</span>${rngTag}</div>
+              <div class="sector-heat-sym"><span class="entity-cell" style="gap:5px;">${renderTickerIconHtml(s.symbol, { size: 17, meta: { sector: "passive_etf" } })}<span>${escapeHtml(s.symbol)} · ${fmtPrice(s.last)}</span></span>${rngTag}</div>
               <div class="sector-heat-name-row">
                 <span class="sector-heat-name">${escapeHtml(s.name)}</span>
                 ${trendBadge}
@@ -548,7 +549,7 @@ export function createPageController({ navigateTo }) {
         }
         const tr = document.createElement("tr");
         tr.innerHTML = `
-          <td class="mono-val sticky-sym-col" style="font-weight:700">${escapeHtml(sym)}</td>
+          <td class="mono-val sticky-sym-col" style="font-weight:700"><span class="entity-cell">${renderTickerIconHtml(sym, { size: 24, meta })}<span>${escapeHtml(sym)}</span></span></td>
           <td>
             <div style="font-weight:500">${escapeHtml(q?.name || meta.name)}</div>
             <div style="font-size:10.5px;color:var(--text-muted)">${escapeHtml(meta.universe)}${
@@ -691,6 +692,7 @@ export function createPageController({ navigateTo }) {
             (ev) => `
             <div class="saved-wl-row" style="cursor:pointer;" data-cal-sym="${escapeHtml(ev.symbol)}">
               <div style="display:flex;align-items:center;gap:8px;">
+                ${renderTickerIconHtml(ev.symbol, { size: 18 })}
                 <strong class="mono-val">${escapeHtml(ev.symbol)}</strong>
                 <span class="badge ${ev.tone}">${escapeHtml(ev.kind)}</span>
               </div>
@@ -721,11 +723,14 @@ export function createPageController({ navigateTo }) {
       .map(
         (inst) => `
         <div class="saved-wl-row" style="cursor:pointer;" data-home-cik="${escapeHtml(inst.cik)}">
-          <div class="saved-wl-meta" style="min-width:0;">
-            <strong style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(inst.name)}</strong>
-            <span>${escapeHtml(inst.category_label || `CIK ${inst.cik}`)} · Filed ${escapeHtml(
+          <div class="entity-cell" style="flex:1;min-width:0;gap:9px;">
+            ${renderInstitutionIconHtml(inst, { size: 26 })}
+            <div class="saved-wl-meta" style="min-width:0;">
+              <strong style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(inst.name)}</strong>
+              <span>${escapeHtml(inst.category_label || `CIK ${inst.cik}`)} · Filed ${escapeHtml(
           inst.latest_filing_date || inst.filing_date || "Recent"
         )}</span>
+            </div>
           </div>
           <span class="badge">13F-HR</span>
         </div>`

@@ -9,6 +9,7 @@
     "cloudflare/marketData.mjs",
     "cloudflare/secEdgar.mjs",
     "web/src/store.js",
+    "web/src/utils/entityIcons.js",
     "web/src/utils/format.js",
     "web/src/utils/i18n.js",
     "web/src/services/brokerImporter.js",

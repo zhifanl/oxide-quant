@@ -4,6 +4,7 @@ import { renderAuthHeaderBadge } from "../services/cloudSync.js";
 import { sendBrokerControl, updateHeaderBrokerPill } from "../services/engine.js";
 import { fetchMarketPulse, fetchWatchlistQuotes, getInstrumentMeta } from "../services/liveIntel.js";
 import { notifyStore, saveJsonStorage, state, subscribeStore } from "../store.js";
+import { renderTickerIconHtml } from "../utils/entityIcons.js";
 import { $, escapeHtml, fmtPct, fmtPrice, showToast } from "../utils/format.js";
 
 export function recordRecentSymbol(symbol) {
@@ -199,6 +200,9 @@ function updateShellStickyOffset() {
 
 export function syncActiveSecurityChrome() {
   const meta = getInstrumentMeta(state.symbol);
+  if ($("trig-symbol-icon")) {
+    $("trig-symbol-icon").innerHTML = meta.symbol ? renderTickerIconHtml(meta.symbol, { size: 18, meta }) : "";
+  }
   if ($("trig-symbol")) $("trig-symbol").textContent = meta.symbol || "LIVE";
   if ($("trig-name")) $("trig-name").textContent = meta.name;
   renderWatchlistBar();
@@ -234,7 +238,7 @@ export function renderWatchlistBar() {
     btn.type = "button";
     btn.className = `watch-chip ${sym === state.symbol ? "active" : ""}`;
     btn.title = `${meta.name}${priceTitle} (${meta.universe})`;
-    btn.innerHTML = `<strong>${escapeHtml(sym)}</strong>${chgHtml}`;
+    btn.innerHTML = `${renderTickerIconHtml(sym, { size: 16, meta })}<strong>${escapeHtml(sym)}</strong>${chgHtml}`;
     btn.addEventListener("click", () => selectPrimarySymbol(sym));
     wrap.appendChild(btn);
   }

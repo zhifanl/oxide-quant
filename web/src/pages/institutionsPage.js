@@ -6,6 +6,7 @@ import {
   fetchInstitution13FReport,
 } from "../services/liveIntel.js";
 import { state, subscribeStore } from "../store.js";
+import { renderInstitutionIconHtml, renderTickerIconHtml } from "../utils/entityIcons.js";
 import {
   $,
   escapeHtml,
@@ -166,8 +167,13 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                     <span class="pill-tag mono-val" id="inst-13f-period-pill" hidden>—</span>
                     <span class="pill-tag positive" id="inst-13f-held-sym-pill" hidden>—</span>
                   </div>
-                  <h3 class="inst-filing-title" id="inst-13f-name">Select a fund on the left to inspect its latest 13F portfolio</h3>
-                  <div class="card-subtitle" id="inst-13f-submeta">—</div>
+                  <div class="inst-filing-title-wrap">
+                    <span id="inst-13f-hero-icon"></span>
+                    <div style="min-width:0;flex:1;">
+                      <h3 class="inst-filing-title" id="inst-13f-name">Select a fund on the left to inspect its latest 13F portfolio</h3>
+                      <div class="card-subtitle" id="inst-13f-submeta">—</div>
+                    </div>
+                  </div>
                 </div>
                 <div class="inst-filing-actions">
                   <button type="button" class="btn-outline compact" id="btn-pin-institution">
@@ -310,13 +316,18 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       const dateStr = item.latest_filing_date || `CIK ${item.cik}`;
       btn.title = `${item.name} (CIK ${item.cik})`;
       btn.innerHTML = `
-        <div class="inst-dir-name-row">
-          ${item.isPinned ? `<svg class="icon-12" style="flex-shrink:0;color:var(--accent-primary)"><use href="#ic-pin"></use></svg>` : ""}
-          <span class="inst-dir-name">${escapeHtml(item.name)}</span>
-        </div>
-        <div class="inst-dir-sub">
-          <span>${escapeHtml(styleTag)}</span>
-          <span class="mono-val">${escapeHtml(dateStr)}</span>
+        <div class="inst-dir-item-inner">
+          ${renderInstitutionIconHtml(item, { size: 28 })}
+          <div class="inst-dir-body">
+            <div class="inst-dir-name-row">
+              ${item.isPinned ? `<svg class="icon-12" style="flex-shrink:0;color:var(--accent-primary)"><use href="#ic-pin"></use></svg>` : ""}
+              <span class="inst-dir-name">${escapeHtml(item.name)}</span>
+            </div>
+            <div class="inst-dir-sub">
+              <span>${escapeHtml(styleTag)}</span>
+              <span class="mono-val">${escapeHtml(dateStr)}</span>
+            </div>
+          </div>
         </div>
       `;
       btn.addEventListener("click", () => load13F(item.cik));
@@ -435,6 +446,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     const trimmedCnt = holdings.filter((h) => h.qoq_action === "TRIMMED").length;
     const exitCnt = rep.exited_positions_count ?? (rep.exited_positions?.length || 0);
 
+    if ($("inst-13f-hero-icon")) {
+      $("inst-13f-hero-icon").innerHTML = renderInstitutionIconHtml(rep, { size: 38 });
+    }
     $("inst-13f-name").textContent = rep.institution_name;
 
     if ($("inst-13f-cat-pill")) {
@@ -566,8 +580,13 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           const tr = document.createElement("tr");
           tr.innerHTML = `
             <td class="sticky-sym-col">
-              <div class="mono-val" style="font-weight:700">${escapeHtml(sym)}</div>
-              <div class="inst-row-company">${escapeHtml(ex.name || ex.issuer_name || "—")}</div>
+              <div class="entity-cell">
+                ${renderTickerIconHtml(sym, { size: 24 })}
+                <div class="entity-cell-text">
+                  <div class="mono-val" style="font-weight:700">${escapeHtml(sym)}</div>
+                  <div class="inst-row-company">${escapeHtml(ex.name || ex.issuer_name || "—")}</div>
+                </div>
+              </div>
             </td>
             <td class="num-col">
               <div class="inst-weight-cell">
@@ -625,8 +644,13 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           const tr = document.createElement("tr");
           tr.innerHTML = `
             <td class="sticky-sym-col">
-              <div class="mono-val" style="font-weight:700">${escapeHtml(sym)}</div>
-              <div class="inst-row-company">${escapeHtml(op.name || op.issuer_name || "—")}</div>
+              <div class="entity-cell">
+                ${renderTickerIconHtml(sym, { size: 24 })}
+                <div class="entity-cell-text">
+                  <div class="mono-val" style="font-weight:700">${escapeHtml(sym)}</div>
+                  <div class="inst-row-company">${escapeHtml(op.name || op.issuer_name || "—")}</div>
+                </div>
+              </div>
             </td>
             <td class="num-col">
               <div class="inst-weight-cell">
@@ -697,8 +721,13 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       const tr = document.createElement("tr");
       tr.innerHTML = `
         <td class="sticky-sym-col">
-          <div class="mono-val" style="font-weight:700">${escapeHtml(sym)}</div>
-          <div class="inst-row-company">${escapeHtml(h.name || h.issuer_name || "—")}</div>
+          <div class="entity-cell">
+            ${renderTickerIconHtml(sym, { size: 24 })}
+            <div class="entity-cell-text">
+              <div class="mono-val" style="font-weight:700">${escapeHtml(sym)}</div>
+              <div class="inst-row-company">${escapeHtml(h.name || h.issuer_name || "—")}</div>
+            </div>
+          </div>
         </td>
         <td class="num-col">
           <div class="inst-weight-cell">

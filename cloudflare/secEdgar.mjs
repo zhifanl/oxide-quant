@@ -937,6 +937,34 @@ async function discoverLiveSuperstar13fFunds() {
   return { institutions: ordered, total13fIndexed };
 }
 
+export function extractWebsiteDomain(rawUrl) {
+  const s = String(rawUrl || "").trim().toLowerCase();
+  if (!s) return "";
+  const cleaned = s
+    .replace(/^https?:\/\//, "")
+    .replace(/^www\./, "")
+    .split(/[/?#]/)[0]
+    .trim();
+  return /^[a-z0-9][a-z0-9.-]{2,80}\.[a-z]{2,12}$/.test(cleaned) ? cleaned : "";
+}
+
+async function attachLiveSecInstitutionTickers(institutions, env) {
+  if (!Array.isArray(institutions) || !institutions.length) return institutions;
+  const secCompanies = await getLiveSecCompanies(env).catch(() => []);
+  if (!secCompanies.length) return institutions;
+  const byCik = new Map();
+  for (const c of secCompanies) {
+    if (c?.cik && c?.ticker && !byCik.has(c.cik)) {
+      byCik.set(c.cik, c.ticker);
+    }
+  }
+  return institutions.map((inst) => {
+    if (inst.ticker) return inst;
+    const t = byCik.get(inst.cik);
+    return t ? { ...inst, ticker: t } : inst;
+  });
+}
+
 export async function discoverEdge13fInstitutions(env, searchParams) {
   const q = (searchParams.get("q") || "").trim();
   const categoryId = (searchParams.get("category") || "superstar_funds").trim();
@@ -949,15 +977,16 @@ export async function discoverEdge13fInstitutions(env, searchParams) {
   if (!q && categoryId === "superstar_funds") {
     const { institutions, total13fIndexed } = await discoverLiveSuperstar13fFunds();
     if (institutions.length > 0) {
+      const enriched = await attachLiveSecInstitutionTickers(institutions.slice(0, 48), env);
       return {
         category: "superstar_funds",
         category_label: catSpec.label,
         categories: INSTITUTION_13F_CATEGORIES.map(({ id, label }) => ({ id, label })),
         page: 0,
         window_days: windowDays,
-        total_estimate: Math.max(total13fIndexed, institutions.length),
+        total_estimate: Math.max(total13fIndexed, enriched.length),
         has_more: false,
-        institutions: institutions.slice(0, 48),
+        institutions: enriched,
       };
     }
   }
@@ -977,6 +1006,24 @@ export async function discoverEdge13fInstitutions(env, searchParams) {
       const formType = idx >= 0 ? forms[idx] : "13F-HR";
       const city = sub?.addresses?.business?.city || "";
       const st = sub?.addresses?.business?.stateOrCountry || "";
+      const ticker =
+        Array.isArray(sub?.tickers) && sub.tickers[0] ? String(sub.tickers[0]).trim().toUpperCase() : "";
+      const websiteDomain = extractWebsiteDomain(sub?.website || sub?.investorWebsite);
+      const enrichedOne = await attachLiveSecInstitutionTickers(
+        [
+          {
+            cik,
+            name,
+            latest_filing_date: idx >= 0 ? dates[idx] : "",
+            form_type: formType,
+            category_label: inferInstitutionCategoryLabel(name, formType),
+            location: [city, st].filter(Boolean).join(", "),
+            ...(ticker ? { ticker } : {}),
+            ...(websiteDomain ? { website_domain: websiteDomain } : {}),
+          },
+        ],
+        env
+      );
       return {
         category: categoryId,
         category_label: catSpec.label,
@@ -985,16 +1032,7 @@ export async function discoverEdge13fInstitutions(env, searchParams) {
         window_days: windowDays,
         total_estimate: 1,
         has_more: false,
-        institutions: [
-          {
-            cik,
-            name,
-            latest_filing_date: idx >= 0 ? dates[idx] : "",
-            form_type: formType,
-            category_label: inferInstitutionCategoryLabel(name, formType),
-            location: [city, st].filter(Boolean).join(", "),
-          },
-        ],
+        institutions: enrichedOne,
       };
     }
     return {
@@ -1036,6 +1074,7 @@ export async function discoverEdge13fInstitutions(env, searchParams) {
           if (idx >= 0 && !seen.has(c.cik)) {
             seen.add(c.cik);
             const name = String(sub?.name || c.name);
+            const websiteDomain = extractWebsiteDomain(sub?.website || sub?.investorWebsite);
             results.push({
               cik: c.cik,
               name,
@@ -1045,6 +1084,8 @@ export async function discoverEdge13fInstitutions(env, searchParams) {
               location: [sub?.addresses?.business?.city, sub?.addresses?.business?.stateOrCountry]
                 .filter(Boolean)
                 .join(", "),
+              ...(c.ticker ? { ticker: c.ticker } : {}),
+              ...(websiteDomain ? { website_domain: websiteDomain } : {}),
               nameMatch: true,
             });
           }
@@ -1115,7 +1156,8 @@ export async function discoverEdge13fInstitutions(env, searchParams) {
   });
 
   const maxPerPage = 48;
-  const sliced = results.slice(0, maxPerPage).map(({ nameMatch, ...rest }) => rest);
+  const slicedRaw = results.slice(0, maxPerPage).map(({ nameMatch, ...rest }) => rest);
+  const sliced = await attachLiveSecInstitutionTickers(slicedRaw, env);
   const hasMore = results.length > maxPerPage || totalEstimate > (page + 1) * maxPerPage;
 
   return {
@@ -1683,10 +1725,17 @@ export async function fetchEdgeInstitution13F(env, rawCik, topLimit = 25) {
   }
 
   const accNoDash = accessionNumber.replace(/-/g, "");
+  const instTicker =
+    (Array.isArray(sub?.tickers) && sub.tickers[0] ? String(sub.tickers[0]).trim().toUpperCase() : "") ||
+    secCompanies.find((c) => c?.cik === cik)?.ticker ||
+    "";
+  const instWebsiteDomain = extractWebsiteDomain(sub?.website || sub?.investorWebsite);
   return {
     cik,
     institution_name: institutionName,
     institution_category: inferInstitutionCategoryLabel(institutionName, formType),
+    ...(instTicker ? { ticker: instTicker } : {}),
+    ...(instWebsiteDomain ? { website_domain: instWebsiteDomain } : {}),
     sic_description: sicDesc,
     location,
     form_type: formType,

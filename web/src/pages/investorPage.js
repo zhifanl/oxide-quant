@@ -32,6 +32,7 @@ import {
   fetchXbrlFinancials,
 } from "../services/liveIntel.js";
 import { notifyStore, saveJsonStorage, state, subscribeStore } from "../store.js";
+import { renderInstitutionIconHtml, renderTickerIconHtml } from "../utils/entityIcons.js";
 import {
   $,
   escapeHtml,
@@ -163,7 +164,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               <span class="pill-tag" id="inv-div-badge" hidden>Ex-Div: —</span>
               <span class="pill-tag mono-val" id="inv-analyst-hero-pill" hidden style="cursor:pointer;" title="Click to open Wall Street Analyst Price Targets &amp; Forecasts">Wall St Target: —</span>
             </div>
-            <div class="dossier-title-row">
+            <div class="dossier-title-row dossier-hero-title-wrap">
+              <span id="inv-hero-icon"></span>
               <h1 class="dossier-sym-title"><span id="inv-symbol">—</span> <span class="dossier-name-sub" id="inv-name">Discovering live market quote...</span></h1>
             </div>
             <div class="dossier-quote-row">
@@ -1475,9 +1477,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         const rowStyle = r.isTarget ? 'style="background:var(--bg-tonal);"' : "";
         return `
           <tr data-peer-sym="${escapeHtml(r.symbol)}" ${rowStyle}>
-            <td class="mono-val"><strong>${escapeHtml(r.symbol)}</strong>${
+            <td class="mono-val"><span class="entity-cell">${renderTickerIconHtml(r.symbol, { size: 22 })}<strong>${escapeHtml(r.symbol)}</strong>${
           r.isTarget ? ' <span class="badge badge-pass" style="margin-left:4px;">ACTIVE</span>' : ""
-        }</td>
+        }</span></td>
             <td>${escapeHtml(r.name || r.symbol)}</td>
             <td class="num-col mono-val">${px != null ? fmtPrice(px) : "—"}</td>
             <td class="num-col mono-val ${chg != null ? chgCls : ""}">${chg != null ? fmtPct(chg) : "—"}</td>
@@ -2243,7 +2245,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           .map(
             (h) => `
             <tr data-rev-cik="${escapeHtml(h.cik)}">
-              <td><strong>${escapeHtml(h.institution_name)}</strong><div style="font-size:10.5px;color:var(--text-muted)">CIK ${escapeHtml(h.cik)}${h.location ? ` · ${escapeHtml(h.location)}` : ""}</div></td>
+              <td><div class="entity-cell" style="gap:9px;">${renderInstitutionIconHtml({ cik: h.cik, name: h.institution_name, category_label: h.category, ticker: h.ticker }, { size: 26 })}<div class="entity-cell-text"><strong>${escapeHtml(h.institution_name)}</strong><div style="font-size:10.5px;color:var(--text-muted)">CIK ${escapeHtml(h.cik)}${h.location ? ` · ${escapeHtml(h.location)}` : ""}</div></div></div></td>
               <td><span class="pill-tag">${escapeHtml(h.category || "13F Manager")}</span></td>
               <td class="mono-val">${escapeHtml(h.filing_date || "—")}</td>
             </tr>`
@@ -2618,6 +2620,20 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       } else divEl.hidden = true;
     }
 
+    if ($("inv-hero-icon")) {
+      const heroSector =
+        d.security_kind === "Digital Asset"
+          ? "crypto_spot"
+          : d.security_kind === "Mutual Fund"
+          ? "mutual_fund"
+          : d.security_kind === "ETF"
+          ? "passive_etf"
+          : "";
+      $("inv-hero-icon").innerHTML = renderTickerIconHtml(d.symbol, {
+        size: 40,
+        meta: { sector: heroSector },
+      });
+    }
     $("inv-symbol").textContent = d.symbol;
     $("inv-name").textContent = d.name;
     $("inv-last-price").textContent = fmtPrice(d.last_price);

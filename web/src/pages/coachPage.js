@@ -14,6 +14,7 @@ import {
 } from "../services/cloudSync.js";
 import { executeTradingPsychologyAnalysis } from "../services/engine.js";
 import { state, subscribeStore } from "../store.js";
+import { renderTickerIconHtml } from "../utils/entityIcons.js";
 import {
   $,
   escapeHtml,
@@ -714,7 +715,7 @@ export function createPageController({ navigateTo }) {
         })
         .join(" ");
       tr.innerHTML = `
-        <td class="mono-val" style="font-weight:700">${escapeHtml(t.symbol)}</td>
+        <td class="mono-val" style="font-weight:700"><span class="entity-cell">${renderTickerIconHtml(t.symbol, { size: 22 })}<span>${escapeHtml(t.symbol)}</span></span></td>
         <td><span style="font-size:11.5px">${escapeHtml(t.broker)}</span><span style="display:block;font-size:10.5px;color:var(--text-muted)">${escapeHtml(t.account_label)}</span></td>
         <td class="mono-val" style="font-size:11.5px">${escapeHtml(t.entry_date)} -> ${escapeHtml(t.exit_date)}</td>
         <td class="num-col mono-val">${t.hold_days.toFixed(1)}d</td>

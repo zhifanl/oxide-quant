@@ -6028,6 +6028,132 @@ html[data-theme="light"] .hero-with-coach-art::after {
   padding: 14px;
 }
 
+/* ==========================================================================
+   UNIFIED ENTITY ICON SYSTEM (Companies, ETFs, Mutual Funds, Crypto & 13F)
+   ========================================================================== */
+.entity-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  overflow: hidden;
+  background: var(--ei-bg, rgba(122, 167, 247, 0.16));
+  border: 1px solid var(--ei-border, rgba(122, 167, 247, 0.34));
+  color: var(--ei-fg, #7aa7f7);
+  user-select: none;
+  vertical-align: middle;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.entity-icon-squircle {
+  border-radius: 26%;
+}
+
+.entity-icon-circle {
+  border-radius: 50%;
+}
+
+.entity-icon-shield {
+  border-radius: 28% 28% 42% 42%;
+}
+
+.entity-icon-mono {
+  font-family: var(--font-mono);
+  font-size: var(--ei-font, 10px);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  text-transform: uppercase;
+  transition: opacity 0.15s ease;
+}
+
+.entity-icon-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  padding: 12%;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+  pointer-events: none;
+}
+
+.entity-icon-circle .entity-icon-img {
+  padding: 6%;
+}
+
+.entity-icon.is-loaded {
+  background: #ffffff;
+  border-color: rgba(148, 163, 184, 0.36);
+  box-shadow: 0 1px 2px rgba(2, 6, 23, 0.16);
+}
+
+[data-theme="light"] .entity-icon.is-loaded {
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+.entity-icon.is-loaded .entity-icon-mono {
+  opacity: 0;
+}
+
+.entity-icon.is-loaded .entity-icon-img {
+  opacity: 1;
+}
+
+.entity-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  vertical-align: middle;
+}
+
+.entity-cell-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.2;
+}
+
+.dossier-hero-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.inst-dir-item-inner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+.inst-dir-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.inst-filing-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.trig-icon-slot {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
 @media print {
   .mobile-bottom-nav,
   .mobile-more-sheet,

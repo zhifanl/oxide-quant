@@ -16,6 +16,7 @@ import {
 } from "../services/engine.js";
 import { fetchWatchlistQuotes, getInstrumentMeta } from "../services/liveIntel.js";
 import { ALLOC_LABELS, saveJsonStorage, state, subscribeStore } from "../store.js";
+import { renderTickerIconHtml } from "../utils/entityIcons.js";
 import {
   $,
   escapeHtml,
@@ -993,7 +994,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         const actionTxt = deltaUsd > 10 ? "BUY" : deltaUsd < -10 ? "SELL" : "HOLD";
         return `
           <tr>
-            <td class="mono-val" style="font-weight:700">${escapeHtml(a.symbol)}</td>
+            <td class="mono-val" style="font-weight:700"><span class="entity-cell">${renderTickerIconHtml(a.symbol, { size: 22 })}<span>${escapeHtml(a.symbol)}</span></span></td>
             <td class="num-col mono-val">${px != null ? fmtPrice(px) : "—"}</td>
             <td class="num-col mono-val">${fmtUsd(curVal, 2)}</td>
             <td class="num-col mono-val" style="font-weight:600">${a.weight_pct.toFixed(1)}%</td>
@@ -1028,7 +1029,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         const riskHeavy = rPct > a.weight_pct + 8;
         return `
           <tr data-attr-sym="${escapeHtml(a.symbol)}">
-            <td class="mono-val" style="font-weight:600">${escapeHtml(a.symbol)}</td>
+            <td class="mono-val" style="font-weight:600"><span class="entity-cell">${renderTickerIconHtml(a.symbol, { size: 22 })}<span>${escapeHtml(a.symbol)}</span></span></td>
             <td><div>${escapeHtml(a.name)}</div><div style="font-size:10.5px;color:var(--text-muted)">${escapeHtml(a.sector_label)}</div></td>
             <td class="num-col">
               <div class="dual-weight-wrap">
@@ -1197,7 +1198,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           .map(
             (p) => `
             <tr data-hold-sym="${escapeHtml(p.symbol)}">
-              <td class="mono-val" style="font-weight:700">${escapeHtml(p.symbol)}</td>
+              <td class="mono-val" style="font-weight:700"><span class="entity-cell">${renderTickerIconHtml(p.symbol, { size: 24 })}<span>${escapeHtml(p.symbol)}</span></span></td>
               <td>${escapeHtml(p.name)}</td>
               <td class="num-col mono-val">${p.shares.toFixed(4)}</td>
               <td class="num-col mono-val">${fmtPrice(p.avgCost)}</td>
@@ -1226,7 +1227,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             (p) => `
             <div class="pc-verdict-card">
               <div class="pc-head">
-                <strong>${escapeHtml(p.symbol)} · Est. Harvestable Loss: <span class="negative">${fmtUsd(p.unrealUsd, 0)}</span></strong>
+                <span class="entity-cell">${renderTickerIconHtml(p.symbol, { size: 20 })}<strong>${escapeHtml(p.symbol)} · Est. Harvestable Loss: <span class="negative">${fmtUsd(p.unrealUsd, 0)}</span></strong></span>
                 <span class="badge ${p.washSaleRisk ? "badge-fail" : "badge-pass"}">${
               p.washSaleRisk ? "30D WASH-SALE RISK" : "CLEAN HARVEST"
             }</span>
@@ -1252,7 +1253,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           const tr = document.createElement("tr");
           tr.innerHTML = `
             <td class="mono-val">${escapeHtml(lot.trade_date || "")}</td>
-            <td class="mono-val" style="font-weight:700">${escapeHtml(lot.symbol)}</td>
+            <td class="mono-val" style="font-weight:700"><span class="entity-cell">${renderTickerIconHtml(lot.symbol, { size: 20 })}<span>${escapeHtml(lot.symbol)}</span></span></td>
             <td><span class="badge ${lot.side === "sell" ? "badge-fail" : "badge-pass"}">${escapeHtml(String(lot.side || "buy").toUpperCase())}</span></td>
             <td class="num-col mono-val">${Number(lot.shares).toFixed(4)}</td>
             <td class="num-col mono-val">${fmtPrice(Number(lot.cost_basis_per_share))}</td>

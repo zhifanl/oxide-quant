@@ -3,6 +3,7 @@ import { translateScreenerNaturalLanguage } from "../services/aiInsights.js";
 import { executeScreener } from "../services/engine.js";
 import { getInstrumentMeta } from "../services/liveIntel.js";
 import { state, subscribeStore } from "../store.js";
+import { renderTickerIconHtml } from "../utils/entityIcons.js";
 import { $, downloadFile, escapeHtml, fmtIsoDate, fmtPct, fmtPrice, showToast } from "../utils/format.js";
 
 const COLUMN_VIEWS = [
@@ -288,7 +289,7 @@ export function createPageController({ navigateTo }) {
       const tr = document.createElement("tr");
       tr.innerHTML = `
         <td class="mono-val sticky-sym-col" style="font-weight:700">
-          <span style="color:var(--text-muted);font-weight:500;font-size:10.5px;margin-right:5px;">#${idx + 1}</span>${escapeHtml(r.symbol)}
+          <span class="entity-cell"><span style="color:var(--text-muted);font-weight:500;font-size:10.5px;">#${idx + 1}</span>${renderTickerIconHtml(r.symbol, { size: 22, meta })}<span>${escapeHtml(r.symbol)}</span></span>
         </td>
         <td>
           <div style="font-weight:500">${escapeHtml(r.name)}</div>

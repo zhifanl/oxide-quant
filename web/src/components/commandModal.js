@@ -1,5 +1,6 @@
 import { searchLiveSymbols } from "../services/liveIntel.js";
 import { saveJsonStorage, state, subscribeStore } from "../store.js";
+import { renderTickerIconHtml } from "../utils/entityIcons.js";
 import { $, escapeHtml, showToast } from "../utils/format.js";
 import { addSymbolToPortfolio, selectPrimarySymbol, toggleWatchlistPin } from "./shell.js";
 
@@ -170,7 +171,10 @@ export function renderCommandResults() {
         const chip = document.createElement("button");
         chip.type = "button";
         chip.className = `sub-chip ${sym === state.symbol ? "active" : ""}`;
-        chip.textContent = sym;
+        chip.style.display = "inline-flex";
+        chip.style.alignItems = "center";
+        chip.style.gap = "5px";
+        chip.innerHTML = `${renderTickerIconHtml(sym, { size: 14 })}<span>${escapeHtml(sym)}</span>`;
         chip.addEventListener("click", async (ev) => {
           closeCommandModal();
           if (ev.shiftKey || state.commandTarget === "portfolio") {
@@ -252,6 +256,7 @@ export function renderCommandResults() {
     }">
         <svg class="icon-14"><use href="#ic-pin"></use></svg>
       </button>
+      ${renderTickerIconHtml(inst.symbol, { size: 26, meta: inst })}
       <div class="cmd-sym">${escapeHtml(inst.symbol)}</div>
       <div class="cmd-title">${escapeHtml(inst.name)}</div>
       <div class="cmd-tags">

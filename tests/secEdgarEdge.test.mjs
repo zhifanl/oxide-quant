@@ -6,6 +6,7 @@ import {
   classifyEquityOrEtfSector,
   decodeXmlEntities,
   discoverEdge13fInstitutions,
+  extractWebsiteDomain,
   extractXmlTag,
   fetchEdgeCompanyFilings,
   fetchEdgeInstitution13F,
@@ -105,6 +106,10 @@ test("secEdgar classifiers cover all institution categories, equity/ETF/fund sec
   assert.equal(extractXmlTag("<nameOfIssuer>Unclosed", "nameOfIssuer"), "");
   assert.equal(extractXmlTag("</ns:value><ns:value>500</ns:value>", "value"), "500");
   assert.equal(decodeXmlEntities("&lt;A &amp; &quot;B&quot; &#39;C&#39;&gt;"), `<A & "B" 'C'>`);
+  assert.equal(extractWebsiteDomain("https://www.BlackRock.com/us/individual"), "blackrock.com");
+  assert.equal(extractWebsiteDomain("http://berkshirehathaway.com"), "berkshirehathaway.com");
+  assert.equal(extractWebsiteDomain("invalid"), "");
+  assert.equal(extractWebsiteDomain(""), "");
 
   // parse13fXmlTable aggregates duplicate CUSIPs for both equities and options (CALL + PUT)
   const xml = `
