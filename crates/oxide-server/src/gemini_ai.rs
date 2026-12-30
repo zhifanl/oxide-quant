@@ -130,7 +130,7 @@ async fn discover_live_gemini_models(
         }
     }
 
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
     let models: Vec<DiscoveredGeminiModel> = scored.into_iter().take(12).map(|(_, m)| m).collect();
     if use_shared_cache && !models.is_empty() {
         if let Ok(val) = serde_json::to_value(&models) {

@@ -455,7 +455,7 @@ export default {
               market_sectors: 12,
               quant_strategies: 8,
               factor_disciplines: 10,
-              validation_invariants: 12,
+              validation_invariants: 16,
             },
           },
           200,

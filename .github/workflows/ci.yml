@@ -18,7 +18,7 @@ env:
 
 jobs:
   quality-and-tests:
-    name: Format, Clippy, 12-Point Invariant Tests & WASM Parity
+    name: Format, Clippy, 16-Point Invariant Tests & WASM Parity
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -44,13 +44,13 @@ jobs:
       - name: Lint workspace (clippy -D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run unit & 12-point quantitative invariant tests
+      - name: Run unit & 16-point quantitative invariant tests
         run: cargo test --workspace
 
       - name: Verify all Frontend & Cloudflare Worker ES modules
         run: npm run check:syntax
 
-      - name: Run headless CLI 8-strategy benchmark & 12-point audit on live market data
+      - name: Run headless CLI 8-strategy benchmark & 16-point audit on live market data
         run: cargo run -p oxide-server -- --cli --timeframe 1d --limit 400
 
       - name: Verify WebAssembly bundle build
