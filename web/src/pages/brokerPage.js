@@ -1,3 +1,4 @@
+import { markActivation } from "../components/activation.js";
 import { getLwc, tvThemeOptions } from "../charts/theme.js";
 import { openCommandModal } from "../components/commandModal.js";
 import { syncActiveSecurityChrome } from "../components/shell.js";
@@ -777,6 +778,7 @@ export function createPageController({ navigateTo }) {
 
   return {
     async mount(outlet) {
+      markActivation("paper");
       outlet.innerHTML = template();
       const LWC = getLwc();
       const pEl = $("tv-live-price-chart");

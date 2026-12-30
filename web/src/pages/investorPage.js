@@ -1,3 +1,4 @@
+import { markActivation } from "../components/activation.js";
 import { buildRouteHref } from "../router.js";
 import { attachRubberBandDragZoom, attachTwoFingerPinchZoom } from "../charts/gestures.js";
 import {
@@ -2694,6 +2695,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
   return {
     async mount(outlet) {
+      markActivation("dossier");
       outlet.innerHTML = template();
       const chartEl = $("tv-investor-chart");
       buildInvestorChart();

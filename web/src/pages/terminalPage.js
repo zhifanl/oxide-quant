@@ -1,3 +1,4 @@
+import { markActivation } from "../components/activation.js";
 import { createTerminalChartsManager } from "../charts/terminalCharts.js";
 import { applyColorblindMode } from "../charts/theme.js";
 import { mountAiBriefCard } from "../components/aiBriefCard.js";
@@ -474,6 +475,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
     $("lab-price-title").textContent = `${res.symbol} (${res.timeframe.toUpperCase()}) — ${res.strategy_name}`;
 
+    markActivation("audit");
     const badge = res.validation_badge;
     const badgeCard = $("validation-badge-card");
     if (badgeCard && badge) {

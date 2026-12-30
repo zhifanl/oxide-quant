@@ -70,6 +70,9 @@ fn embedded_src_module(rel: &str) -> Option<&'static str> {
         "components/commandModal.js" => {
             Some(include_str!("../../../web/src/components/commandModal.js"))
         }
+        "components/activation.js" => {
+            Some(include_str!("../../../web/src/components/activation.js"))
+        }
         "components/inviteGate.js" => {
             Some(include_str!("../../../web/src/components/inviteGate.js"))
         }
