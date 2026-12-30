@@ -294,7 +294,7 @@ export default {
           {
             status: "ok",
             engine: "cloudflare-edge-rust-wasm",
-            version: "6.8.9",
+            version: "6.9.0",
             edge_colo: colo,
             turnstile_sitekey: tsEnabled ? env.TURNSTILE_SITEKEY : null,
             capabilities: {
@@ -640,6 +640,15 @@ export default {
         const req = await readBoundedJson(request);
         return replyRawJson(
           wasm.wasm_analyze_trading_psychology_json(JSON.stringify(req)),
+          200,
+          { "X-Oxide-Colo": colo }
+        );
+      }
+
+      if (path === "/api/tax/canada" && request.method === "POST") {
+        const req = await readBoundedJson(request);
+        return replyRawJson(
+          wasm.wasm_build_canadian_tax_report_json(JSON.stringify(req)),
           200,
           { "X-Oxide-Colo": colo }
         );

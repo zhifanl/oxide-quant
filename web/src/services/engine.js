@@ -145,7 +145,7 @@ function getWasmWorker() {
   if (wasmWorkerBroken || typeof Worker === "undefined") return null;
   if (!wasmWorker) {
     try {
-      const workerUrl = new URL("../workers/wasmWorker.js?v=6.8.9", import.meta.url);
+      const workerUrl = new URL("../workers/wasmWorker.js?v=6.9.0", import.meta.url);
       wasmWorker = new Worker(workerUrl, { type: "module" });
       wasmWorker.onmessage = (ev) => {
         const { id, ok, result, error } = ev.data || {};
@@ -177,7 +177,7 @@ function getWasmWorker() {
 async function ensureBrowserWasm() {
   if (state.wasm) return state.wasm;
   if (!browserWasmPromise) {
-    const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.8.9", import.meta.url).href;
+    const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.9.0", import.meta.url).href;
     browserWasmPromise = import(wasmEntryUrl)
       .then(async (mod) => {
         await mod.default();
@@ -258,7 +258,7 @@ export async function initRuntimeEngine() {
     }
   } catch (_) {}
 
-  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.8.9", import.meta.url).href;
+  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.9.0", import.meta.url).href;
   const [wasmMod, liveUni] = await Promise.all([
     import(wasmEntryUrl),
     fetchLiveMarketUniverse(),
@@ -1146,5 +1146,116 @@ export async function executeTradingPsychologyAnalysis(
   }
   state.psychologyReport = report;
   notifyStore("psychology");
+  return report;
+}
+
+// ==================== CANADIAN TAX REPORT (ACB + SUPERFICIAL LOSS) ====================
+
+const BOC_FX_URL = "https://www.bankofcanada.ca/valet/observations/FXUSDCAD/json";
+const BOC_CACHE_PREFIX = "oxide_boc_usdcad_v1_";
+const BOC_CURRENT_YEAR_TTL_MS = 12 * 60 * 60 * 1000;
+
+function isoDay(raw) {
+  const s = String(raw || "").trim().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : "";
+}
+
+/**
+ * Bank of Canada daily average USD/CAD (CAD per 1 USD) for every calendar year
+ * touched by [startIso, endIso]. Past years are cached permanently in localStorage;
+ * the current year refreshes every 12 hours. Free, keyless, CORS-enabled.
+ */
+export async function fetchUsdCadRates(startIso, endIso, { fetchImpl = fetch, storage = globalThis.localStorage } = {}) {
+  const start = isoDay(startIso);
+  const end = isoDay(endIso);
+  if (!start || !end || start > end) return {};
+  const nowYear = new Date().getUTCFullYear();
+  const rates = {};
+  for (let y = Number(start.slice(0, 4)); y <= Number(end.slice(0, 4)); y++) {
+    const key = `${BOC_CACHE_PREFIX}${y}`;
+    let cached = null;
+    try {
+      cached = JSON.parse(storage?.getItem(key) || "null");
+    } catch (_) {
+      cached = null;
+    }
+    const fresh =
+      cached &&
+      cached.rates &&
+      (y < nowYear || Date.now() - Number(cached.fetched_at || 0) < BOC_CURRENT_YEAR_TTL_MS);
+    if (!fresh) {
+      const url = `${BOC_FX_URL}?start_date=${y}-01-01&end_date=${y}-12-31`;
+      try {
+        const resp = await fetchImpl(url);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const body = await resp.json();
+        const yearRates = {};
+        for (const o of body?.observations || []) {
+          const v = Number(o?.FXUSDCAD?.v);
+          if (o?.d && Number.isFinite(v) && v > 0) yearRates[o.d] = v;
+        }
+        cached = { fetched_at: Date.now(), rates: yearRates };
+        try {
+          storage?.setItem(key, JSON.stringify(cached));
+        } catch (_) {}
+      } catch (_) {
+        // Keep any stale cache rather than failing the whole report
+      }
+    }
+    Object.assign(rates, cached?.rates || {});
+  }
+  return rates;
+}
+
+export function buildTaxReportFills(fills) {
+  return (Array.isArray(fills) ? fills : []).map((f) => ({
+    id: String(f.id || ""),
+    broker: String(f.broker || ""),
+    account_label: String(f.account_label || "Personal"),
+    symbol: String(f.symbol || "").toUpperCase(),
+    side: String(f.side || "buy").toLowerCase(),
+    quantity: Number(f.quantity || 0),
+    price: Number(f.price || 0),
+    fee: Number(f.fee || 0),
+    currency: String(f.currency || "CAD").toUpperCase(),
+    executed_at: String(f.executed_at || ""),
+    emotion_tag: null,
+    notes: "",
+  }));
+}
+
+export async function executeCanadianTaxReport(fills, { taxYear = 0, accountTypes = {} } = {}) {
+  const cleanFills = buildTaxReportFills(fills);
+  const usdDays = cleanFills
+    .filter((f) => f.currency === "USD")
+    .map((f) => isoDay(f.executed_at))
+    .filter(Boolean)
+    .sort();
+  const today = new Date().toISOString().slice(0, 10);
+  let usdCadRates = {};
+  if (usdDays.length) {
+    const first = new Date(`${usdDays[0]}T00:00:00Z`);
+    first.setUTCDate(first.getUTCDate() - 10);
+    usdCadRates = await fetchUsdCadRates(first.toISOString().slice(0, 10), today);
+  }
+  const payload = {
+    fills: cleanFills,
+    tax_year: Number(taxYear) || 0,
+    usd_cad_rates: usdCadRates,
+    account_types: accountTypes || {},
+    as_of_date: today,
+  };
+  let report = null;
+  try {
+    report = await callBrowserWasmJson("wasm_build_canadian_tax_report_json", payload);
+  } catch (_) {
+    report = await fetchJson(`${ASSET_PREFIX}api/tax/canada`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  }
+  state.taxReport = report;
+  notifyStore("tax_report");
   return report;
 }

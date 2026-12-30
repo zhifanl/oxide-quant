@@ -8,7 +8,7 @@ let wasmInitPromise = null;
 
 async function getWasm() {
   if (!wasmInitPromise) {
-    wasmInitPromise = import("../../pkg/oxide_wasm.js?v=6.8.9").then(async (mod) => {
+    wasmInitPromise = import("../../pkg/oxide_wasm.js?v=6.9.0").then(async (mod) => {
       await mod.default();
       return mod;
     });
@@ -22,6 +22,7 @@ const ALLOWED_METHODS = new Set([
   "wasm_optimize_strategy_json",
   "wasm_run_portfolio_json",
   "wasm_analyze_trading_psychology_json",
+  "wasm_build_canadian_tax_report_json",
   "wasm_build_investor_dossier_json",
   "wasm_run_screener_json",
   "wasm_run_comparator_json",

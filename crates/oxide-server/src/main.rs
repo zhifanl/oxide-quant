@@ -424,6 +424,7 @@ pub fn build_app_router(app_state: AppState) -> Router {
         .route("/api/income/drip", post(api_income_drip))
         .route("/api/compare/tickers", post(api_compare_tickers))
         .route("/api/psychology/analyze", post(api_psychology_analyze))
+        .route("/api/tax/canada", post(api_tax_canada))
         .route(
             "/api/disciplines/portfolio",
             post(api_portfolio_disciplines),
@@ -1219,6 +1220,21 @@ async fn api_psychology_analyze(
     Json(report)
 }
 
+async fn api_tax_canada(
+    Json(req): Json<oxide_core::tax_canada::CanadianTaxReportRequest>,
+) -> Json<oxide_core::tax_canada::CanadianTaxReport> {
+    let report = tokio::task::spawn_blocking(move || {
+        oxide_core::tax_canada::build_canadian_tax_report(&req)
+    })
+    .await
+    .unwrap_or_else(|_| {
+        oxide_core::tax_canada::build_canadian_tax_report(
+            &oxide_core::tax_canada::CanadianTaxReportRequest::default(),
+        )
+    });
+    Json(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1326,5 +1342,25 @@ mod tests {
             .headers()
             .get("access-control-allow-origin")
             .is_none());
+
+        // 6. Canadian tax ACB + superficial-loss endpoint computes pooled CAD report
+        let tax_resp = client
+            .post(format!("{base}/api/tax/canada"))
+            .json(&serde_json::json!({
+                "fills": [
+                    { "account_label": "Personal", "symbol": "RY.TO", "side": "buy", "quantity": 100.0, "price": 100.0, "currency": "CAD", "executed_at": "2026-01-05" },
+                    { "account_label": "Margin", "symbol": "RY.TO", "side": "buy", "quantity": 100.0, "price": 120.0, "currency": "CAD", "executed_at": "2026-02-05" },
+                    { "account_label": "Personal", "symbol": "RY.TO", "side": "sell", "quantity": 50.0, "price": 130.0, "currency": "CAD", "executed_at": "2026-06-01" }
+                ],
+                "as_of_date": "2026-12-30"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(tax_resp.status(), StatusCode::OK);
+        let tax_body: serde_json::Value = tax_resp.json().await.unwrap();
+        assert_eq!(tax_body["tax_year"], 2026);
+        assert_eq!(tax_body["summary"]["net_capital_gain_cad"], 1000.0);
+        assert_eq!(tax_body["summary"]["taxable_capital_gain_cad"], 500.0);
     }
 }

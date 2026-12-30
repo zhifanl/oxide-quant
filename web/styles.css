@@ -6565,3 +6565,23 @@ textarea.text-input {
 .dossier-hero > * {
   min-width: 0;
 }
+
+.tax-disclaimer {
+  border-color: rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.08);
+  font-size: 12.5px;
+}
+
+.quant-table tbody tr.tax-row-review {
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.quant-table tbody tr.tax-row-review:hover {
+  background: rgba(245, 158, 11, 0.14);
+}
+
+#coach-tax-panel .kpi-sub {
+  white-space: normal;
+  overflow: visible;
+  line-height: 1.35;
+}

@@ -16,6 +16,7 @@ use oxide_core::{
     psychology::{analyze_trading_psychology, PsychologyAnalysisRequest},
     screener::run_multi_factor_screener,
     stress_scenarios::{default_seed_for, generate_stress_scenario_candles},
+    tax_canada::{build_canadian_tax_report, CanadianTaxReportRequest},
     types::{
         Candle, ExecutionRiskConfig, LiveFeedMode, OpenPosition, PendingOrder, StrategyId,
         StrategyParameters, TradeRecord,
@@ -333,6 +334,13 @@ fn core_analyze_trading_psychology_json(request_json: &str) -> Result<String, St
     serde_json::to_string(&report).map_err(|e| e.to_string())
 }
 
+fn core_build_canadian_tax_report_json(request_json: &str) -> Result<String, String> {
+    let req: CanadianTaxReportRequest = serde_json::from_str(request_json)
+        .map_err(|e| format!("Invalid tax report payload: {e}"))?;
+    let report = build_canadian_tax_report(&req);
+    serde_json::to_string(&report).map_err(|e| e.to_string())
+}
+
 fn core_compute_drip_json(request_json: &str) -> Result<String, String> {
     let req: DripProjectionRequest =
         serde_json::from_str(request_json).map_err(|e| format!("Invalid DRIP payload: {e}"))?;
@@ -390,6 +398,11 @@ pub fn wasm_compute_dcf_json(request_json: &str) -> Result<String, JsValue> {
 #[wasm_bindgen]
 pub fn wasm_analyze_trading_psychology_json(request_json: &str) -> Result<String, JsValue> {
     core_analyze_trading_psychology_json(request_json).map_err(|e| JsValue::from_str(&e))
+}
+
+#[wasm_bindgen]
+pub fn wasm_build_canadian_tax_report_json(request_json: &str) -> Result<String, JsValue> {
+    core_build_canadian_tax_report_json(request_json).map_err(|e| JsValue::from_str(&e))
 }
 
 #[wasm_bindgen]
@@ -764,6 +777,22 @@ mod tests {
                 .unwrap();
         assert_eq!(psych_out["lot_method"], "acb");
         assert_eq!(psych_out["summary"]["closed_round_trips"], 1);
+
+        let tax_payload = serde_json::json!({
+            "fills": [
+                { "account_label": "Personal", "symbol": "RY.TO", "side": "buy", "quantity": 10.0, "price": 100.0, "currency": "CAD", "executed_at": "2026-01-05" },
+                { "account_label": "Personal", "symbol": "RY.TO", "side": "sell", "quantity": 10.0, "price": 110.0, "currency": "CAD", "executed_at": "2026-03-05" }
+            ],
+            "as_of_date": "2026-12-30"
+        })
+        .to_string();
+        let tax_out: serde_json::Value =
+            serde_json::from_str(&core_build_canadian_tax_report_json(&tax_payload).unwrap())
+                .unwrap();
+        assert_eq!(tax_out["tax_year"], 2026);
+        assert_eq!(tax_out["summary"]["net_capital_gain_cad"], 100.0);
+        assert!(wasm_build_canadian_tax_report_json(&tax_payload).is_ok());
+        assert!(core_build_canadian_tax_report_json("{bad").is_err());
 
         // Zero seed triggers default_seed_for fallback
         let default_seed_stress: Vec<Candle> = serde_json::from_str(

@@ -745,6 +745,7 @@ const ZH_EXACT = new Map([
   ["Import Broker CSV", "导入券商 CSV"],
   ["Psychology Audit & AI Coach", "心理诊断与 AI 教练"],
   ["Audited Trade Ledger & Emotions", "交易审计台账与情绪标签"],
+  ["Tax Report (ACB & Superficial Loss)", "税务报告（ACB 与表面亏损）"],
   ["GET STARTED IN 30 SECONDS — ZERO PASSWORDS REQUIRED", "30 秒快速开始 — 无需提供任何券商密码"],
   ["Drop Your Official Wealthsimple or Brokerage Activity CSV", "上传 Wealthsimple 或其他券商官方交易账单 CSV"],
   [

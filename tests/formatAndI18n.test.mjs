@@ -606,6 +606,7 @@ test("i18n translates exact phrases, dynamic callback patterns, t(), and lossles
     translatePhrase("Last trade on file is 45 days old. A fresh monthly export keeps your ACB and bias audits current."),
     "已导入的最新交易是 45 天前。每月导出一次，可以让 ACB 成本和行为审计保持最新。"
   );
+  assert.equal(translatePhrase("Tax Report (ACB & Superficial Loss)"), "税务报告（ACB 与表面亏损）");
   assert.equal(translatePhrase("NVDA"), "NVDA");
   assert.equal(translatePhrase("BRK.B"), "BRK.B");
 

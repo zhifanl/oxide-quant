@@ -332,6 +332,7 @@ test("tiered API rate limiter and invite brute-force lockout enforce windows and
     "/api/valuation/dcf",
     "/api/income/drip",
     "/api/psychology/analyze",
+    "/api/tax/canada",
     "/api/disciplines/portfolio",
     "/api/masters/portfolio",
   ]) {

@@ -13,6 +13,7 @@ pub mod psychology;
 pub mod screener;
 pub mod strategies;
 pub mod stress_scenarios;
+pub mod tax_canada;
 pub mod types;
 pub mod validation;
 pub mod valuation;
