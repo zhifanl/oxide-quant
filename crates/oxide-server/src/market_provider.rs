@@ -882,6 +882,35 @@ pub async fn fetch_live_quote_detail(client: &reqwest::Client, symbol: &str) -> 
     }
 
     if infer_sector_for_symbol(&upper) == AssetSector::CryptoSpot {
+        let pair = to_binance_pair(&upper);
+        let bn_url = format!("https://data-api.binance.vision/api/v3/ticker/24hr?symbol={pair}");
+        if let Ok(resp) = client
+            .get(&bn_url)
+            .timeout(StdDuration::from_secs(4))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(v) = resp.json::<serde_json::Value>().await {
+                    if let Some(last) = parse_clean_f64(v.get("lastPrice")).filter(|p| *p > 0.0) {
+                        out.available = true;
+                        out.last = Some(last);
+                        out.change = parse_clean_f64(v.get("priceChange"));
+                        out.change_pct = parse_clean_f64(v.get("priceChangePercent"));
+                        out.open = parse_clean_f64(v.get("openPrice"));
+                        out.high = parse_clean_f64(v.get("highPrice"));
+                        out.low = parse_clean_f64(v.get("lowPrice"));
+                        out.prev_close = parse_clean_f64(v.get("prevClosePrice"));
+                        out.volume = parse_clean_f64(v.get("volume"));
+                        out.market_status = Some("LIVE_24_7".to_string());
+                        out.last_time = Some(Utc::now().to_rfc3339());
+                        out.source = Some("Binance Spot".to_string());
+                        return out;
+                    }
+                }
+            }
+        }
+
         let cb_url = format!("https://api.exchange.coinbase.com/products/{upper}/ticker");
         if let Ok(resp) = client
             .get(&cb_url)

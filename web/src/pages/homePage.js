@@ -115,6 +115,10 @@ export function createPageController({ navigateTo }) {
   let unsubStore = null;
   let loadingPulse = false;
   let autoRetriedSectors = false;
+  let wlPollTimer = null;
+  let wlPollStopped = false;
+  let onVisChange = null;
+  const prevWlPrices = new Map();
 
   function template() {
     const savedWls = state.savedWatchlists || [];
@@ -229,6 +233,10 @@ export function createPageController({ navigateTo }) {
                 <span class="card-subtitle">Real-time quotes, extended hours, forward multiples &amp; 52-week range — click any ticker for full dossier</span>
               </div>
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span class="live-ticker-pill" id="home-wl-live-pill" data-state="live" style="cursor:default;">
+                  <span class="live-pulse-dot" id="home-wl-live-dot" data-state="live" aria-hidden="true"></span>
+                  <span id="home-wl-live-label">Live</span>
+                </span>
                 ${
                   savedWls.length
                     ? `<select id="home-wl-select" class="select-input" style="height:28px;">
@@ -529,6 +537,15 @@ export function createPageController({ navigateTo }) {
                 q.extended_type || "Ext"
               )}: ${fmtPrice(q.extended_last)} (${fmtPct(q.extended_change_pct)})</div>`
             : "";
+        const prevPx = prevWlPrices.get(sym);
+        const curPx = q?.last != null && Number.isFinite(Number(q.last)) ? Number(q.last) : null;
+        let tickCls = "";
+        if (curPx != null) {
+          if (prevPx != null && Math.abs(curPx - prevPx) > 1e-8) {
+            tickCls = curPx > prevPx ? "wl-tick-up" : "wl-tick-down";
+          }
+          prevWlPrices.set(sym, curPx);
+        }
         const tr = document.createElement("tr");
         tr.innerHTML = `
           <td class="mono-val sticky-sym-col" style="font-weight:700">${escapeHtml(sym)}</td>
@@ -539,7 +556,7 @@ export function createPageController({ navigateTo }) {
         }</div>
           </td>
           <td class="num-col">
-            <div>${q?.last != null ? fmtPrice(q.last) : "—"}</div>
+            <div class="mono-val ${tickCls}">${curPx != null ? fmtPrice(curPx) : "—"}</div>
             ${extBadge}
           </td>
           <td class="num-col ${q?.change_pct != null ? chgCls : ""}" style="font-weight:600">${
@@ -828,10 +845,96 @@ export function createPageController({ navigateTo }) {
         showToast(`Switched Watchlist to ${found.name}`);
       });
 
+      function syncHomeLivePill(statusRaw, updatedNow = false) {
+        const pill = $("home-wl-live-pill");
+        const dot = $("home-wl-live-dot");
+        const lbl = $("home-wl-live-label");
+        if (!pill || !dot || !lbl) return;
+        const st = String(statusRaw || state.marketStatus || state.marketPulse?.market_status || "").toUpperCase();
+        const tm = updatedNow
+          ? new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })
+          : "";
+        let dotState = "live";
+        let txt = tm ? `Live · ${tm}` : "Live";
+        if (st === "REG_MKT" || st === "OPEN") {
+          dotState = "open";
+          txt = tm ? `Live · ${tm}` : "Live";
+        } else if (st.includes("PRE")) {
+          dotState = "extended";
+          txt = tm ? `Pre-Market · ${tm}` : "Pre-Market";
+        } else if (st.includes("POST") || st.includes("AFTER")) {
+          dotState = "extended";
+          txt = tm ? `After-Hours · ${tm}` : "After-Hours";
+        } else if (st === "CLOSED") {
+          dotState = "closed";
+          txt = "Market Closed";
+        }
+        pill.dataset.state = dotState;
+        dot.dataset.state = dotState;
+        lbl.textContent = txt;
+      }
+
+      function scheduleWatchlistTick() {
+        if (wlPollStopped) return;
+        if (wlPollTimer) {
+          clearTimeout(wlPollTimer);
+          wlPollTimer = null;
+        }
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+        const st = String(state.marketStatus || state.marketPulse?.market_status || "").toUpperCase();
+        const hasCrypto = (state.watchlist || []).some((s) => /-USD$/i.test(s));
+        let delayMs = 15_000;
+        if (st === "REG_MKT" || st === "OPEN") delayMs = 15_000;
+        else if (st.includes("PRE") || st.includes("POST") || st.includes("AFTER")) delayMs = 30_000;
+        else if (st === "CLOSED" && !hasCrypto) {
+          syncHomeLivePill("CLOSED", false);
+          return;
+        } else {
+          delayMs = 30_000;
+        }
+        wlPollTimer = setTimeout(async () => {
+          wlPollTimer = null;
+          if (wlPollStopped || (typeof document !== "undefined" && document.visibilityState === "hidden")) {
+            return;
+          }
+          const syms = (state.watchlist || []).slice(0, 25);
+          if (syms.length) {
+            await fetchWatchlistQuotes(syms, false).catch(() => {});
+            syncHomeLivePill(state.marketStatus, true);
+          }
+          scheduleWatchlistTick();
+        }, delayMs);
+      }
+
+      onVisChange = () => {
+        if (wlPollStopped) return;
+        if (document.visibilityState === "visible") {
+          const syms = (state.watchlist || []).slice(0, 25);
+          if (syms.length) {
+            fetchWatchlistQuotes(syms, false)
+              .then(() => syncHomeLivePill(state.marketStatus, true))
+              .catch(() => {});
+          }
+          scheduleWatchlistTick();
+        } else if (wlPollTimer) {
+          clearTimeout(wlPollTimer);
+          wlPollTimer = null;
+        }
+      };
+      document.addEventListener("visibilitychange", onVisChange);
+
       unsubStore = subscribeStore((topic) => {
-        if (topic === "market_pulse") renderPulse();
+        if (topic === "market_pulse") {
+          renderPulse();
+          syncHomeLivePill(state.marketStatus || state.marketPulse?.market_status, false);
+          scheduleWatchlistTick();
+        }
         if (topic === "watchlist" || topic === "watchlist_quotes" || topic === "portfolio_lots") {
           renderWatchlistAndCatalysts();
+          syncHomeLivePill(state.marketStatus, true);
+        }
+        if (topic === "invite_unlocked") {
+          refreshAll(true).then(() => scheduleWatchlistTick());
         }
       });
 
@@ -839,9 +942,20 @@ export function createPageController({ navigateTo }) {
       renderWatchlistAndCatalysts();
       render13fPulse();
       await refreshAll(false);
+      syncHomeLivePill(state.marketStatus || state.marketPulse?.market_status, true);
+      scheduleWatchlistTick();
     },
 
     unmount() {
+      wlPollStopped = true;
+      if (wlPollTimer) {
+        clearTimeout(wlPollTimer);
+        wlPollTimer = null;
+      }
+      if (onVisChange) {
+        document.removeEventListener("visibilitychange", onVisChange);
+        onVisChange = null;
+      }
       if (unsubStore) unsubStore();
     },
   };

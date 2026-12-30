@@ -3280,6 +3280,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         if (topic === "watchlist" && $("inv-pin-label")) {
           $("inv-pin-label").textContent = state.watchlist.includes(state.symbol) ? "Pinned" : "Pin Watchlist";
         }
+        if (topic === "invite_unlocked") {
+          startLiveTickerForActiveSymbol();
+        }
       });
 
       if (state.investorDossier?.symbol === state.symbol) {

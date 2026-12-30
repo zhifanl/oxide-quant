@@ -2,6 +2,7 @@ export const SUPABASE_URL = "https://ocelzaeagahhwmreothi.supabase.co";
 export const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_TKJzWZz4-zj-gJlORJLEcA_nPpWbArB";
 export const LIVE_INTEL_URL = `${SUPABASE_URL}/functions/v1/live-intel`;
 export const CLOUDFLARE_EDGE_API_BASE = "https://oxide-quant.zhifanli2000.workers.dev";
+export const EDGE_INVITE_TOKEN_KEY = "oxide_edge_invite_token_v1";
 
 const HAS_WINDOW = typeof window !== "undefined";
 const HAS_STORAGE = typeof localStorage !== "undefined";
@@ -14,6 +15,42 @@ function safeGetStorage(key, fallback = null) {
   } catch (_) {
     return fallback;
   }
+}
+
+export function getEdgeInviteToken() {
+  return String(safeGetStorage(EDGE_INVITE_TOKEN_KEY, "") || "").trim();
+}
+
+export function setEdgeInviteToken(token) {
+  if (!HAS_STORAGE) return;
+  try {
+    if (token && String(token).trim()) {
+      localStorage.setItem(EDGE_INVITE_TOKEN_KEY, String(token).trim());
+    } else {
+      localStorage.removeItem(EDGE_INVITE_TOKEN_KEY);
+    }
+  } catch (_) {}
+}
+
+export function getEdgeAuthHeaders(url = "") {
+  const isEdgeCrossOrigin = String(url || "").startsWith(CLOUDFLARE_EDGE_API_BASE);
+  if (!isEdgeCrossOrigin) return {};
+  const tok = getEdgeInviteToken();
+  return tok ? { "X-Oxide-Invite-Token": tok } : {};
+}
+
+export function edgeFetch(url, init = {}) {
+  const isCross = /^https?:\/\//i.test(String(url || ""));
+  const authHeaders = getEdgeAuthHeaders(url);
+  const mergedHeaders =
+    Object.keys(authHeaders).length > 0 || init.headers
+      ? { ...(init.headers || {}), ...authHeaders }
+      : undefined;
+  return fetch(url, {
+    ...init,
+    credentials: init.credentials ?? (isCross ? "omit" : "same-origin"),
+    ...(mergedHeaders ? { headers: mergedHeaders } : {}),
+  });
 }
 
 export const IS_GH_PAGES =

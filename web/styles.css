@@ -353,6 +353,38 @@ a:hover {
   background-color: var(--neg-soft);
 }
 
+@keyframes wlFlashUp {
+  0% {
+    background-color: var(--pos-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes wlFlashDown {
+  0% {
+    background-color: var(--neg-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.wl-tick-up {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 5px;
+  animation: wlFlashUp 0.9s ease-out;
+}
+
+.wl-tick-down {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 5px;
+  animation: wlFlashDown 0.9s ease-out;
+}
+
 .dossier-session-strip {
   display: flex;
   align-items: center;

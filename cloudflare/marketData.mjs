@@ -1100,38 +1100,33 @@ export async function fetchEdgeLiveQuote(symbol, ctx = null) {
 
   if (isCryptoSymbol(upper)) {
     try {
-      const cb = await fetch(
-        `https://api.exchange.coinbase.com/products/${encodeURIComponent(upper)}/ticker`,
-        {
-          headers: { "User-Agent": "OxideQuant-Live-Quote/6.8" },
-          signal: AbortSignal.timeout(4_500),
-        }
+      const pair = upper.endsWith("-USD") ? `${upper.slice(0, -4)}USDT` : upper.replace("-", "");
+      const bn = await fetch(
+        `https://data-api.binance.vision/api/v3/ticker/24hr?symbol=${encodeURIComponent(pair)}`,
+        { signal: AbortSignal.timeout(4_500) }
       );
-      if (cb.ok) {
-        const j = await cb.json();
-        const last = parseCleanFloat(j?.price);
+      if (bn.ok) {
+        const j = await bn.json();
+        const last = parseCleanFloat(j?.lastPrice);
         if (last != null && last > 0) {
-          const open = parseCleanFloat(j?.open_24h);
-          const change = open != null && open > 0 ? last - open : null;
-          const changePct = open != null && open > 0 ? ((last - open) / open) * 100 : null;
           payload = {
             symbol: upper,
             available: true,
             last,
-            change: change != null ? Number(change.toFixed(4)) : null,
-            change_pct: changePct != null ? Number(changePct.toFixed(2)) : null,
-            open: open ?? null,
-            high: parseCleanFloat(j?.high_24h),
-            low: parseCleanFloat(j?.low_24h),
-            prev_close: open ?? null,
+            change: parseCleanFloat(j?.priceChange),
+            change_pct: parseCleanFloat(j?.priceChangePercent),
+            open: parseCleanFloat(j?.openPrice),
+            high: parseCleanFloat(j?.highPrice),
+            low: parseCleanFloat(j?.lowPrice),
+            prev_close: parseCleanFloat(j?.prevClosePrice),
             volume: parseCleanFloat(j?.volume),
             market_status: "LIVE_24_7",
-            last_time: j?.time || new Date().toISOString(),
+            last_time: new Date().toISOString(),
             extended_last: null,
             extended_change: null,
             extended_change_pct: null,
             extended_type: null,
-            source: "Coinbase Spot",
+            source: "Binance Spot",
           };
         }
       }
@@ -1139,33 +1134,42 @@ export async function fetchEdgeLiveQuote(symbol, ctx = null) {
 
     if (!payload) {
       try {
-        const pair = upper.endsWith("-USD") ? `${upper.slice(0, -4)}USDT` : upper.replace("-", "");
-        const bn = await fetch(
-          `https://data-api.binance.vision/api/v3/ticker/24hr?symbol=${encodeURIComponent(pair)}`,
-          { signal: AbortSignal.timeout(4_500) }
-        );
-        if (bn.ok) {
-          const j = await bn.json();
-          const last = parseCleanFloat(j?.lastPrice);
+        const [cbRes, statsRes] = await Promise.all([
+          fetch(`https://api.exchange.coinbase.com/products/${encodeURIComponent(upper)}/ticker`, {
+            headers: { "User-Agent": "OxideQuant-Live-Quote/6.8" },
+            signal: AbortSignal.timeout(4_500),
+          }),
+          fetch(`https://api.exchange.coinbase.com/products/${encodeURIComponent(upper)}/stats`, {
+            headers: { "User-Agent": "OxideQuant-Live-Quote/6.8" },
+            signal: AbortSignal.timeout(4_500),
+          }).catch(() => null),
+        ]);
+        if (cbRes.ok) {
+          const j = await cbRes.json();
+          const st = statsRes?.ok ? await statsRes.json().catch(() => ({})) : {};
+          const last = parseCleanFloat(j?.price);
           if (last != null && last > 0) {
+            const open = parseCleanFloat(st?.open);
+            const change = open != null && open > 0 ? last - open : null;
+            const changePct = open != null && open > 0 ? ((last - open) / open) * 100 : null;
             payload = {
               symbol: upper,
               available: true,
               last,
-              change: parseCleanFloat(j?.priceChange),
-              change_pct: parseCleanFloat(j?.priceChangePercent),
-              open: parseCleanFloat(j?.openPrice),
-              high: parseCleanFloat(j?.highPrice),
-              low: parseCleanFloat(j?.lowPrice),
-              prev_close: parseCleanFloat(j?.prevClosePrice),
-              volume: parseCleanFloat(j?.volume),
+              change: change != null ? Number(change.toFixed(4)) : null,
+              change_pct: changePct != null ? Number(changePct.toFixed(2)) : null,
+              open: open ?? null,
+              high: parseCleanFloat(st?.high),
+              low: parseCleanFloat(st?.low),
+              prev_close: open ?? null,
+              volume: parseCleanFloat(j?.volume ?? st?.volume),
               market_status: "LIVE_24_7",
-              last_time: new Date().toISOString(),
+              last_time: j?.time || new Date().toISOString(),
               extended_last: null,
               extended_change: null,
               extended_change_pct: null,
               extended_type: null,
-              source: "Binance Spot",
+              source: "Coinbase Spot",
             };
           }
         }

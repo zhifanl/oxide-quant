@@ -1,6 +1,7 @@
 import {
   ASSET_PREFIX,
   CLOUDFLARE_EDGE_API_BASE,
+  edgeFetch,
   LIVE_INTEL_URL,
   notifyStore,
   state,
@@ -208,7 +209,7 @@ export function getInstrumentMeta(symbol) {
 export async function fetchLiveMarketUniverse() {
   try {
     const primaryUrl = buildIntelUrl("action=universe");
-    let resp = await fetch(primaryUrl);
+    let resp = await edgeFetch(primaryUrl);
     if (!resp.ok && primaryUrl !== `${LIVE_INTEL_URL}?action=universe`) {
       resp = await fetch(`${LIVE_INTEL_URL}?action=universe`);
     }
@@ -267,7 +268,7 @@ export function hydrateStateFromLiveUniverse(liveUni) {
 export async function searchLiveSymbols(query) {
   const q = String(query || "").trim();
   if (!q) return [];
-  const resp = await fetch(buildIntelUrl(`action=search&q=${encodeURIComponent(q)}`));
+  const resp = await edgeFetch(buildIntelUrl(`action=search&q=${encodeURIComponent(q)}`));
   if (!resp.ok) return [];
   recordEdgeCacheHeader(resp);
   const json = await resp.json();
@@ -286,7 +287,7 @@ export async function fetchDiscoveredInstitutions(query = "", opts = {}) {
     query
   )}&category=${encodeURIComponent(category)}&page=${page}&days=${days}`;
   const primaryUrl = buildIntelUrl(qs);
-  let resp = await fetch(primaryUrl).catch(() => null);
+  let resp = await edgeFetch(primaryUrl).catch(() => null);
   if ((!resp || !resp.ok) && primaryUrl !== `${LIVE_INTEL_URL}?${qs}`) {
     resp = await fetch(`${LIVE_INTEL_URL}?${qs}`);
   }
@@ -305,7 +306,7 @@ export async function fetchDiscoveredInstitutions(query = "", opts = {}) {
 
 export async function fetchInstitution13FReport(cik, limit = state.inst13fLimit || 25) {
   const qs = `action=institution_13f&cik=${encodeURIComponent(cik)}&limit=${Number(limit) || 25}`;
-  let resp = await fetch(buildIntelUrl(qs));
+  let resp = await edgeFetch(buildIntelUrl(qs));
   if (!resp.ok && state.runtimeMode === "server" && !state.isCloudflareEdge) {
     resp = await fetch(`${LIVE_INTEL_URL}?${qs}`);
   }
@@ -506,7 +507,7 @@ export async function fetchMarketPulse(force = false) {
 
   // Tier 2: CORS-enabled live Edge Market Pulse API (powers static WASM mirror & local Rust server)
   try {
-    const resp = await fetch(`${CLOUDFLARE_EDGE_API_BASE}/api/market-pulse`);
+    const resp = await edgeFetch(`${CLOUDFLARE_EDGE_API_BASE}/api/market-pulse`);
     if (resp.ok) {
       const data = await resp.json();
       if (data && (data.sectors?.length || data.benchmarks?.length || data.yield_curve?.length)) {
@@ -658,7 +659,7 @@ export async function fetchSectorTrends(force = false) {
 
   for (const endpoint of endpoints) {
     try {
-      const resp = await fetch(endpoint);
+      const resp = await edgeFetch(endpoint);
       if (resp.ok) {
         const data = await resp.json();
         if (data?.trends && Object.keys(data.trends).length >= 8) {
@@ -734,7 +735,7 @@ export async function fetchWatchlistQuotes(symbols, includeSparklines = false) {
 
   for (const endpoint of endpoints) {
     try {
-      const resp = await fetch(endpoint, {
+      const resp = await edgeFetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ symbols: unique, include_sparklines: includeSparklines }),
@@ -744,7 +745,14 @@ export async function fetchWatchlistQuotes(symbols, includeSparklines = false) {
         const quotes = Array.isArray(json.quotes) ? json.quotes : [];
         if (quotes.some((q) => q?.last != null)) {
           for (const q of quotes) {
-            if (q?.symbol) state.watchlistQuotes.set(q.symbol, q);
+            if (q?.symbol) {
+              const prev = state.watchlistQuotes.get(q.symbol);
+              state.watchlistQuotes.set(q.symbol, {
+                ...(prev || {}),
+                ...q,
+                sparkline: q.sparkline?.length ? q.sparkline : prev?.sparkline || null,
+              });
+            }
           }
           if (json.market_status) state.marketStatus = json.market_status;
           notifyStore("watchlist_quotes");
@@ -803,7 +811,7 @@ export async function fetchAnalystTargets(symbol) {
   const cached = state.analystTargetsCache.get(upper);
   if (cached && Date.now() - cached.ts < 30 * 60_000) return cached.data;
   try {
-    const resp = await fetch(
+    const resp = await edgeFetch(
       buildIntelUrl(`action=analyst_targets&symbol=${encodeURIComponent(upper)}`)
     );
     recordEdgeCacheHeader(resp);
@@ -905,7 +913,7 @@ export async function fetchWasmBatchFundamentals(symbols) {
     let chunkLoaded = false;
     for (const endpoint of endpoints) {
       try {
-        const resp = await fetch(endpoint, {
+        const resp = await edgeFetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ symbols: chunk }),

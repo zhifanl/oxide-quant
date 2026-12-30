@@ -408,6 +408,11 @@ export function initShellChrome({ openCommandModal }) {
       evaluateActivePriceAlerts();
     } else if (topic === "market_pulse" || topic === "route") {
       syncHeaderMarketStatus();
+    } else if (topic === "invite_unlocked") {
+      fetchMarketPulse(true).catch(() => {});
+      if (state.watchlist?.length) {
+        fetchWatchlistQuotes(state.watchlist, false).catch(() => {});
+      }
     } else if (topic === "alerts") {
       evaluateActivePriceAlerts();
     }

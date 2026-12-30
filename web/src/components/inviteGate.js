@@ -6,7 +6,13 @@
  *   against the one-way digest (never stores plaintext passkeys in client code).
  */
 
-import { ASSET_PREFIX } from "../store.js";
+import {
+  ASSET_PREFIX,
+  CLOUDFLARE_EDGE_API_BASE,
+  getEdgeInviteToken,
+  notifyStore,
+  setEdgeInviteToken,
+} from "../store.js";
 import { $, showToast } from "../utils/format.js";
 import { t } from "../utils/i18n.js";
 
@@ -79,8 +85,34 @@ async function checkInviteStatus() {
     }
   } catch (_) {}
 
-  // Static WASM mirror fallback (no server API available)
+  // Cross-origin mirror (e.g. GitHub Pages): verify stored Edge invite token with Cloudflare Edge
   serverGateSupported = false;
+  const edgeToken = getEdgeInviteToken();
+  if (edgeToken) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 3000);
+      const resp = await fetch(`${CLOUDFLARE_EDGE_API_BASE}/api/invite/status`, {
+        method: "GET",
+        credentials: "omit",
+        headers: { "X-Oxide-Invite-Token": edgeToken },
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data?.unlocked) return true;
+        setEdgeInviteToken("");
+        return false;
+      }
+    } catch (_) {
+      // Edge temporarily unreachable: fall back to local digest check below
+    }
+  } else {
+    // Force a one-time Edge verification so mirror sessions obtain a real X-Oxide-Invite-Token
+    return false;
+  }
+
   try {
     const saved = localStorage.getItem(LOCAL_TOKEN_KEY) || "";
     return constantTimeHexEqual(saved, FALLBACK_DIGEST_HEX);
@@ -109,6 +141,7 @@ async function submitInviteCode(rawCode) {
       if (resp.ok || resp.status === 401 || resp.status === 403) {
         const data = await resp.json().catch(() => ({}));
         serverGateSupported = true;
+        if (data.invite_token) setEdgeInviteToken(data.invite_token);
         return {
           unlocked: Boolean(data.unlocked),
           errorKey: data.unlocked ? null : "invalid",
@@ -117,7 +150,33 @@ async function submitInviteCode(rawCode) {
     } catch (_) {}
   }
 
-  // Static WASM fallback verification using salted SHA-256
+  // Cross-origin mirror (GitHub Pages): obtain a real 30-day HMAC invite_token from Cloudflare Edge
+  try {
+    const resp = await fetch(`${CLOUDFLARE_EDGE_API_BASE}/api/invite/verify`, {
+      method: "POST",
+      credentials: "omit",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: clean }),
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (resp.status === 429) {
+      return { unlocked: false, errorKey: "rate_limited" };
+    }
+    if (resp.ok || resp.status === 401 || resp.status === 403) {
+      const data = await resp.json().catch(() => ({}));
+      if (data.unlocked && data.invite_token) {
+        setEdgeInviteToken(data.invite_token);
+        const digest = await sha256Hex(`${FALLBACK_SALT}${clean}`);
+        try {
+          localStorage.setItem(LOCAL_TOKEN_KEY, digest);
+        } catch (_) {}
+        return { unlocked: true, errorKey: null };
+      }
+      return { unlocked: false, errorKey: "invalid" };
+    }
+  } catch (_) {}
+
+  // Offline-only fallback verification using salted SHA-256
   const digest = await sha256Hex(`${FALLBACK_SALT}${clean}`);
   if (constantTimeHexEqual(digest, FALLBACK_DIGEST_HEX)) {
     try {
@@ -129,6 +188,7 @@ async function submitInviteCode(rawCode) {
 }
 
 export async function lockInviteSession() {
+  setEdgeInviteToken("");
   try {
     localStorage.removeItem(LOCAL_TOKEN_KEY);
   } catch (_) {}
@@ -183,6 +243,7 @@ export async function initInviteGate() {
         if (errEl) errEl.hidden = true;
         input.value = "";
         setLockedVisualState(false);
+        notifyStore("invite_unlocked");
         showToast(t("Access granted — welcome to OxideQuant", "邀请码验证通过 — 欢迎进入 OxideQuant"));
       } else {
         if (errEl) {

@@ -127,12 +127,13 @@ async function cfFetch(url, options = {}, token = API_TOKEN, retries = 2) {
 
 async function verifyLiveDeployment(baseUrl, expectedVersion) {
   let lastSnapshot = "no response";
-  for (let attempt = 0; attempt < 8; attempt++) {
+  const inviteCode = String(process.env.INVITE_CODE || "").trim();
+  let authHeaders = {};
+  let unauthGateStatus = 0;
+
+  for (let attempt = 0; attempt < 12; attempt++) {
     try {
-      const inviteCode = String(process.env.INVITE_CODE || "").trim();
-      let authHeaders = {};
-      let unauthGateStatus = 0;
-      if (inviteCode) {
+      if (inviteCode && (!authHeaders["X-Oxide-Invite-Token"] || unauthGateStatus !== 401)) {
         const [unauthProbe, verifyResp] = await Promise.all([
           fetch(`${baseUrl}/api/validate`, { signal: AbortSignal.timeout(12_000) }),
           fetch(`${baseUrl}/api/invite/verify`, {

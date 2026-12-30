@@ -1,4 +1,4 @@
-import { ASSET_PREFIX, CLOUDFLARE_EDGE_API_BASE, state } from "../store.js";
+import { ASSET_PREFIX, CLOUDFLARE_EDGE_API_BASE, edgeFetch, state } from "../store.js";
 import { isCryptoSymbol } from "../utils/format.js";
 
 const COINBASE_WS_URL = "wss://ws-feed.exchange.coinbase.com";
@@ -126,8 +126,7 @@ async function fetchEdgeQuoteOnce(symbol) {
 
   for (const url of urls) {
     try {
-      const resp = await fetch(url, {
-        credentials: url.startsWith("http") ? "omit" : "same-origin",
+      const resp = await edgeFetch(url, {
         signal: AbortSignal.timeout(5_500),
       });
       if (!resp.ok) continue;
