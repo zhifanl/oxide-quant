@@ -10,11 +10,8 @@ import {
   deletePriceAlert,
   deleteSavedValuation,
   deriveUserProfileSummary,
-  exportWorkspaceBackupJson,
-  importWorkspaceBackupJson,
   persistJournalEntry,
   persistPriceAlert,
-  saveUserPreferences,
   signOutCloud,
 } from "../services/cloudSync.js";
 import { fetchWatchlistQuotes, getInstrumentMeta, searchLiveSymbols } from "../services/liveIntel.js";
@@ -33,35 +30,26 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   function template() {
     return `
       <section class="route-view active">
-        <div class="section-hero">
+          <div class="section-hero">
           <div>
             <div class="route-breadcrumb">PERSONAL WORKSPACE &amp; WATCHLISTS</div>
-            <h2>Watchlists, Saved Portfolios &amp; Investor Preferences</h2>
-            <p>Organize focused watchlists by sector or single fund family, manage your risk defaults, and launch saved multi-asset portfolios or strategy snapshots across devices.</p>
+            <h2>Watchlists, Alerts, Decision Journal &amp; Saved Models</h2>
+            <p>Organize focused watchlists, monitor live price/technical alerts, maintain your decision journal, and launch saved portfolios or valuation snapshots. Profile, risk mandate, and JSON backups live in Account.</p>
           </div>
           <div class="hero-actions" id="workspace-account-actions" style="flex-wrap:wrap;">
-            <a href="${buildRouteHref("coach")}" class="btn-tonal compact" data-route="coach" title="Sync Wealthsimple / brokerage CSVs and inspect behavioral trading patterns">
+            <a href="${buildRouteHref("coach")}" class="btn-tonal compact" data-route="coach" title="Sync brokerage CSVs and inspect behavioral trading patterns">
               <svg class="icon-14"><use href="#ic-compass"></use></svg>
               <span>AI Trade Coach</span>
             </a>
-            <button type="button" class="btn-outline compact" id="btn-ws-export-json" title="Download portable JSON backup of your watchlists, portfolios, and preferences">
-              <svg class="icon-14"><use href="#ic-download"></use></svg>
-              <span>Export JSON</span>
-            </button>
-            <label class="btn-outline compact" style="cursor:pointer;" title="Restore watchlists, portfolios, and preferences from a JSON backup">
-              <svg class="icon-14"><use href="#ic-upload"></use></svg>
-              <span>Import JSON</span>
-              <input type="file" id="input-ws-import-json" accept=".json,application/json" hidden />
-            </label>
-            <a href="${buildRouteHref("auth")}" class="btn-tonal compact" id="btn-ws-profile-settings" data-route="auth" ${
+            <a href="${buildRouteHref("auth")}" class="btn-outline compact" id="btn-ws-profile-settings" data-route="auth" ${
               state.user ? "" : "hidden"
             }>
               <svg class="icon-14"><use href="#ic-user"></use></svg>
-              <span>Profile &amp; Security</span>
+              <span>Profile, Mandate &amp; Backup</span>
             </a>
             <a href="${buildRouteHref("auth")}" class="btn-primary compact" id="btn-ws-goto-auth" data-route="auth" ${
               state.user ? "hidden" : ""
-            }>Sign In to Sync Devices</a>
+            }>Sign In / Preferences</a>
             <button type="button" class="btn-outline compact" id="btn-ws-signout" ${
               state.user ? "" : "hidden"
             }>Sign Out</button>
@@ -70,141 +58,45 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
         <div class="info-callout" id="workspace-sync-banner"></div>
 
-        <div class="grid-2col-balanced">
-          <div class="surface-card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">Default Experience &amp; Risk Preferences</h2>
-                <span class="card-subtitle">Applied automatically across Investor Hub, Portfolio Studio &amp; Pure Quant Lab</span>
-              </div>
-              <button type="button" class="btn-primary compact" id="btn-save-preferences">
-                <svg class="icon-14"><use href="#ic-save"></use></svg>
-                <span>Save Preferences</span>
-              </button>
+        <div class="surface-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Named Watchlists</h2>
+              <span class="card-subtitle">Build focused lists by single fund sponsor, sector, or investment theme</span>
             </div>
-            <div class="form-grid-pad">
-              <div class="grid-2col">
-                <div>
-                  <label class="field-label" for="pref-display-name">Display Name</label>
-                  <input type="text" id="pref-display-name" class="text-input" value="${escapeHtml(
-                    state.displayName
-                  )}" placeholder="Investor / Researcher" maxlength="60" />
-                </div>
-                <div>
-                  <label class="field-label" for="pref-default-symbol">Default Startup Symbol</label>
-                  <input type="text" id="pref-default-symbol" class="text-input mono-val" value="${escapeHtml(
-                    state.defaultStartupSymbol || state.symbol || ""
-                  )}" placeholder="Auto (Live Top Liquid)" maxlength="16" />
-                </div>
-              </div>
-
-              <div class="grid-2col mt-10">
-                <div>
-                  <label class="field-label" for="pref-capital">Default Capital (USD)</label>
-                  <input type="number" id="pref-capital" class="text-input" value="${
-                    state.risk.initial_capital
-                  }" min="100" step="500" />
-                </div>
-                <div>
-                  <label class="field-label" for="pref-exp-mode">Default Startup Hub Mode</label>
-                  <select id="pref-exp-mode" class="text-input">
-                    <option value="investor" ${state.experienceMode === "investor" ? "selected" : ""}>Investor Hub (Clean Everyday Default)</option>
-                    <option value="advanced" ${state.experienceMode === "advanced" ? "selected" : ""}>Advanced Mode (Unlocks Screener &amp; Portfolio)</option>
-                    <option value="quant" ${state.experienceMode === "quant" ? "selected" : ""}>Pure Quant Lab (Full Backtest Workstation)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div class="grid-2col mt-10">
-                <div>
-                  <label class="field-label" for="pref-risk-pct">Default ATR Risk / Trade (%)</label>
-                  <input type="number" id="pref-risk-pct" class="text-input" value="${
-                    state.risk.risk_per_trade_pct
-                  }" min="0.25" max="10" step="0.25" />
-                </div>
-                <div>
-                  <label class="field-label" for="pref-sizing-mode">Default Position Sizing</label>
-                  <select id="pref-sizing-mode" class="text-input">
-                    <option value="atr_risk_parity" ${state.risk.position_sizing_mode === "atr_risk_parity" ? "selected" : ""}>ATR Stop Risk Parity</option>
-                    <option value="volatility_target" ${state.risk.position_sizing_mode === "volatility_target" ? "selected" : ""}>Annualized Volatility Target</option>
-                    <option value="half_kelly" ${state.risk.position_sizing_mode === "half_kelly" ? "selected" : ""}>Empirical Half-Kelly</option>
-                    <option value="cvar_tail_parity" ${state.risk.position_sizing_mode === "cvar_tail_parity" ? "selected" : ""}>Tail-Risk 95% CVaR Parity</option>
-                  </select>
-                </div>
-              </div>
-
-              <div class="grid-2col mt-10">
-                <div>
-                  <label class="field-label" for="pref-target-vol">Target Volatility (%)</label>
-                  <input type="number" id="pref-target-vol" class="text-input" value="${
-                    state.risk.target_volatility_pct
-                  }" min="5" max="60" step="1" />
-                </div>
-                <div style="display:flex;align-items:flex-end;">
-                  <label class="switch-row full-width" style="border:1px solid var(--border-subtle);padding:8px 10px;border-radius:var(--radius-sm);">
-                    <span>Colorblind-Safe Chart Palette</span>
-                    <input type="checkbox" id="pref-colorblind" ${
-                      state.colorblindSafe ? "checked" : ""
-                    } />
-                    <span class="switch-ui"></span>
-                  </label>
-                </div>
-              </div>
-
-              <div class="mt-12" style="padding-top:10px;border-top:1px solid var(--border-subtle);">
-                <label class="field-label" for="pref-free-ai-key">Free Google AI Studio Key ($0.00 Free Tier · Stored in Browser Only)</label>
-                <div class="basket-add-row">
-                  <input type="password" id="pref-free-ai-key" class="text-input mono-val" value="${escapeHtml(
-                    getStoredFreeAiKey()
-                  )}" placeholder="Paste AIza... free key from aistudio.google.com/apikey" autocomplete="off" />
-                  <button type="button" class="btn-tonal compact" id="btn-ws-verify-ai-key">Verify &amp; Save Key</button>
-                  <button type="button" class="btn-outline compact" id="btn-ws-clear-ai-key">Clear</button>
-                </div>
-                <div class="card-subtitle" style="margin-top:4px;">Powers grounded Gemini AI Research Briefs across Investor Hub, 13F Institutions, Screener, Portfolio &amp; Quant Lab with live <code>/v1beta/models</code> discovery.</div>
-              </div>
-            </div>
+            <button type="button" class="btn-outline compact" id="btn-wl-stage-current" title="Copy currently pinned top-bar symbols into the watchlist builder">
+              <span>Copy Active Bar</span>
+            </button>
           </div>
-
-          <div class="surface-card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">Named Watchlists</h2>
-                <span class="card-subtitle">Build focused lists by single fund sponsor, sector, or investment theme</span>
+          <div class="form-grid-pad">
+            <div class="wl-composer-box">
+              <div class="basket-add-row">
+                <input type="text" id="input-new-wl-name" class="text-input" placeholder="Watchlist name (e.g. Core Index ETFs, Income Funds, Semiconductors)" maxlength="60" />
+                <button type="button" class="btn-primary compact" id="btn-create-watchlist">
+                  <svg class="icon-14"><use href="#ic-save"></use></svg>
+                  <span id="btn-create-wl-label">${
+                    state.editingWatchlistId != null ? "Update Watchlist" : "Save Watchlist"
+                  }</span>
+                </button>
+                <button type="button" class="btn-outline compact" id="btn-cancel-edit-wl" ${
+                  state.editingWatchlistId != null ? "" : "hidden"
+                }>Cancel Edit</button>
               </div>
-              <button type="button" class="btn-outline compact" id="btn-wl-stage-current" title="Copy currently pinned top-bar symbols into the watchlist builder">
-                <span>Copy Active Bar</span>
-              </button>
-            </div>
-            <div class="form-grid-pad">
-              <div class="wl-composer-box">
+
+              <div class="wl-search-wrap mt-8">
                 <div class="basket-add-row">
-                  <input type="text" id="input-new-wl-name" class="text-input" placeholder="Watchlist name (e.g. Core Index ETFs, Income Funds, Semiconductors)" maxlength="60" />
-                  <button type="button" class="btn-primary compact" id="btn-create-watchlist">
-                    <svg class="icon-14"><use href="#ic-save"></use></svg>
-                    <span id="btn-create-wl-label">${
-                      state.editingWatchlistId != null ? "Update Watchlist" : "Save Watchlist"
-                    }</span>
+                  <input type="text" id="input-new-wl-search" class="text-input" placeholder="Search live ticker, company, or a single fund family to add..." autocomplete="off" />
+                  <button type="button" class="btn-tonal compact" id="btn-wl-add-top-matches" title="Add top live search results from this single query">
+                    <span>+ Top Matches</span>
                   </button>
-                  <button type="button" class="btn-outline compact" id="btn-cancel-edit-wl" ${
-                    state.editingWatchlistId != null ? "" : "hidden"
-                  }>Cancel Edit</button>
                 </div>
-
-                <div class="wl-search-wrap mt-8">
-                  <div class="basket-add-row">
-                    <input type="text" id="input-new-wl-search" class="text-input" placeholder="Search live ticker, company, or a single fund family to add..." autocomplete="off" />
-                    <button type="button" class="btn-tonal compact" id="btn-wl-add-top-matches" title="Add top live search results from this single query">
-                      <span>+ Top Matches</span>
-                    </button>
-                  </div>
-                  <div class="wl-suggestions-list" id="new-wl-suggestions" hidden></div>
-                </div>
-
-                <div class="basket-tags mt-8" id="new-wl-staged-chips"></div>
+                <div class="wl-suggestions-list" id="new-wl-suggestions" hidden></div>
               </div>
 
-              <div class="saved-list mt-12" id="saved-watchlists-container"></div>
+              <div class="basket-tags mt-8" id="new-wl-staged-chips"></div>
             </div>
+
+            <div class="saved-list mt-12" id="saved-watchlists-container"></div>
           </div>
         </div>
 
@@ -342,11 +234,21 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           <div class="card-header">
             <div>
               <h2 class="card-title">Runtime &amp; Service Guardrails</h2>
-              <span class="card-subtitle">Live API rate-limit tiers, edge cache budget, and $0.00 cost-cap status</span>
+              <span class="card-subtitle">Live API rate-limit tiers, edge cache budget, free Gemini key, and $0.00 cost-cap status</span>
             </div>
             <span class="badge badge-pass" id="ws-cost-cap-badge">Active ($0.00 Target)</span>
           </div>
           <div class="kpi-grid" style="padding:12px 15px;" id="ws-guardrails-grid"></div>
+          <div style="padding:0 15px 14px;border-top:1px solid var(--border-subtle);padding-top:12px;">
+            <label class="field-label" for="pref-free-ai-key">Free Google AI Studio Key ($0.00 Free Tier · Stored Locally Only)</label>
+            <div class="basket-add-row">
+              <input type="password" id="pref-free-ai-key" class="text-input mono-val" value="${escapeHtml(
+                getStoredFreeAiKey()
+              )}" placeholder="Paste AIza... free key from aistudio.google.com/apikey" autocomplete="off" />
+              <button type="button" class="btn-tonal compact" id="btn-ws-verify-ai-key">Verify &amp; Save Key</button>
+              <button type="button" class="btn-outline compact" id="btn-ws-clear-ai-key">Clear</button>
+            </div>
+          </div>
         </div>
       </section>
     `;
@@ -933,34 +835,6 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       outlet.innerHTML = template();
 
       $("btn-ws-signout").addEventListener("click", () => signOutCloud("local"));
-      $("btn-ws-export-json")?.addEventListener("click", exportWorkspaceBackupJson);
-      $("input-ws-import-json")?.addEventListener("change", async (e) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        try {
-          await importWorkspaceBackupJson(await file.text());
-          renderTables();
-        } catch (err) {
-          showToast(`Import failed: ${err.message || err}`);
-        } finally {
-          e.target.value = "";
-        }
-      });
-
-      $("btn-save-preferences").addEventListener("click", async () => {
-        const expMode = $("pref-exp-mode").value || "investor";
-        await saveUserPreferences({
-          displayName: $("pref-display-name").value.trim(),
-          defaultSymbol: ($("pref-default-symbol").value.trim() || state.symbol || "").toUpperCase(),
-          initialCapital: Number($("pref-capital").value) || 10000,
-          riskPct: Number($("pref-risk-pct").value) || 2.0,
-          targetVolPct: Number($("pref-target-vol").value) || 15.0,
-          sizingMode: $("pref-sizing-mode").value || "atr_risk_parity",
-          colorblindSafe: Boolean($("pref-colorblind").checked),
-          expMode,
-        });
-        await setExperienceMode(expMode, { navigateIfHidden: false });
-      });
 
       $("btn-ws-verify-ai-key")?.addEventListener("click", async () => {
         const raw = $("pref-free-ai-key")?.value?.trim() || "";

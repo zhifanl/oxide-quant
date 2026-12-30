@@ -2,7 +2,7 @@ import { APP_BASE, notifyStore, state } from "./store.js";
 import { $ } from "./utils/format.js";
 import { applyLanguageToSubtree } from "./utils/i18n.js";
 
-const ASSET_VER = "?v=6.7.0";
+const ASSET_VER = "?v=6.8.0";
 
 const QUANT_ROUTES = new Set(["terminal", "research", "broker", "audit"]);
 
@@ -21,11 +21,6 @@ const ROUTE_TABLE = {
     title: "Live SEC 13F Filings & Factor Disciplines",
     hasSymbolParam: false,
     loader: () => import(`./pages/institutionsPage.js${ASSET_VER}`),
-  },
-  ideas: {
-    title: "Live Market Ideas",
-    hasSymbolParam: false,
-    loader: () => import(`./pages/ideasPage.js${ASSET_VER}`),
   },
   screener: {
     title: "Cross-Sectional Factor Screener",
@@ -79,7 +74,8 @@ let activeRouteKey = null;
 let navGeneration = 0;
 
 export function buildRouteHref(route, symbolOverride = null) {
-  const canonical = route === "masters" ? "institutions" : route;
+  const canonical =
+    route === "masters" ? "institutions" : route === "ideas" ? "screener" : route;
   if (canonical === "home") {
     return `${APP_BASE}/`;
   }
@@ -119,7 +115,8 @@ export function parseWindowLocation() {
 
   const parts = clean.split("/");
   const rawHead = parts[0].toLowerCase();
-  const head = rawHead === "masters" ? "institutions" : rawHead;
+  const head =
+    rawHead === "masters" ? "institutions" : rawHead === "ideas" ? "screener" : rawHead;
 
   if (head === "investor" || head === "terminal") {
     let sym = null;

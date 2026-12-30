@@ -81,7 +81,6 @@ fn embedded_src_module(rel: &str) -> Option<&'static str> {
         "pages/institutionsPage.js" => {
             Some(include_str!("../../../web/src/pages/institutionsPage.js"))
         }
-        "pages/ideasPage.js" => Some(include_str!("../../../web/src/pages/ideasPage.js")),
         "pages/screenerPage.js" => Some(include_str!("../../../web/src/pages/screenerPage.js")),
         "pages/portfolioPage.js" => Some(include_str!("../../../web/src/pages/portfolioPage.js")),
         "pages/coachPage.js" => Some(include_str!("../../../web/src/pages/coachPage.js")),

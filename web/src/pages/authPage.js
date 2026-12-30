@@ -1,5 +1,6 @@
 import {
   deriveUserProfileSummary,
+  ensureSupabaseClient,
   exportWorkspaceBackupJson,
   fetchAuthExternalProviders,
   importWorkspaceBackupJson,
@@ -909,8 +910,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       });
 
       $("btn-forgot-password")?.addEventListener("click", async () => {
+        await ensureSupabaseClient();
         if (!state.sb) {
-          setFeedback("Account service is temporarily unavailable.", "error");
+          setFeedback("Please reload the page or disable script blockers to reset your password.", "error");
           return;
         }
         const email = ($("auth-email")?.value || "").trim();
@@ -946,6 +948,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         tryAutoSignInAfterConfirmation(true)
       );
       $("btn-auth-resend-confirm")?.addEventListener("click", async () => {
+        await ensureSupabaseClient();
         if (!state.sb) return;
         const email = (state.pendingSignup?.email || $("auth-email").value || "").trim();
         if (!email) {
@@ -980,8 +983,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
       $("auth-password-form")?.addEventListener("submit", async (e) => {
         e.preventDefault();
+        await ensureSupabaseClient();
         if (!state.sb) {
-          setFeedback("Account service is temporarily unavailable.", "error");
+          setFeedback("Please reload the page or disable script blockers to sign in with email.", "error");
           return;
         }
         const email = $("auth-email").value.trim();

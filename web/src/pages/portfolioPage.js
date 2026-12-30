@@ -369,6 +369,12 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             </div>
           </div>
 
+          <details class="oxide-disclosure" id="port-advanced-risk-disclosure">
+            <summary class="oxide-disclosure-summary">
+              <span>Institutional Risk Breakdown, Rebalance Sheet &amp; Correlation Matrix</span>
+              <span class="card-subtitle">Expand for MCTR attribution, weighted fundamentals, exact share rebalance &amp; pairwise correlation</span>
+            </summary>
+            <div class="oxide-disclosure-body">
           <!-- Actionable Rebalance Trade Sheet -->
           <div class="surface-card">
             <div class="card-header" style="flex-wrap:wrap;gap:8px;">
@@ -451,6 +457,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               <div class="corr-matrix-wrap" id="portfolio-corr-wrap"></div>
             </div>
           </div>
+            </div>
+          </details>
         </div>
 
         <!-- ==================== TAB 2: MY HOLDINGS, P&L & TAX-LOSS HARVESTING ==================== -->

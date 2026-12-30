@@ -165,11 +165,55 @@ export async function unlinkOAuthProviderFlow(provider) {
   return { ok: true };
 }
 
+export function detectEmbeddedWebView() {
+  if (typeof navigator === "undefined") return "";
+  const ua = String(navigator.userAgent || "");
+  if (/MicroMessenger/i.test(ua)) return "WeChat";
+  if (/Instagram/i.test(ua)) return "Instagram";
+  if (/FBAN|FBAV/i.test(ua)) return "Facebook";
+  if (/Line\//i.test(ua)) return "LINE";
+  if (/BytedanceWebview|Musical_ly|TikTok/i.test(ua)) return "TikTok";
+  if (/Twitter|X-Client/i.test(ua)) return "X";
+  if (/; wv\)/i.test(ua)) return "in-app browser";
+  return "";
+}
+
 export async function startOAuthProviderFlow(provider, linkExisting = false) {
   const cleanProvider = String(provider || "").toLowerCase();
   const label = cleanProvider === "github" ? "GitHub" : "Google";
+
+  if (cleanProvider === "google") {
+    const webViewName = detectEmbeddedWebView();
+    if (webViewName) {
+      return {
+        ok: false,
+        message: `Google blocks sign-in inside ${webViewName}'s embedded browser. Tap the menu (⋯) and choose "Open in Safari" or "Open in Chrome", or sign in with Email / 1-Click Code below.`,
+      };
+    }
+  }
+
+  await ensureSupabaseClient();
   if (!state.sb) {
-    return { ok: false, message: "Account service is temporarily unavailable." };
+    const reason = sbInitErrorCode || "no_sdk";
+    if (reason === "storage_blocked") {
+      return {
+        ok: false,
+        message:
+          "Browser storage is blocked (Private Mode or strict tracking protection). Enable site storage or open in standard Safari/Chrome to sign in.",
+      };
+    }
+    return {
+      ok: false,
+      message: `Sign-in script could not load (${reason}). Refresh the page or pause script blockers, then try again.`,
+    };
+  }
+
+  if (!authStoragePersistent) {
+    return {
+      ok: false,
+      message:
+        "Browser storage is unavailable in this window (Private Mode or restricted WebView), so OAuth sign-in cannot persist your session. Open in standard Safari/Chrome or use Email sign-in.",
+    };
   }
 
   const external = await fetchAuthExternalProviders(true);
@@ -183,7 +227,13 @@ export async function startOAuthProviderFlow(provider, linkExisting = false) {
     };
   }
 
-  if (linkExisting && state.user && typeof state.sb.auth.linkIdentity === "function") {
+  if (linkExisting) {
+    if (!state.user || typeof state.sb.auth.linkIdentity !== "function") {
+      return {
+        ok: false,
+        message: "Account linking requires an active signed-in session. Refresh and try again.",
+      };
+    }
     const linkRedirect = `${window.location.origin}${APP_BASE}/auth`;
     const { data, error } = await state.sb.auth.linkIdentity({
       provider: cleanProvider,
@@ -306,15 +356,145 @@ export function renderAuthHeaderBadge() {
   }
 }
 
-export function initSupabaseClient(onNavigate) {
-  if (!window.supabase || typeof window.supabase.createClient !== "function") return;
-  state.sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
-    auth: {
-      persistSession: true,
-      autoRefreshToken: true,
-      detectSessionInUrl: true,
+let savedAuthNavigate = null;
+let supabaseSdkLoadPromise = null;
+let sbInitErrorCode = "";
+let authStoragePersistent = true;
+
+function createSafeAuthStorage() {
+  const mem = new Map();
+  let canUseLs = false;
+  try {
+    const probe = "__oxide_auth_probe__";
+    window.localStorage.setItem(probe, "1");
+    window.localStorage.removeItem(probe);
+    canUseLs = true;
+  } catch (_) {
+    canUseLs = false;
+  }
+  authStoragePersistent = canUseLs;
+  return {
+    getItem(key) {
+      if (canUseLs) {
+        try {
+          return window.localStorage.getItem(key);
+        } catch (_) {}
+      }
+      return mem.has(key) ? mem.get(key) : null;
     },
-  });
+    setItem(key, value) {
+      if (canUseLs) {
+        try {
+          window.localStorage.setItem(key, value);
+          return;
+        } catch (_) {}
+      }
+      mem.set(key, String(value));
+    },
+    removeItem(key) {
+      if (canUseLs) {
+        try {
+          window.localStorage.removeItem(key);
+          return;
+        } catch (_) {}
+      }
+      mem.delete(key);
+    },
+  };
+}
+
+export function getAuthInitErrorCode() {
+  return sbInitErrorCode;
+}
+
+export async function ensureSupabaseClient(onNavigate = savedAuthNavigate) {
+  if (onNavigate) savedAuthNavigate = onNavigate;
+  if (state.sb) return state.sb;
+  if (window.supabase && typeof window.supabase.createClient === "function") {
+    initSupabaseClient(savedAuthNavigate);
+    if (state.sb) return state.sb;
+  }
+  if (typeof document === "undefined") {
+    sbInitErrorCode = "no_sdk";
+    return null;
+  }
+  if (!supabaseSdkLoadPromise) {
+    supabaseSdkLoadPromise = new Promise((resolve) => {
+      const prev = document.getElementById("oxide-supabase-sdk-retry");
+      if (prev) prev.remove();
+      const script = document.createElement("script");
+      script.id = "oxide-supabase-sdk-retry";
+      script.src = `${APP_BASE}/vendor/supabase.min.js?v=6.8.0`;
+      script.async = true;
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve(Boolean(window.supabase?.createClient));
+      };
+      script.onload = done;
+      script.onerror = () => {
+        sbInitErrorCode = "no_sdk";
+        done();
+      };
+      setTimeout(done, 5000);
+      document.head.appendChild(script);
+    }).finally(() => {
+      supabaseSdkLoadPromise = null;
+    });
+  }
+  await supabaseSdkLoadPromise;
+  if (window.supabase && typeof window.supabase.createClient === "function") {
+    initSupabaseClient(savedAuthNavigate);
+  } else if (!sbInitErrorCode) {
+    sbInitErrorCode = "no_sdk";
+  }
+  return state.sb;
+}
+
+export function initSupabaseClient(onNavigate) {
+  if (onNavigate) savedAuthNavigate = onNavigate;
+  if (state.sb) return;
+  if (!window.supabase || typeof window.supabase.createClient !== "function") {
+    sbInitErrorCode = "no_sdk";
+    return;
+  }
+  const storage = createSafeAuthStorage();
+  const authOpts = {
+    persistSession: true,
+    autoRefreshToken: true,
+    detectSessionInUrl: true,
+    storage,
+  };
+  try {
+    state.sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+      auth: authOpts,
+    });
+    sbInitErrorCode = "";
+  } catch (err) {
+    const hasBrokenLocks =
+      typeof navigator !== "undefined" &&
+      (!navigator.locks || typeof navigator.locks.request !== "function");
+    if (hasBrokenLocks) {
+      try {
+        state.sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+          auth: {
+            ...authOpts,
+            lock: async (_name, _acquireTimeout, fn) => fn(),
+          },
+        });
+        sbInitErrorCode = "";
+      } catch (err2) {
+        sbInitErrorCode = "create_threw";
+        console.warn("Auth client initialization failed:", err2 || err);
+        return;
+      }
+    } else {
+      sbInitErrorCode = authStoragePersistent ? "create_threw" : "storage_blocked";
+      console.warn("Auth client initialization failed:", err);
+      return;
+    }
+  }
 
   fetchAuthExternalProviders().catch(() => {});
 

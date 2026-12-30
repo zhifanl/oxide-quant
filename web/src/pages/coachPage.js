@@ -373,70 +373,70 @@ export function createPageController({ navigateTo }) {
             </div>
           </div>
 
-          <!-- Quick Manual Fill Entry & Connected Broker Summary -->
-          <div class="grid-2col-balanced">
-            <div class="surface-card">
-              <div class="card-header">
-                <div>
-                  <h2 class="card-title">Log Individual Trade Execution</h2>
-                  <span class="card-subtitle">Quickly record a fill with emotional state tag without exporting a full statement</span>
-                </div>
+          <!-- Connected Broker Summary & Collapsible Manual Entry -->
+          <div class="surface-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Synced Brokerage Sources</h2>
+                <span class="card-subtitle">${
+                  state.user
+                    ? "Encrypted & synced across your signed-in devices"
+                    : "Stored locally on this device — sign in to sync across devices"
+                }</span>
               </div>
-              <form id="coach-manual-fill-form" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;">
-                <div class="grid-2col">
-                  <div class="form-field"><label for="mf-sym">Symbol</label><input id="mf-sym" class="text-input mono-val" placeholder="e.g. VFV.TO, AAPL, BTC-USD" required maxlength="20" /></div>
-                  <div class="form-field">
-                    <label for="mf-side">Side</label>
-                    <select id="mf-side" class="select-input">
-                      <option value="buy">Buy</option>
-                      <option value="sell">Sell</option>
-                      <option value="drip">DRIP Reinvest</option>
-                      <option value="dividend">Dividend</option>
-                    </select>
-                  </div>
-                  <div class="form-field"><label for="mf-qty">Quantity</label><input id="mf-qty" type="number" step="0.000001" min="0.000001" class="text-input mono-val" placeholder="10" required /></div>
-                  <div class="form-field"><label for="mf-price">Fill Price</label><input id="mf-price" type="number" step="0.0001" min="0" class="text-input mono-val" placeholder="145.25" required /></div>
-                  <div class="form-field"><label for="mf-date">Execution Date</label><input id="mf-date" type="date" class="text-input mono-val" value="${new Date().toISOString().slice(0, 10)}" required /></div>
-                  <div class="form-field"><label for="mf-fee">Commission / Fee</label><input id="mf-fee" type="number" step="0.01" min="0" class="text-input mono-val" value="0" /></div>
-                  <div class="form-field">
-                    <label for="mf-broker">Broker</label>
-                    <select id="mf-broker" class="select-input">
-                      ${BROKER_EXPORT_GUIDES.map((b) => `<option value="${escapeHtml(b.id)}">${escapeHtml(b.id)}</option>`).join("")}
-                      <option value="Manual">Manual</option>
-                    </select>
-                  </div>
-                  <div class="form-field"><label for="mf-acct">Account</label><input id="mf-acct" class="text-input" value="TFSA" maxlength="48" /></div>
-                  <div class="form-field">
-                    <label for="mf-emo">Emotional State at Entry/Exit</label>
-                    <select id="mf-emo" class="select-input">
-                      ${EMOTION_TAGS.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join("")}
-                    </select>
-                  </div>
-                  <div class="form-field">
-                    <label for="mf-curr">Currency</label>
-                    <select id="mf-curr" class="select-input"><option value="CAD">CAD</option><option value="USD">USD</option></select>
-                  </div>
-                </div>
-                <div style="display:flex;justify-content:flex-end;">
-                  <button type="submit" class="btn-primary compact">Save Trade &amp; Re-Analyze</button>
-                </div>
-              </form>
             </div>
-
-            <div class="surface-card">
-              <div class="card-header">
-                <div>
-                  <h2 class="card-title">Synced Brokerage Sources</h2>
-                  <span class="card-subtitle">${
-                    state.user
-                      ? "Encrypted & synced across your signed-in devices"
-                      : "Stored locally on this device — sign in to sync across devices"
-                  }</span>
-                </div>
-              </div>
-              <div id="coach-sources-list" style="padding:12px 16px;display:flex;flex-direction:column;gap:8px;"></div>
-            </div>
+            <div id="coach-sources-list" style="padding:12px 16px;display:flex;flex-direction:column;gap:8px;"></div>
           </div>
+
+          <details class="oxide-disclosure" id="coach-manual-entry-disclosure">
+            <summary class="oxide-disclosure-summary">
+              <span>Add a Single Trade Execution Manually</span>
+              <span class="card-subtitle">Optional quick entry with emotional state tag when not uploading a broker CSV</span>
+            </summary>
+            <div class="oxide-disclosure-body">
+              <div class="surface-card">
+                <form id="coach-manual-fill-form" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;">
+                  <div class="grid-2col">
+                    <div class="form-field"><label for="mf-sym">Symbol</label><input id="mf-sym" class="text-input mono-val" placeholder="e.g. VFV.TO, AAPL, BTC-USD" required maxlength="20" /></div>
+                    <div class="form-field">
+                      <label for="mf-side">Side</label>
+                      <select id="mf-side" class="select-input">
+                        <option value="buy">Buy</option>
+                        <option value="sell">Sell</option>
+                        <option value="drip">DRIP Reinvest</option>
+                        <option value="dividend">Dividend</option>
+                      </select>
+                    </div>
+                    <div class="form-field"><label for="mf-qty">Quantity</label><input id="mf-qty" type="number" step="0.000001" min="0.000001" class="text-input mono-val" placeholder="10" required /></div>
+                    <div class="form-field"><label for="mf-price">Fill Price</label><input id="mf-price" type="number" step="0.0001" min="0" class="text-input mono-val" placeholder="145.25" required /></div>
+                    <div class="form-field"><label for="mf-date">Execution Date</label><input id="mf-date" type="date" class="text-input mono-val" value="${new Date().toISOString().slice(0, 10)}" required /></div>
+                    <div class="form-field"><label for="mf-fee">Commission / Fee</label><input id="mf-fee" type="number" step="0.01" min="0" class="text-input mono-val" value="0" /></div>
+                    <div class="form-field">
+                      <label for="mf-broker">Broker</label>
+                      <select id="mf-broker" class="select-input">
+                        ${BROKER_EXPORT_GUIDES.map((b) => `<option value="${escapeHtml(b.id)}">${escapeHtml(b.id)}</option>`).join("")}
+                        <option value="Manual">Manual</option>
+                      </select>
+                    </div>
+                    <div class="form-field"><label for="mf-acct">Account</label><input id="mf-acct" class="text-input" value="TFSA" maxlength="48" /></div>
+                    <div class="form-field">
+                      <label for="mf-emo">Emotional State at Entry/Exit</label>
+                      <select id="mf-emo" class="select-input">
+                        ${EMOTION_TAGS.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join("")}
+                      </select>
+                    </div>
+                    <div class="form-field">
+                      <label for="mf-curr">Currency</label>
+                      <select id="mf-curr" class="select-input"><option value="CAD">CAD</option><option value="USD">USD</option></select>
+                    </div>
+                  </div>
+                  <div style="display:flex;justify-content:flex-end;">
+                    <button type="submit" class="btn-primary compact">Save Trade &amp; Re-Analyze</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          </details>
         </div>
 
         <!-- ==================== TAB 3: AUDITED TRADE LEDGER & EMOTIONS ==================== -->

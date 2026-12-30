@@ -190,6 +190,34 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   let qoqFilter = "ALL";
   let sort13fCol = "weight_pct";
   let sort13fDir = "desc";
+  let activePageTab = "filings"; // "filings" | "factors"
+  let factorsLoaded = false;
+
+  async function ensureFactorsLoaded() {
+    if (factorsLoaded) return;
+    factorsLoaded = true;
+    if (!state.investorDossier || state.investorDossier.symbol !== state.symbol) {
+      await executeInvestorDossier();
+    }
+    renderDisciplines();
+    if (!state.screenerReport) executeScreener();
+    if (!state.portfolioDisciplineVerdicts) executePortfolioDisciplines();
+    else renderPortfolioVerdicts();
+  }
+
+  function setInstPageTab(nextTab) {
+    activePageTab = nextTab === "factors" ? "factors" : "filings";
+    document.querySelectorAll("#inst-page-tabs .seg-item").forEach((b) => {
+      b.classList.toggle("active", b.dataset.instTab === activePageTab);
+    });
+    const filingsPane = $("inst-pane-filings");
+    const factorsPane = $("inst-pane-factors");
+    if (filingsPane) filingsPane.style.display = activePageTab === "filings" ? "flex" : "none";
+    if (factorsPane) factorsPane.style.display = activePageTab === "factors" ? "flex" : "none";
+    if (activePageTab === "factors") {
+      ensureFactorsLoaded().catch(() => {});
+    }
+  }
 
   function template() {
     return `
@@ -197,10 +225,14 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         <div class="section-hero">
           <div>
             <div class="route-breadcrumb">INVESTOR HUB / LIVE SEC EDGAR FORM 13F-HR EXPLORER &amp; 10 FACTOR DISCIPLINES</div>
-            <h2>Live Institutional SEC 13F Filings, QoQ Position Changes &amp; 10 Factor Disciplines</h2>
-            <p>Track 45+ superstar investors and flagship funds live from official SEC EDGAR Form 13F-HR filings — inspect exact quarterly buys, trims, new entries, and exited positions, or evaluate any ticker across 10 quantitative factor archetypes.</p>
+            <h2>Live Institutional SEC 13F Filings &amp; Quarterly Position Changes</h2>
+            <p>Inspect live SEC EDGAR Form 13F-HR filings across 48 featured institutional funds and 8,500+ managers (quarterly as-of snapshots filed up to 45 days after quarter end — not live intraday positions), or switch to the 10-Factor Audit tab.</p>
           </div>
           <div class="hero-actions">
+            <div class="seg-control" id="inst-page-tabs">
+              <button type="button" class="seg-item active" data-inst-tab="filings">13F Filings Explorer</button>
+              <button type="button" class="seg-item" data-inst-tab="factors">10-Factor Audit</button>
+            </div>
             <button type="button" class="btn-outline" id="btn-masters-pick-sym">
               <svg class="icon-14"><use href="#ic-search"></use></svg>
               <span>Change Active Ticker</span>
@@ -212,6 +244,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           </div>
         </div>
 
+        <div id="inst-pane-filings" style="display:flex;flex-direction:column;gap:14px;">
         <div class="surface-card">
           <div class="card-header">
             <div>
@@ -363,7 +396,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             </div>
           </div>
         </div>
+        </div>
 
+        <div id="inst-pane-factors" style="display:none;flex-direction:column;gap:14px;">
         <div class="masters-selector-grid" id="masters-selector-cards"></div>
 
         <div class="grid-2col-balanced" id="master-spotlight-wrap">
@@ -486,6 +521,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             <button type="button" class="btn-tonal compact" id="btn-masters-open-studio">Customize Basket</button>
           </div>
           <div class="portfolio-council-grid" id="masters-portfolio-verdicts"></div>
+        </div>
         </div>
       </section>
     `;
@@ -1075,8 +1111,14 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         ],
       });
 
+      outlet.querySelectorAll("#inst-page-tabs .seg-item").forEach((btn) => {
+        btn.addEventListener("click", () => setInstPageTab(btn.dataset.instTab));
+      });
+
       $("btn-masters-pick-sym").addEventListener("click", () => openCommandModal("primary"));
       $("btn-masters-audit-portfolio").addEventListener("click", async () => {
+        setInstPageTab("factors");
+        await ensureFactorsLoaded();
         await executePortfolioDisciplines();
         renderPortfolioVerdicts();
         $("masters-portfolio-audit-card")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -1288,26 +1330,22 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         }
       });
 
-      if (!state.investorDossier || state.investorDossier.symbol !== state.symbol) {
-        await executeInvestorDossier();
-      }
-      renderDisciplines();
-
-      if (!state.screenerReport) executeScreener();
-      if (!state.portfolioDisciplineVerdicts) executePortfolioDisciplines();
-      else renderPortfolioVerdicts();
-
       if (state.discoveredInstitutions.length === 0) {
         await discoverInstitutions("");
       } else {
         renderInstitutionPills();
         if (state.active13fReport) renderActive13F();
       }
+      if (state.selectedDisciplineId && activePageTab === "factors") {
+        await ensureFactorsLoaded();
+      }
     },
 
     async onSymbolChange() {
-      await executeInvestorDossier();
-      renderDisciplines();
+      if (activePageTab === "factors" || factorsLoaded) {
+        await executeInvestorDossier();
+        renderDisciplines();
+      }
       renderActive13F();
     },
 

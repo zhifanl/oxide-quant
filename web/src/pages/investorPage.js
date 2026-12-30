@@ -677,7 +677,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             <div class="card-header" style="flex-wrap:wrap;gap:10px;">
               <div>
                 <div class="route-breadcrumb">MULTI-TICKER RELATIVE RETURN OVERLAYS (2 TO 5 ASSETS)</div>
-                <h2 class="card-title">Rebased-to-100 Total Return, Relative Strength Ratio &amp; Pairs Z-Score</h2>
+                <h2 class="card-title">Rebased-to-100 Total Return &amp; Relative Strength Comparison</h2>
                 <span class="card-subtitle">Compare the active security against benchmarks, sector peers, ETFs, mutual funds, or crypto over an identical overlapping date window</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -773,19 +773,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           </div>
         </div>
 
-        <!-- ==================== SUB-TAB 4: 13F, INSIDERS & SEC FILINGS ==================== -->
+        <!-- ==================== SUB-TAB 5: 13F, INSIDERS & SEC FILINGS ==================== -->
         <div data-itab-pane="filings" style="display:${tab === "filings" ? "flex" : "none"};flex-direction:column;gap:14px;">
-          <div class="surface-card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">10 Quantitative Factor Disciplines on <span id="inv-guru-sym">—</span></h2>
-                <span class="card-subtitle">Evaluated across 10 pure mathematical factor frameworks</span>
-              </div>
-              <a href="${buildRouteHref("institutions")}" class="btn-tonal compact" data-route="institutions">Open Live SEC 13F &amp; Factor Hub</a>
-            </div>
-            <div class="guru-mini-grid" id="inv-guru-mini-grid"></div>
-          </div>
-
           <div class="grid-2col-balanced">
             <div class="surface-card" id="inv-insider-card">
               <div class="card-header" style="flex-wrap:wrap;gap:8px;">
@@ -2157,11 +2146,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
       if ($("inv-cmp-pair-stats") && rep.primary_pair) {
         const pp = rep.primary_pair;
-        $("inv-cmp-pair-stats").textContent = `${pp.primary_symbol}/${pp.secondary_symbol} · Full Corr ${pp.full_correlation.toFixed(
+        $("inv-cmp-pair-stats").textContent = `${pp.primary_symbol} vs ${pp.secondary_symbol} · Full Corr ${pp.full_correlation.toFixed(
           2
-        )} · 60D Corr ${pp.rolling_60d_correlation.toFixed(2)} · Spread Z ${pp.current_z_score >= 0 ? "+" : ""}${pp.current_z_score.toFixed(
-          2
-        )} · OU Half-Life ${pp.ou_half_life_bars.toFixed(0)}B (${rep.aligned_bars} sessions)`;
+        )} · 60D Corr ${pp.rolling_60d_correlation.toFixed(2)} (${rep.aligned_bars} aligned sessions)`;
       }
 
       if ($("inv-cmp-tbody")) {
@@ -2558,26 +2545,6 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
     $("inv-bull-list").innerHTML = (d.bull_case || []).map((item) => `<li>${escapeHtml(item)}</li>`).join("");
     $("inv-bear-list").innerHTML = (d.bear_risks || []).map((item) => `<li>${escapeHtml(item)}</li>`).join("");
-
-    $("inv-guru-sym").textContent = d.symbol;
-    const guruWrap = $("inv-guru-mini-grid");
-    guruWrap.innerHTML = "";
-    for (const g of d.factor_disciplines || []) {
-      const bCls = g.conviction_score >= 75 ? "badge-pass" : g.conviction_score >= 55 ? "badge-warn" : "badge-fail";
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "guru-mini-card";
-      btn.innerHTML = `
-        <div class="gmc-top"><span class="gmc-name">${escapeHtml(g.title)}</span><span class="gmc-score">${g.conviction_score.toFixed(0)}</span></div>
-        <span class="gmc-style">${escapeHtml(g.category)}</span>
-        <span class="badge ${bCls}">${escapeHtml(g.verdict)}</span>
-      `;
-      btn.addEventListener("click", async () => {
-        state.selectedDisciplineId = g.id;
-        await navigateTo("institutions");
-      });
-      guruWrap.appendChild(btn);
-    }
 
     const tapeEl = $("inv-news-tape-badge");
     tapeEl.textContent = d.news_sentiment_label;

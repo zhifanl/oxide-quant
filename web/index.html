@@ -14,9 +14,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=6.7.0" />
-  <script src="./vendor/lightweight-charts.standalone.production.js"></script>
-  <script src="./vendor/supabase.min.js"></script>
+  <link rel="stylesheet" href="./styles.css?v=6.8.0" />
+  <script src="./vendor/lightweight-charts.standalone.production.js?v=6.8.0"></script>
+  <script src="./vendor/supabase.min.js?v=6.8.0"></script>
 </head>
 <body data-exp-mode="investor">
   <!-- Bespoke 1.5px Geometric Vector Icon Sprite (Strictly Zero Emojis) -->
@@ -103,7 +103,6 @@
         <a href="./coach" class="nav-tab" data-route="coach" id="nav-link-coach">Trade Coach</a>
         <a href="./screener" class="nav-tab" data-route="screener" id="nav-link-screener">Screener</a>
         <a href="./institutions" class="nav-tab" data-route="institutions" id="nav-link-masters">13F &amp; Factors</a>
-        <a href="./ideas" class="nav-tab" data-route="ideas" id="nav-link-ideas">Ideas</a>
         <a href="./workspace" class="nav-tab" data-route="workspace" id="nav-link-workspace">
           Workspace
           <span class="status-chip" id="nav-sync-pill">LOCAL</span>
@@ -205,13 +204,13 @@
           <svg class="icon-18"><use href="#ic-sliders"></use></svg>
           <span>Screener</span>
         </a>
-        <a href="./ideas" class="mobile-sheet-tile" data-route="ideas">
-          <svg class="icon-18"><use href="#ic-radar"></use></svg>
-          <span>Ideas</span>
-        </a>
         <a href="./workspace" class="mobile-sheet-tile" data-route="workspace">
           <svg class="icon-18"><use href="#ic-layers"></use></svg>
           <span>Workspace</span>
+        </a>
+        <a href="./auth" class="mobile-sheet-tile" data-route="auth">
+          <svg class="icon-18"><use href="#ic-user"></use></svg>
+          <span>Account</span>
         </a>
       </div>
       <div class="mobile-sheet-quant-row">
@@ -399,7 +398,7 @@
       <div class="guide-grid">
         <div class="guide-box">
           <h3>Modular ES-Module Architecture</h3>
-          <p>Each URL route (<code>/</code>, <code>/investor/:symbol</code>, <code>/portfolio</code>, <code>/coach</code>, <code>/screener</code>, <code>/institutions</code>, <code>/ideas</code>, <code>/workspace</code>, <code>/terminal/:symbol</code>, <code>/research</code>, <code>/broker</code>, <code>/audit</code>, <code>/auth</code>) lazy-loads and mounts its own dedicated page module into <code>#route-outlet</code> and cleanly unmounts charts and listeners on route transitions.</p>
+          <p>Each URL route (<code>/</code>, <code>/investor/:symbol</code>, <code>/portfolio</code>, <code>/coach</code>, <code>/screener</code>, <code>/institutions</code>, <code>/workspace</code>, <code>/terminal/:symbol</code>, <code>/research</code>, <code>/broker</code>, <code>/audit</code>, <code>/auth</code>) lazy-loads and mounts its own dedicated page module into <code>#route-outlet</code> and cleanly unmounts charts and listeners on route transitions.</p>
         </div>
         <div class="guide-box">
           <h3>Live SEC EDGAR Form 13F-HR Holdings</h3>
@@ -417,6 +416,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=6.7.0"></script>
+  <script type="module" src="./src/main.js?v=6.8.0"></script>
 </body>
 </html>
