@@ -70,58 +70,24 @@ not ads.
 - Member price test: $12 vs $15 vs $19 annual-billed?
 - Code request channel: form, DM, or content comment keyword?
 
-## Owner funnel: content -> membership -> advisory (2026-12-30)
-
-Owner assets: licensed financial advisor, Xiaohongshu account with 2,000+
-followers built on investment research posts, Vancouver local communities
-(incl. many software engineers who invest).
-
-OxideQuant is the sieve in the middle of a three-layer funnel, not the
-whole business:
-
-1. Free content (Xiaohongshu research posts, local groups) brings people in.
-2. Membership (US$15/mo) screens for seriousness and asset level; the
-   subscription revenue is secondary.
-3. Advisory conversion (planning, insurance) is where the money is: one
-   planning/insurance client is worth hundreds of member-months.
-
-Feature design serves the funnel:
-
-- Screening features: Trade Coach ledger and portfolio health check. Users
-  enter their own account structure and tax situation; that is natural
-  qualification. Member data is never used for marketing without consent;
-  conversion happens only when the member books a consultation.
-- Conversion surface: member area offers a bookable 1-on-1 planning session
-  (account-structure check: TFSA/RRSP placement, insurance gap). No policy
-  popups inside the tool.
-- Cold start: Vancouver groups get access codes first, in exchange for
-  feedback and word of mouth. Engineers are the sharpest testers and the
-  most willing to pay; the ACB ledger is the hook for them at tax season.
-
-Red lines (licensed identity is both asset and liability):
+## Product red lines (2026-12-30)
 
 - Research content teaches audit method and data reading, never stock
-  recommendations. A licensed advisor publishing picks faces stricter
-  compliance than a retail influencer.
-- Tool output is data and calculation, not personalized advice. Personal
-  recommendations go through the formal advisory process with suitability
-  documentation.
-- No hard-selling insurance inside the product; a booking entry point only.
+  recommendations or picks.
+- Tool output is data and calculation, not personalized advice. Copy never
+  tells a member what to buy, sell, or hold.
+- No upsell popups inside the tool. Optional services, if ever offered, sit
+  behind a plain booking link in the member area.
 - Community, when launched, showcases audits and post-mortems, never
-  returns or positions. A returns-flexing group becomes a signal group and
-  kills compliance and reputation together.
-
-Sequencing: membership sieve first (ledger + health check + weekly audit
-research note), advisory booking surface after ~50 paying members,
-community after that. Selling too early burns the local-group reputation
-that cold start depends on.
+  returns or positions. A returns-flexing group becomes a signal group.
+- Member data is never used for marketing without explicit consent.
 
 ## Feature kill-power ranking (2026-12-30 review)
 
 1. Trade Coach + ACB ledger: imports Wealthsimple / Questrade / IBKR /
    Fidelity / Schwab / Robinhood / Webull / Coinbase CSVs with dedupe;
    Canadian ACB and US FIFO cost basis; disposition effect, revenge tilt,
-   FOMO chasing, MAE/MFE capture, post-exit regret audits. Data沉淀 makes
+   FOMO chasing, MAE/MFE capture, post-exit regret audits. Accumulated ledger history makes
    renewal structural, and tax season makes it urgent. Gaps: bank-brokerage
    CSVs (TD Direct Investing, RBC Direct Investing, BMO InvestorLine) not
    yet covered; superficial-loss and TFSA/RRSP room tracking not yet built;
