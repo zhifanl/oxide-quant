@@ -760,13 +760,19 @@ export async function loadWasmMarketDataset(symbol, timeframe, limit) {
         if (cmRes && cmRes.candles.length >= 40) {
           if (dataset && dataset.candles.length >= 50) {
             const earliest = dataset.candles[0].timestamp;
+            const latest = dataset.candles[dataset.candles.length - 1].timestamp;
             const backfill = cmRes.candles.filter((c) => c.timestamp < earliest - 43_200);
-            if (backfill.length > 0) {
+            const forwardFill = cmRes.candles.filter((c) => c.timestamp > latest + 43_200);
+            if (backfill.length > 0 || forwardFill.length > 0) {
               dataset = {
                 symbol: upper,
                 timeframe,
                 source: `${dataset.source} + Coin Metrics Historical Archive`,
-                candles: dedupSortCandles([...backfill, ...dataset.candles]).slice(-safeLimit),
+                candles: dedupSortCandles([
+                  ...backfill,
+                  ...dataset.candles,
+                  ...forwardFill,
+                ]).slice(-safeLimit),
               };
             }
           } else {

@@ -364,7 +364,7 @@ export async function loadEdgeMarketCandles(
   const cacheReq = skipEdgeCache
     ? null
     : new Request(
-        `https://edge-cache.oxidequant.internal/ohlcv/v3/${encodeURIComponent(upper)}/${timeframe}/${safeLimit}`
+        `https://edge-cache.oxidequant.internal/ohlcv/v4/${encodeURIComponent(upper)}/${timeframe}/${safeLimit}`
       );
   if (cacheReq) {
     try {
@@ -447,45 +447,49 @@ export async function loadEdgeMarketCandles(
         const batchIndices = Array.from({ length: batches }, (_, idx) => idx);
         const rawRows = [];
 
-        // Fetch in bounded waves of 4 with per-batch fault isolation so rate-limiting on older pages never drops recent bars
-        for (let w = 0; w < batchIndices.length; w += 4) {
-          const slice = batchIndices.slice(w, w + 4);
-          const waveResults = await Promise.all(
-            slice.map(async (b) => {
-              try {
-                const endIso = new Date(nowMs - b * 300 * gran * 1000).toISOString();
-                const startIso = new Date(nowMs - (b + 1) * 300 * gran * 1000).toISOString();
-                const resp = await fetch(
-                  `https://api.exchange.coinbase.com/products/${encodeURIComponent(
-                    upper
-                  )}/candles?granularity=${gran}&start=${encodeURIComponent(
-                    startIso
-                  )}&end=${encodeURIComponent(endIso)}`,
-                  {
-                    headers: {
-                      "User-Agent":
-                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 Chrome/126 Safari/537.36",
-                      Accept: "application/json",
-                    },
-                    signal: AbortSignal.timeout(6_000),
-                  }
-                );
-                if (!resp.ok) return [];
-                const rows = await resp.json();
-                return Array.isArray(rows) ? rows : [];
-              } catch (_) {
-                return [];
+        const fetchOneCoinbaseBatch = async (b) => {
+          try {
+            const endIso = new Date(nowMs - b * 300 * gran * 1000).toISOString();
+            const startIso = new Date(nowMs - (b + 1) * 300 * gran * 1000).toISOString();
+            const resp = await fetch(
+              `https://api.exchange.coinbase.com/products/${encodeURIComponent(
+                upper
+              )}/candles?granularity=${gran}&start=${encodeURIComponent(
+                startIso
+              )}&end=${encodeURIComponent(endIso)}`,
+              {
+                headers: {
+                  "User-Agent":
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 Chrome/126 Safari/537.36",
+                  Accept: "application/json",
+                },
+                signal: AbortSignal.timeout(6_000),
               }
-            })
-          );
-          let gotAny = false;
-          for (const rows of waveResults) {
-            if (rows.length > 0) {
-              rawRows.push(...rows);
-              gotAny = true;
-            }
+            );
+            if (!resp.ok) return [];
+            const rows = await resp.json();
+            return Array.isArray(rows) ? rows : [];
+          } catch (_) {
+            return [];
           }
-          if (!gotAny) break;
+        };
+
+        // Always fetch batch 0 (most recent live 300 bars) first so historical backfill never starves current prices
+        const latestBatch = await fetchOneCoinbaseBatch(0);
+        if (latestBatch.length > 0) {
+          rawRows.push(...latestBatch);
+          for (let w = 1; w < batchIndices.length; w += 2) {
+            const slice = batchIndices.slice(w, w + 2);
+            const waveResults = await Promise.all(slice.map(fetchOneCoinbaseBatch));
+            let gotAny = false;
+            for (const rows of waveResults) {
+              if (rows.length > 0) {
+                rawRows.push(...rows);
+                gotAny = true;
+              }
+            }
+            if (!gotAny) break;
+          }
         }
 
         let candles = dedupSortCandles(
@@ -518,7 +522,10 @@ export async function loadEdgeMarketCandles(
     // Coin Metrics Institutional Reference Feed (<BASE>.CM=):
     // 1) Serves as geo-unrestricted live fallback on North American Edge PoPs, AND
     // 2) Backfills pre-exchange genesis history (e.g. 2010–2017 Bitcoin) when multi-decade history is requested.
+    const latestDatasetTs = dataset?.candles?.[dataset.candles.length - 1]?.timestamp || 0;
+    const isStaleTail = dataset && nowSec - latestDatasetTs > 5 * 86_400;
     const wantDeepHistory =
+      isStaleTail ||
       (timeframe === "1d" && safeLimit > 2_500 && (!dataset || dataset.candles.length < Math.min(safeLimit, 4_000))) ||
       (timeframe === "1w" && safeLimit > 450 && (!dataset || dataset.candles.length < Math.min(safeLimit, 700)));
     if (!dataset || wantDeepHistory) {
@@ -531,13 +538,19 @@ export async function loadEdgeMarketCandles(
         if (cmRes && cmRes.candles.length >= 35) {
           if (dataset && dataset.candles.length >= 40) {
             const earliestExchangeTs = dataset.candles[0].timestamp;
+            const latestExchangeTs = dataset.candles[dataset.candles.length - 1].timestamp;
             const backfill = cmRes.candles.filter((c) => c.timestamp < earliestExchangeTs - 43_200);
-            if (backfill.length > 0) {
+            const forwardFill = cmRes.candles.filter((c) => c.timestamp > latestExchangeTs + 43_200);
+            if (backfill.length > 0 || forwardFill.length > 0) {
               dataset = {
                 symbol: upper,
                 timeframe,
                 source: `${dataset.source} + Coin Metrics Historical Archive`,
-                candles: dedupSortCandles([...backfill, ...dataset.candles]).slice(-safeLimit),
+                candles: dedupSortCandles([
+                  ...backfill,
+                  ...dataset.candles,
+                  ...forwardFill,
+                ]).slice(-safeLimit),
               };
             }
           } else {

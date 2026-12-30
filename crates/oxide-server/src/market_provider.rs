@@ -230,12 +230,19 @@ pub async fn load_market_candles(
                 if cm_candles.len() >= 40 {
                     if let Some((src, ex_candles)) = exchange_ds.take() {
                         let earliest = ex_candles.first().map(|c| c.timestamp).unwrap_or(0);
+                        let latest = ex_candles.last().map(|c| c.timestamp).unwrap_or(i64::MAX);
                         let mut merged: Vec<Candle> = cm_candles
-                            .into_iter()
+                            .iter()
+                            .copied()
                             .filter(|c| c.timestamp < earliest - 43_200)
                             .collect();
-                        let added = !merged.is_empty();
+                        let forward: Vec<Candle> = cm_candles
+                            .into_iter()
+                            .filter(|c| c.timestamp > latest + 43_200)
+                            .collect();
+                        let added = !merged.is_empty() || !forward.is_empty();
                         merged.extend(ex_candles);
+                        merged.extend(forward);
                         merged.sort_by_key(|c| c.timestamp);
                         merged.dedup_by_key(|c| c.timestamp);
                         if merged.len() > limit {
