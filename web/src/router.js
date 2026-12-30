@@ -1,7 +1,7 @@
 import { APP_BASE, notifyStore, state } from "./store.js";
 import { $ } from "./utils/format.js";
 
-const ASSET_VER = "?v=5.1.0";
+const ASSET_VER = "?v=5.1.1";
 
 const ROUTE_TABLE = {
   investor: {

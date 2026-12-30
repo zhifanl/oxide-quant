@@ -191,25 +191,90 @@ pub async fn load_market_candles(
     }
 
     if sector == AssetSector::CryptoSpot {
+        let mut exchange_ds: Option<(String, Vec<Candle>)> = None;
         if let Ok(candles) = fetch_binance_vision_candles(client, &upper, timeframe, limit).await {
             if candles.len() >= 80 {
-                return MarketDataset {
-                    symbol: upper,
-                    timeframe: timeframe.to_string(),
-                    source: "Binance Vision Public Market Data CDN (Live)".to_string(),
+                exchange_ds = Some((
+                    "Binance Vision Public Market Data CDN (Live)".to_string(),
                     candles,
-                };
+                ));
             }
         }
-        if let Ok(candles) = fetch_coinbase_candles(client, &upper, timeframe, limit).await {
-            if candles.len() >= 80 {
-                return MarketDataset {
-                    symbol: upper,
-                    timeframe: timeframe.to_string(),
-                    source: "Coinbase Exchange Public Feed (Live)".to_string(),
-                    candles,
-                };
+        if exchange_ds.is_none() {
+            if let Ok(candles) = fetch_coinbase_candles(client, &upper, timeframe, limit).await {
+                if candles.len() >= 80 {
+                    exchange_ds =
+                        Some(("Coinbase Exchange Public Feed (Live)".to_string(), candles));
+                }
             }
+        }
+
+        let want_deep_backfill = (timeframe == "1d"
+            && limit > 2_500
+            && exchange_ds
+                .as_ref()
+                .map(|(_, c)| c.len() < limit.min(4_000))
+                .unwrap_or(true))
+            || (timeframe == "1w"
+                && limit > 450
+                && exchange_ds
+                    .as_ref()
+                    .map(|(_, c)| c.len() < limit.min(700))
+                    .unwrap_or(true));
+
+        if exchange_ds.is_none() || want_deep_backfill {
+            let cm_sym = to_coin_metrics_symbol(&upper);
+            if let Ok((company, cm_candles)) =
+                fetch_cnbc_adjusted_equity_candles(client, &cm_sym, timeframe, limit).await
+            {
+                if cm_candles.len() >= 40 {
+                    if let Some((src, ex_candles)) = exchange_ds.take() {
+                        let earliest = ex_candles.first().map(|c| c.timestamp).unwrap_or(0);
+                        let mut merged: Vec<Candle> = cm_candles
+                            .into_iter()
+                            .filter(|c| c.timestamp < earliest - 43_200)
+                            .collect();
+                        let added = !merged.is_empty();
+                        merged.extend(ex_candles);
+                        merged.sort_by_key(|c| c.timestamp);
+                        merged.dedup_by_key(|c| c.timestamp);
+                        if merged.len() > limit {
+                            merged = merged.split_off(merged.len() - limit);
+                        }
+                        let final_src = if added {
+                            format!("{src} + Coin Metrics Historical Archive")
+                        } else {
+                            src
+                        };
+                        return MarketDataset {
+                            symbol: upper,
+                            timeframe: timeframe.to_string(),
+                            source: final_src,
+                            candles: merged,
+                        };
+                    }
+                    let label = if company.is_empty() {
+                        "Live Spot Reference Feed".to_string()
+                    } else {
+                        format!("{company} · Live Spot Reference Feed")
+                    };
+                    return MarketDataset {
+                        symbol: upper,
+                        timeframe: timeframe.to_string(),
+                        source: label,
+                        candles: cm_candles,
+                    };
+                }
+            }
+        }
+
+        if let Some((source, candles)) = exchange_ds {
+            return MarketDataset {
+                symbol: upper,
+                timeframe: timeframe.to_string(),
+                source,
+                candles,
+            };
         }
     } else {
         let api_key = twelve_data_key
@@ -572,6 +637,15 @@ fn to_binance_pair(symbol: &str) -> String {
     }
 }
 
+fn to_coin_metrics_symbol(symbol: &str) -> String {
+    let clean = sanitize_market_symbol(symbol);
+    let base = clean
+        .strip_suffix("-USD")
+        .or_else(|| clean.strip_suffix("USDT"))
+        .unwrap_or_else(|| clean.split('-').next().unwrap_or(&clean));
+    format!("{base}.CM=")
+}
+
 async fn fetch_coinbase_candles(
     client: &reqwest::Client,
     symbol: &str,
@@ -595,7 +669,7 @@ async fn fetch_coinbase_candles(
     let now = Utc::now();
     let mut all_rows: Vec<[f64; 6]> = Vec::with_capacity(fetch_target);
 
-    let batches = fetch_target.div_ceil(300).clamp(1, 12);
+    let batches = fetch_target.div_ceil(300).clamp(1, 10);
     for b in 0..batches {
         let batch_end = now - Duration::seconds(granularity * 300 * b as i64);
         let batch_start = batch_end - Duration::seconds(granularity * 300);
@@ -605,19 +679,35 @@ async fn fetch_coinbase_candles(
             batch_end.to_rfc3339()
         );
 
-        let resp = client
+        let Ok(resp) = client
             .get(&url)
-            .header("User-Agent", "OxideQuant-Rust-Engine/5.0")
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 Chrome/126 Safari/537.36",
+            )
             .timeout(StdDuration::from_secs(6))
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+        else {
+            if all_rows.is_empty() {
+                return Err("Coinbase request timeout".to_string());
+            }
+            break;
+        };
 
         if !resp.status().is_success() {
-            return Err(format!("HTTP {}", resp.status()));
+            if all_rows.is_empty() {
+                return Err(format!("HTTP {}", resp.status()));
+            }
+            break;
         }
 
-        let rows: Vec<[f64; 6]> = resp.json().await.map_err(|e| e.to_string())?;
+        let Ok(rows) = resp.json::<Vec<[f64; 6]>>().await else {
+            break;
+        };
+        if rows.is_empty() {
+            break;
+        }
         all_rows.extend(rows);
     }
 

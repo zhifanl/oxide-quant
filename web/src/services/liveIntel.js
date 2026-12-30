@@ -594,6 +594,72 @@ function aggregateFixedBucketCandles(candles, bucketSec) {
   return Array.from(byBucket.values()).sort((a, b) => a.timestamp - b.timestamp);
 }
 
+function toCoinMetricsCnbcSymbol(upper) {
+  const base = upper.endsWith("-USD")
+    ? upper.slice(0, -4)
+    : upper.endsWith("USDT")
+    ? upper.slice(0, -4)
+    : upper.split("-")[0];
+  return `${base}.CM=`;
+}
+
+async function fetchWasmCnbcHarmonyCandles(cnbcSym, effectiveTf, safeLimit) {
+  const iv =
+    effectiveTf === "15m"
+      ? "5M"
+      : effectiveTf === "1h" || effectiveTf === "4h"
+      ? "60M"
+      : effectiveTf === "1w"
+      ? "1W"
+      : "1D";
+  const fmtStamp = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
+  let startStr;
+  if (effectiveTf === "1d" && safeLimit >= 5_000) {
+    startStr = "19700101000000";
+  } else if (effectiveTf === "1w" && safeLimit >= 1_500) {
+    startStr = "19700101000000";
+  } else {
+    const lookbackDays =
+      effectiveTf === "15m"
+        ? Math.min(95, Math.max(25, Math.ceil(safeLimit / 24)))
+        : effectiveTf === "1h" || effectiveTf === "4h"
+        ? 365
+        : effectiveTf === "1w"
+        ? Math.min(20_000, Math.max(1825, safeLimit * 8))
+        : Math.min(20_000, Math.max(540, Math.ceil((safeLimit * 375) / 240)));
+    const startMs = Math.max(0, Date.now() - lookbackDays * 86400_000);
+    startStr = `${fmtStamp(new Date(startMs))}000000`;
+  }
+  const endStr = `${fmtStamp(new Date(Date.now() + 86400_000))}235959`;
+  const resp = await fetch(
+    `https://ts-api.cnbc.com/harmony/app/bars/${encodeURIComponent(
+      cnbcSym
+    )}/${iv}/${startStr}/${endStr}/adjusted/EST5EDT.json`
+  );
+  if (!resp.ok) return null;
+  const json = await resp.json();
+  const bd = json.barData || {};
+  let candles = dedupSortCandles(
+    (bd.priceBars || [])
+      .map((b) => ({
+        timestamp: Math.floor(Number(b.tradeTimeinMills) / 1000),
+        open: parseFloat(b.open),
+        high: parseFloat(b.high),
+        low: parseFloat(b.low),
+        close: parseFloat(b.close),
+        volume: parseFloat(b.volume || 0),
+      }))
+      .filter((c) => Number.isFinite(c.close) && c.close > 0 && Number.isFinite(c.timestamp))
+  );
+  if (effectiveTf === "15m") {
+    candles = aggregateFixedBucketCandles(candles, 900);
+  } else if (effectiveTf === "4h") {
+    candles = aggregateHourlyToSession4h(candles);
+  }
+  candles = candles.slice(-safeLimit);
+  if (candles.length < 40) return null;
+  return { companyName: bd.companyName || "", candles };
+}
 export async function loadWasmMarketDataset(symbol, timeframe, limit) {
   const safeLimit = Math.max(60, Math.min(12_000, Number(limit) || 2_520));
   const upper = symbol.trim().toUpperCase();
@@ -624,6 +690,7 @@ export async function loadWasmMarketDataset(symbol, timeframe, limit) {
   }
 
   if (isCryptoSymbol(upper)) {
+    let dataset = null;
     try {
       const pair = upper.endsWith("-USD") ? `${upper.slice(0, -4)}USDT` : upper.replace("-", "");
       const interval =
@@ -646,9 +713,13 @@ export async function loadWasmMarketDataset(symbol, timeframe, limit) {
         const pageLim = Math.min(1000, Math.max(200, remaining));
         let bUrl = `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=${interval}&limit=${pageLim}`;
         if (cursorEndMs != null) bUrl += `&endTime=${cursorEndMs}`;
-        const resp = await fetch(bUrl);
-        if (!resp.ok) break;
-        const rows = await resp.json();
+        let rows = null;
+        try {
+          const resp = await fetch(bUrl);
+          if (resp.ok) rows = await resp.json();
+        } catch (_) {
+          break;
+        }
         if (!Array.isArray(rows) || rows.length === 0) break;
         for (const r of rows) {
           collected.push({
@@ -667,16 +738,54 @@ export async function loadWasmMarketDataset(symbol, timeframe, limit) {
 
       const candles = dedupSortCandles(collected).slice(-safeLimit);
       if (candles.length >= 50) {
-        const ds = {
+        dataset = {
           symbol: upper,
           timeframe,
           source: "Binance Vision Spot Market Feed",
           candles,
         };
-        state.wasmCandleCache.set(cacheKey, { fetchedAt: Date.now(), dataset: ds });
-        return ds;
       }
     } catch (_) {}
+
+    const wantDeep =
+      (timeframe === "1d" && safeLimit > 2_500 && (!dataset || dataset.candles.length < Math.min(safeLimit, 4_000))) ||
+      (timeframe === "1w" && safeLimit > 450 && (!dataset || dataset.candles.length < Math.min(safeLimit, 700)));
+    if (!dataset || wantDeep) {
+      try {
+        const cmRes = await fetchWasmCnbcHarmonyCandles(
+          toCoinMetricsCnbcSymbol(upper),
+          timeframe,
+          safeLimit
+        );
+        if (cmRes && cmRes.candles.length >= 40) {
+          if (dataset && dataset.candles.length >= 50) {
+            const earliest = dataset.candles[0].timestamp;
+            const backfill = cmRes.candles.filter((c) => c.timestamp < earliest - 43_200);
+            if (backfill.length > 0) {
+              dataset = {
+                symbol: upper,
+                timeframe,
+                source: `${dataset.source} + Coin Metrics Historical Archive`,
+                candles: dedupSortCandles([...backfill, ...dataset.candles]).slice(-safeLimit),
+              };
+            }
+          } else {
+            const prefix = cmRes.companyName ? `${cmRes.companyName} · ` : "";
+            dataset = {
+              symbol: upper,
+              timeframe,
+              source: `${prefix}Live Spot Reference Feed`,
+              candles: cmRes.candles,
+            };
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (dataset) {
+      state.wasmCandleCache.set(cacheKey, { fetchedAt: Date.now(), dataset });
+      return dataset;
+    }
   } else {
     try {
       const cnbcSym = normalizeCnbcEquitySymbol(upper);
@@ -684,72 +793,17 @@ export async function loadWasmMarketDataset(symbol, timeframe, limit) {
         (upper.length === 5 && upper.endsWith("X")) ||
         getInstrumentMeta(upper).sector === "mutual_fund";
       const effectiveTf = isMutualFund && timeframe !== "1w" ? "1d" : timeframe;
-      const iv =
-        effectiveTf === "15m"
-          ? "5M"
-          : effectiveTf === "1h" || effectiveTf === "4h"
-          ? "60M"
-          : effectiveTf === "1w"
-          ? "1W"
-          : "1D";
-      const fmtStamp = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
-      let startStr;
-      if (effectiveTf === "1d" && safeLimit >= 5_000) {
-        startStr = "19700101000000";
-      } else if (effectiveTf === "1w" && safeLimit >= 1_500) {
-        startStr = "19700101000000";
-      } else {
-        const lookbackDays =
-          effectiveTf === "15m"
-            ? Math.min(95, Math.max(25, Math.ceil(safeLimit / 24)))
-            : effectiveTf === "1h" || effectiveTf === "4h"
-            ? 365
-            : effectiveTf === "1w"
-            ? Math.min(20_000, Math.max(1825, safeLimit * 8))
-            : Math.min(20_000, Math.max(540, Math.ceil((safeLimit * 375) / 240)));
-        const startMs = Math.max(0, Date.now() - lookbackDays * 86400_000);
-        startStr = `${fmtStamp(new Date(startMs))}000000`;
-      }
-      const endStr = `${fmtStamp(new Date(Date.now() + 86400_000))}235959`;
-      const resp = await fetch(
-        `https://ts-api.cnbc.com/harmony/app/bars/${encodeURIComponent(
-          cnbcSym
-        )}/${iv}/${startStr}/${endStr}/adjusted/EST5EDT.json`
-      );
-      if (resp.ok) {
-        const json = await resp.json();
-        const bd = json.barData || {};
-        const rawBars = bd.priceBars || [];
-        let candles = dedupSortCandles(
-          rawBars
-            .map((b) => ({
-              timestamp: Math.floor(Number(b.tradeTimeinMills) / 1000),
-              open: parseFloat(b.open),
-              high: parseFloat(b.high),
-              low: parseFloat(b.low),
-              close: parseFloat(b.close),
-              volume: parseFloat(b.volume || 0),
-            }))
-            .filter((c) => Number.isFinite(c.close) && c.close > 0 && Number.isFinite(c.timestamp))
-        );
-        if (effectiveTf === "15m") {
-          candles = aggregateFixedBucketCandles(candles, 900);
-        } else if (effectiveTf === "4h") {
-          candles = aggregateHourlyToSession4h(candles);
-        }
-        candles = candles.slice(-safeLimit);
-
-        if (candles.length >= 40) {
-          const name = bd.companyName ? `${bd.companyName} · ` : "";
-          const ds = {
-            symbol: upper,
-            timeframe: effectiveTf,
-            source: `${name}Live Split/Dividend-Adjusted Feed`,
-            candles,
-          };
-          state.wasmCandleCache.set(cacheKey, { fetchedAt: Date.now(), dataset: ds });
-          return ds;
-        }
+      const eqRes = await fetchWasmCnbcHarmonyCandles(cnbcSym, effectiveTf, safeLimit);
+      if (eqRes) {
+        const name = eqRes.companyName ? `${eqRes.companyName} · ` : "";
+        const ds = {
+          symbol: upper,
+          timeframe: effectiveTf,
+          source: `${name}Live Split/Dividend-Adjusted Feed`,
+          candles: eqRes.candles,
+        };
+        state.wasmCandleCache.set(cacheKey, { fetchedAt: Date.now(), dataset: ds });
+        return ds;
       }
     } catch (_) {}
   }

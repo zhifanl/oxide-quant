@@ -260,6 +260,81 @@ function aggregateBucketedCandles(candles, bucketSec) {
   return Array.from(byBucket.values()).sort((a, b) => a.timestamp - b.timestamp);
 }
 
+function toCoinMetricsCnbcSymbol(upper) {
+  const base = upper.endsWith("-USD")
+    ? upper.slice(0, -4)
+    : upper.endsWith("USDT")
+    ? upper.slice(0, -4)
+    : upper.split("-")[0];
+  return `${base}.CM=`;
+}
+
+async function fetchCnbcHarmonyCandles(cnbcSym, effectiveTf, safeLimit) {
+  const iv =
+    effectiveTf === "15m"
+      ? "5M"
+      : effectiveTf === "1h" || effectiveTf === "4h"
+      ? "60M"
+      : effectiveTf === "1w"
+      ? "1W"
+      : "1D";
+  const fmtStamp = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
+  let startStr;
+  if (effectiveTf === "1d" && safeLimit >= 5_000) {
+    startStr = "19700101000000";
+  } else if (effectiveTf === "1w" && safeLimit >= 1_500) {
+    startStr = "19700101000000";
+  } else {
+    const lookbackDays =
+      effectiveTf === "15m"
+        ? Math.min(95, Math.max(25, Math.ceil(safeLimit / 24)))
+        : effectiveTf === "1h" || effectiveTf === "4h"
+        ? 365
+        : effectiveTf === "1w"
+        ? Math.min(20_000, Math.max(1825, safeLimit * 8))
+        : Math.min(20_000, Math.max(540, Math.ceil((safeLimit * 375) / 240)));
+    const startMs = Math.max(0, Date.now() - lookbackDays * 86400_000);
+    startStr = `${fmtStamp(new Date(startMs))}000000`;
+  }
+  const endStr = `${fmtStamp(new Date(Date.now() + 86400_000))}235959`;
+  const resp = await fetch(
+    `https://ts-api.cnbc.com/harmony/app/bars/${encodeURIComponent(
+      cnbcSym
+    )}/${iv}/${startStr}/${endStr}/adjusted/EST5EDT.json`,
+    {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 Chrome/126 Safari/537.36",
+        Accept: "application/json",
+      },
+      signal: AbortSignal.timeout(14_000),
+    }
+  );
+  if (!resp.ok) return null;
+  const json = await resp.json();
+  const bd = json.barData || {};
+  let candles = dedupSortCandles(
+    (bd.priceBars || [])
+      .map((b) => ({
+        timestamp: Math.floor(Number(b.tradeTimeinMills) / 1000),
+        open: parseFloat(b.open),
+        high: parseFloat(b.high),
+        low: parseFloat(b.low),
+        close: parseFloat(b.close),
+        volume: parseFloat(b.volume || 0),
+      }))
+      .filter((c) => Number.isFinite(c.close) && c.close > 0 && Number.isFinite(c.timestamp))
+  );
+  if (effectiveTf === "15m") {
+    candles = aggregateBucketedCandles(candles, 900);
+  } else if (effectiveTf === "4h") {
+    candles = aggregateHourlyToSession4h(candles);
+  }
+  candles = candles.slice(-safeLimit);
+  if (candles.length < 35) return null;
+  return { companyName: bd.companyName || "", candles };
+}
+
 export async function loadEdgeMarketCandles(
   wasm,
   symbol,
@@ -289,7 +364,7 @@ export async function loadEdgeMarketCandles(
   const cacheReq = skipEdgeCache
     ? null
     : new Request(
-        `https://edge-cache.oxidequant.internal/ohlcv/v2/${encodeURIComponent(upper)}/${timeframe}/${safeLimit}`
+        `https://edge-cache.oxidequant.internal/ohlcv/v3/${encodeURIComponent(upper)}/${timeframe}/${safeLimit}`
       );
   if (cacheReq) {
     try {
@@ -324,9 +399,13 @@ export async function loadEdgeMarketCandles(
         let bUrl = `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=${interval}&limit=${pageLim}`;
         if (cursorEndMs != null) bUrl += `&endTime=${cursorEndMs}`;
 
-        const resp = await fetch(bUrl, { signal: AbortSignal.timeout(7_500) });
-        if (!resp.ok) break;
-        const rows = await resp.json();
+        let rows = null;
+        try {
+          const resp = await fetch(bUrl, { signal: AbortSignal.timeout(6_500) });
+          if (resp.ok) rows = await resp.json();
+        } catch (_) {
+          break;
+        }
         if (!Array.isArray(rows) || rows.length === 0) break;
         for (const r of rows) {
           collected.push({
@@ -356,8 +435,6 @@ export async function loadEdgeMarketCandles(
 
     if (!dataset && upper.includes("-")) {
       try {
-        // Coinbase Exchange public API supports granularities 60, 300, 900, 3600, 21600, 86400;
-        // for true 4h bars, fetch 3600 (1h) and aggregate 4-hour UTC buckets.
         const gran =
           timeframe === "15m"
             ? 900
@@ -365,29 +442,50 @@ export async function loadEdgeMarketCandles(
             ? 3600
             : 86400;
         const fetchTarget = timeframe === "4h" ? safeLimit * 4 : safeLimit;
-        const batches = Math.min(12, Math.max(1, Math.ceil(fetchTarget / 300)));
-        const rawRows = [];
+        const batches = Math.min(8, Math.max(1, Math.ceil(fetchTarget / 300)));
         const nowMs = Date.now();
+        const batchIndices = Array.from({ length: batches }, (_, idx) => idx);
+        const rawRows = [];
 
-        for (let b = 0; b < batches; b++) {
-          const endIso = new Date(nowMs - b * 300 * gran * 1000).toISOString();
-          const startIso = new Date(nowMs - (b + 1) * 300 * gran * 1000).toISOString();
-          const resp = await fetch(
-            `https://api.exchange.coinbase.com/products/${encodeURIComponent(
-              upper
-            )}/candles?granularity=${gran}&start=${encodeURIComponent(
-              startIso
-            )}&end=${encodeURIComponent(endIso)}`,
-            {
-              headers: { "User-Agent": "OxideQuant-Edge/5.1" },
-              signal: AbortSignal.timeout(7_500),
-            }
+        // Fetch in bounded waves of 4 with per-batch fault isolation so rate-limiting on older pages never drops recent bars
+        for (let w = 0; w < batchIndices.length; w += 4) {
+          const slice = batchIndices.slice(w, w + 4);
+          const waveResults = await Promise.all(
+            slice.map(async (b) => {
+              try {
+                const endIso = new Date(nowMs - b * 300 * gran * 1000).toISOString();
+                const startIso = new Date(nowMs - (b + 1) * 300 * gran * 1000).toISOString();
+                const resp = await fetch(
+                  `https://api.exchange.coinbase.com/products/${encodeURIComponent(
+                    upper
+                  )}/candles?granularity=${gran}&start=${encodeURIComponent(
+                    startIso
+                  )}&end=${encodeURIComponent(endIso)}`,
+                  {
+                    headers: {
+                      "User-Agent":
+                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 Chrome/126 Safari/537.36",
+                      Accept: "application/json",
+                    },
+                    signal: AbortSignal.timeout(6_000),
+                  }
+                );
+                if (!resp.ok) return [];
+                const rows = await resp.json();
+                return Array.isArray(rows) ? rows : [];
+              } catch (_) {
+                return [];
+              }
+            })
           );
-          if (!resp.ok) break;
-          const rows = await resp.json();
-          if (!Array.isArray(rows) || rows.length === 0) break;
-          rawRows.push(...rows);
-          if (rows.length < 250 && b > 0) break;
+          let gotAny = false;
+          for (const rows of waveResults) {
+            if (rows.length > 0) {
+              rawRows.push(...rows);
+              gotAny = true;
+            }
+          }
+          if (!gotAny) break;
         }
 
         let candles = dedupSortCandles(
@@ -413,6 +511,44 @@ export async function loadEdgeMarketCandles(
             source: "Coinbase Exchange Live Spot Feed",
             candles,
           };
+        }
+      } catch (_) {}
+    }
+
+    // Coin Metrics Institutional Reference Feed (<BASE>.CM=):
+    // 1) Serves as geo-unrestricted live fallback on North American Edge PoPs, AND
+    // 2) Backfills pre-exchange genesis history (e.g. 2010–2017 Bitcoin) when multi-decade history is requested.
+    const wantDeepHistory =
+      (timeframe === "1d" && safeLimit > 2_500 && (!dataset || dataset.candles.length < Math.min(safeLimit, 4_000))) ||
+      (timeframe === "1w" && safeLimit > 450 && (!dataset || dataset.candles.length < Math.min(safeLimit, 700)));
+    if (!dataset || wantDeepHistory) {
+      try {
+        const cmRes = await fetchCnbcHarmonyCandles(
+          toCoinMetricsCnbcSymbol(upper),
+          timeframe,
+          safeLimit
+        );
+        if (cmRes && cmRes.candles.length >= 35) {
+          if (dataset && dataset.candles.length >= 40) {
+            const earliestExchangeTs = dataset.candles[0].timestamp;
+            const backfill = cmRes.candles.filter((c) => c.timestamp < earliestExchangeTs - 43_200);
+            if (backfill.length > 0) {
+              dataset = {
+                symbol: upper,
+                timeframe,
+                source: `${dataset.source} + Coin Metrics Historical Archive`,
+                candles: dedupSortCandles([...backfill, ...dataset.candles]).slice(-safeLimit),
+              };
+            }
+          } else {
+            const prefix = cmRes.companyName ? `${cmRes.companyName} · ` : "";
+            dataset = {
+              symbol: upper,
+              timeframe,
+              source: `${prefix}Live Spot Reference Feed`,
+              candles: cmRes.candles,
+            };
+          }
         }
       } catch (_) {}
     }
@@ -469,75 +605,23 @@ export async function loadEdgeMarketCandles(
       } catch (_) {}
     }
 
-    if (!dataset) try {
-      const cnbcSym = normalizeCnbcEquitySymbol(upper);
-      const isMutualFund = upper.length === 5 && upper.endsWith("X");
-      const effectiveTf = isMutualFund && timeframe !== "1w" ? "1d" : timeframe;
-      const iv =
-        effectiveTf === "15m"
-          ? "5M"
-          : effectiveTf === "1h" || effectiveTf === "4h"
-          ? "60M"
-          : effectiveTf === "1w"
-          ? "1W"
-          : "1D";
-      const fmtStamp = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
-      let startStr;
-      if (effectiveTf === "1d" && safeLimit >= 5_000) {
-        startStr = "19700101000000";
-      } else if (effectiveTf === "1w" && safeLimit >= 1_500) {
-        startStr = "19700101000000";
-      } else {
-        const lookbackDays =
-          effectiveTf === "15m"
-            ? Math.min(95, Math.max(25, Math.ceil(safeLimit / 24)))
-            : effectiveTf === "1h" || effectiveTf === "4h"
-            ? 365
-            : effectiveTf === "1w"
-            ? Math.min(20_000, Math.max(1825, safeLimit * 8))
-            : Math.min(20_000, Math.max(540, Math.ceil((safeLimit * 375) / 240)));
-        const startMs = Math.max(0, Date.now() - lookbackDays * 86400_000);
-        startStr = `${fmtStamp(new Date(startMs))}000000`;
-      }
-      const endStr = `${fmtStamp(new Date(Date.now() + 86400_000))}235959`;
-      const resp = await fetch(
-        `https://ts-api.cnbc.com/harmony/app/bars/${encodeURIComponent(
-          cnbcSym
-        )}/${iv}/${startStr}/${endStr}/adjusted/EST5EDT.json`,
-        { signal: AbortSignal.timeout(14_000) }
-      );
-      if (resp.ok) {
-        const json = await resp.json();
-        const bd = json.barData || {};
-        let candles = dedupSortCandles(
-          (bd.priceBars || [])
-            .map((b) => ({
-              timestamp: Math.floor(Number(b.tradeTimeinMills) / 1000),
-              open: parseFloat(b.open),
-              high: parseFloat(b.high),
-              low: parseFloat(b.low),
-              close: parseFloat(b.close),
-              volume: parseFloat(b.volume || 0),
-            }))
-            .filter((c) => Number.isFinite(c.close) && c.close > 0 && Number.isFinite(c.timestamp))
-        );
-        if (effectiveTf === "15m") {
-          candles = aggregateBucketedCandles(candles, 900);
-        } else if (effectiveTf === "4h") {
-          candles = aggregateHourlyToSession4h(candles);
-        }
-        candles = candles.slice(-safeLimit);
-        if (candles.length >= 35) {
-          const name = bd.companyName ? `${bd.companyName} · ` : "";
+    if (!dataset) {
+      try {
+        const cnbcSym = normalizeCnbcEquitySymbol(upper);
+        const isMutualFund = upper.length === 5 && upper.endsWith("X");
+        const effectiveTf = isMutualFund && timeframe !== "1w" ? "1d" : timeframe;
+        const eqRes = await fetchCnbcHarmonyCandles(cnbcSym, effectiveTf, safeLimit);
+        if (eqRes) {
+          const name = eqRes.companyName ? `${eqRes.companyName} · ` : "";
           dataset = {
             symbol: upper,
             timeframe: effectiveTf,
             source: `${name}Live Split/Dividend-Adjusted Feed`,
-            candles,
+            candles: eqRes.candles,
           };
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
   }
 
   if (!dataset) {

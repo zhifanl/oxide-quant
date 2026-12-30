@@ -53,6 +53,7 @@ export function tvThemeOptions(allowPressedPan = true, extra = {}) {
     rightPriceScale: { borderColor: borderCol },
     timeScale: {
       borderColor: borderCol,
+      minBarSpacing: 0.04,
       timeVisible,
       secondsVisible: false,
     },
