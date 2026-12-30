@@ -31,7 +31,7 @@ const SECURITY_HEADERS = {
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: https:",
     "frame-src https://challenges.cloudflare.com",
-    "connect-src 'self' ws: wss: https://ocelzaeagahhwmreothi.supabase.co wss://ocelzaeagahhwmreothi.supabase.co https://challenges.cloudflare.com https://generativelanguage.googleapis.com https://quote.cnbc.com https://ts-api.cnbc.com https://symlookup.cnbc.com https://api.queryly.com https://api.rss2json.com https://data-api.binance.vision https://api.exchange.coinbase.com https://api.coinbase.com https://api.twelvedata.com",
+    "connect-src 'self' ws: wss: https://oxide-quant.zhifanli2000.workers.dev https://ocelzaeagahhwmreothi.supabase.co wss://ocelzaeagahhwmreothi.supabase.co https://challenges.cloudflare.com https://generativelanguage.googleapis.com https://quote.cnbc.com https://ts-api.cnbc.com https://symlookup.cnbc.com https://api.queryly.com https://api.rss2json.com https://data-api.binance.vision https://api.exchange.coinbase.com https://api.coinbase.com https://api.twelvedata.com",
     "object-src 'none'",
     "base-uri 'self'",
     "frame-ancestors 'none'",
@@ -582,7 +582,7 @@ export default {
           {
             status: "ok",
             engine: "cloudflare-edge-rust-wasm",
-            version: "6.4.0",
+            version: "6.4.1",
             edge_colo: colo,
             turnstile_sitekey: tsEnabled ? env.TURNSTILE_SITEKEY : null,
             capabilities: {
@@ -704,6 +704,26 @@ export default {
           ctx
         );
         return replyJson(result, 200, { "X-Oxide-Colo": colo });
+      }
+
+      // 2c-ii. Batched Live Fundamentals & Peer Snapshots (CORS-enabled for static WASM mirror)
+      if (path === "/api/fundamentals/batch" && request.method === "POST") {
+        const body = await readBoundedJson(request);
+        const syms = Array.from(
+          new Set(
+            (body.symbols || [])
+              .map((s) => String(s || "").trim().toUpperCase())
+              .filter(Boolean)
+          )
+        ).slice(0, 30);
+        const batchMap = await fetchEdgeBatchFundamentals(syms);
+        const fundamentals = {};
+        for (const [k, v] of batchMap.entries()) fundamentals[k] = v;
+        return replyJson(
+          { fetched_at: new Date().toISOString(), fundamentals },
+          200,
+          { "X-Oxide-Colo": colo, "Cache-Control": "public, max-age=90" }
+        );
       }
 
       // 2d. Edge-Cached Raw OHLCV Candles Endpoint (allows Browser WASM to offload 12,000-bar compute at 0ms CF CPU)

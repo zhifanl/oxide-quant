@@ -1,11 +1,75 @@
-import { ASSET_PREFIX, LIVE_INTEL_URL, notifyStore, state } from "../store.js";
+import {
+  ASSET_PREFIX,
+  CLOUDFLARE_EDGE_API_BASE,
+  LIVE_INTEL_URL,
+  notifyStore,
+  state,
+} from "../store.js";
 import { isCryptoSymbol, normalizeCnbcEquitySymbol } from "../utils/format.js";
 
 function buildIntelUrl(queryString) {
   if (state.runtimeMode === "server" || state.isCloudflareEdge) {
     return `${ASSET_PREFIX}api/intel?${queryString}`;
   }
+  if (queryString.startsWith("action=analyst_targets")) {
+    return `${CLOUDFLARE_EDGE_API_BASE}/api/intel?${queryString}`;
+  }
   return `${LIVE_INTEL_URL}?${queryString}`;
+}
+
+const SECTOR_EXCLUDE_RE =
+  /(2x|3x|short|inverse|leveraged|ultra|covered call|equal weight|prem in|premium income|hedged)/i;
+
+function normalizeDiscoveredSectorName(rawName) {
+  let shortName = String(rawName || "")
+    .replace(/^Select Sector SPDR Trust\s*-\s*/i, "")
+    .replace(/^State Street\s*/i, "")
+    .replace(/\s*(Select\s+Sector|Sel\s+Sect)\s+SPDR.*$/i, "")
+    .trim();
+  if (/^Consumer Disc$/i.test(shortName)) shortName = "Consumer Discretionary";
+  if (/^Comm Services$/i.test(shortName)) shortName = "Communication Services";
+  return shortName || String(rawName || "").trim();
+}
+
+async function discoverBrowserLiveSectorEtfs() {
+  const discovered = new Map();
+  const queries = [
+    { prefix: "Select Sector SPDR", max: 40 },
+    { prefix: "Sel Sect SPDR", max: 25 },
+    { prefix: "State Street Health Care", max: 15 },
+  ];
+  const responses = await Promise.all(
+    queries.map(async ({ prefix, max }) => {
+      try {
+        const resp = await fetch(
+          `https://symlookup.cnbc.com/symservice/symlookup.do?prefix=${encodeURIComponent(
+            prefix
+          )}&maxresults=${max}`
+        );
+        if (!resp.ok) return [];
+        const arr = await resp.json();
+        return Array.isArray(arr) && arr.length > 1 ? arr.slice(1) : [];
+      } catch (_) {
+        return [];
+      }
+    })
+  );
+  for (const rows of responses) {
+    for (const item of rows) {
+      const sym = String(item?.symbolName || "").trim().toUpperCase();
+      const name = String(item?.companyName || "").trim();
+      const cc = String(item?.countryCode || "").trim().toUpperCase();
+      if (!sym || sym.includes("-") || sym.includes(".") || sym.length > 5) continue;
+      if (cc && cc !== "US") continue;
+      if (!/(select\s+sector|sel\s+sect)/i.test(name)) continue;
+      if (!/(spdr|state street)/i.test(name)) continue;
+      if (SECTOR_EXCLUDE_RE.test(name)) continue;
+      if (!discovered.has(sym)) {
+        discovered.set(sym, { symbol: sym, name: normalizeDiscoveredSectorName(name) });
+      }
+    }
+  }
+  return Array.from(discovered.values()).slice(0, 12);
 }
 
 function recordEdgeCacheHeader(resp) {
@@ -360,61 +424,31 @@ export async function fetchLiveSectorPeers(symbol, maxPeers = 5) {
     return { sectorLabel: targetMeta.sector_label || "Digital Assets", rows: [] };
   }
 
-  // Batch-fetch live quotes & fundamentals for target + same-sector peers in 1 HTTP call
-  const aliasToOrig = new Map();
-  const cnbcSyms = [];
-  for (const sym of allSyms) {
-    const cSym = normalizeCnbcEquitySymbol(sym);
-    if (!aliasToOrig.has(cSym)) {
-      aliasToOrig.set(cSym, []);
-      cnbcSyms.push(cSym);
-    }
-    aliasToOrig.get(cSym).push(sym);
-  }
-
-  const quoteByOrig = new Map();
-  try {
-    const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
-      cnbcSyms.join("|")
-    )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json`;
-    const resp = await fetch(url);
-    if (resp.ok) {
-      const json = await resp.json();
-      const rawFq = json?.FormattedQuoteResult?.FormattedQuote;
-      const list = Array.isArray(rawFq) ? rawFq : rawFq ? [rawFq] : [];
-      for (const q of list) {
-        const qSym = String(q?.symbol ?? "").trim().toUpperCase();
-        if (!qSym) continue;
-        for (const orig of aliasToOrig.get(qSym) || []) {
-          quoteByOrig.set(orig, q);
-        }
-      }
-    }
-  } catch (_) {}
-
+  // Batch-fetch live quotes & fundamentals for target + same-sector peers (Edge-backed, CORS-safe)
+  const batchFund = await fetchWasmBatchFundamentals(allSyms);
   const rows = [];
   for (const sym of allSyms) {
-    const q = quoteByOrig.get(sym);
+    const snap = batchFund.get(sym);
     const meta = getInstrumentMeta(sym);
-    const lastPrice = parseCleanFloat(q?.last);
-    if (lastPrice == null && !q && sym !== upper) continue;
-    const hi52 = parseCleanFloat(q?.yrhiprice);
-    const lo52 = parseCleanFloat(q?.yrloprice);
+    const lastPrice = snap?.last ?? null;
+    if (lastPrice == null && !snap && sym !== upper) continue;
+    const hi52 = snap?.high_52w ?? null;
+    const lo52 = snap?.low_52w ?? null;
     const range52wPct =
       lastPrice != null && hi52 != null && lo52 != null && hi52 > lo52
         ? Math.max(0, Math.min(100, ((lastPrice - lo52) / (hi52 - lo52)) * 100))
         : null;
     rows.push({
       symbol: sym,
-      name: parseCleanString(q?.name) || meta.name || sym,
+      name: snap?.name || meta.name || sym,
       isTarget: sym === upper,
       lastPrice,
-      dayChangePct: parseCleanFloat(q?.change_pct),
-      marketCap: parseCleanString(q?.mktcapView) || parseCleanString(q?.mktcap) || "—",
-      forwardPe: parseCleanFloat(q?.fpe) ?? parseCleanFloat(q?.pe),
-      roePct: parseCleanFloat(q?.ROETTM),
-      netMarginPct: parseCleanFloat(q?.NETPROFTTM),
-      dividendYieldPct: parseCleanFloat(q?.dividendyield),
+      dayChangePct: snap?.change_pct ?? null,
+      marketCap: snap?.market_cap_view || "—",
+      forwardPe: snap?.forward_pe ?? snap?.trailing_pe ?? null,
+      roePct: snap?.roe_pct ?? null,
+      netMarginPct: snap?.net_margin_pct ?? null,
+      dividendYieldPct: snap?.dividend_yield_pct ?? null,
       range52wPct,
     });
   }
@@ -431,97 +465,126 @@ export async function fetchMarketPulse(force = false) {
   if (
     !force &&
     state.marketPulse &&
+    state.marketPulse.sectors?.length > 0 &&
     state.marketPulseFetchedAt &&
     Date.now() - state.marketPulseFetchedAt < 60_000
   ) {
     return state.marketPulse;
   }
 
+  const commitPulse = (data) => {
+    state.marketPulse = data;
+    state.marketPulseFetchedAt = Date.now();
+    if (Number.isFinite(data.risk_free_rate_pct)) {
+      state.liveRiskFreeRatePct = data.risk_free_rate_pct;
+    }
+    notifyStore("market_pulse");
+    return data;
+  };
+
+  // Tier 1: Same-origin server / Edge API
   if (state.runtimeMode === "server" || state.isCloudflareEdge) {
     try {
       const resp = await fetch(`${ASSET_PREFIX}api/market-pulse`);
       if (resp.ok) {
         const data = await resp.json();
-        if (data && (data.benchmarks?.length || data.yield_curve?.length)) {
-          state.marketPulse = data;
-          state.marketPulseFetchedAt = Date.now();
-          if (Number.isFinite(data.risk_free_rate_pct)) {
-            state.liveRiskFreeRatePct = data.risk_free_rate_pct;
-          }
-          notifyStore("market_pulse");
-          return data;
+        if (data && data.sectors?.length > 0 && (data.benchmarks?.length || data.yield_curve?.length)) {
+          return commitPulse(data);
         }
       }
     } catch (_) {}
   }
 
-  // Direct public fallback for browser-only WASM mode
+  // Tier 2: CORS-enabled live Edge Market Pulse API (powers static WASM mirror & local Rust server)
   try {
-    const syms = ".SPX|.IXIC|.RUT|.VIX|.DXY|@GC.1|@CL.1|BTC.CM=|ETH.CM=|US1M|US3M|US6M|US1Y|US2Y|US5Y|US10Y|US30Y";
-    const resp = await fetch(
-      `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
-        syms
-      )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json`
-    );
+    const resp = await fetch(`${CLOUDFLARE_EDGE_API_BASE}/api/market-pulse`);
     if (resp.ok) {
-      const json = await resp.json();
-      const rawFq = json?.FormattedQuoteResult?.FormattedQuote;
-      const list = Array.isArray(rawFq) ? rawFq : rawFq ? [rawFq] : [];
-      const bySym = new Map(list.map((q) => [String(q?.symbol || "").toUpperCase(), q]));
-      const benchDefs = [
-        [".SPX", "S&P 500", "SPY", "index"],
-        [".IXIC", "Nasdaq Composite", "QQQ", "index"],
-        [".RUT", "Russell 2000", "IWM", "index"],
-        [".VIX", "CBOE VIX", "VIXY", "vol"],
-        [".DXY", "US Dollar Index", "UUP", "fx"],
-        ["@GC.1", "Gold Futures", "GLD", "commodity"],
-        ["@CL.1", "WTI Crude Oil", "USO", "commodity"],
-        ["BTC.CM=", "Bitcoin Spot", "BTC-USD", "crypto"],
-        ["ETH.CM=", "Ethereum Spot", "ETH-USD", "crypto"],
-      ];
-      const benchmarks = benchDefs
-        .map(([cnbc, label, inspect_symbol, kind]) => {
-          const q = bySym.get(cnbc);
-          return {
-            symbol: cnbc,
-            inspect_symbol,
-            label,
-            kind,
-            last: parseCleanFloat(q?.last),
-            change_pct: parseCleanFloat(q?.change_pct),
-            market_status: parseCleanString(q?.curmktstatus),
-          };
+      const data = await resp.json();
+      if (data && (data.sectors?.length || data.benchmarks?.length || data.yield_curve?.length)) {
+        return commitPulse(data);
+      }
+    }
+  } catch (_) {}
+
+  // Tier 3: Zero-backend CORS-safe browser fallback (symlookup.cnbc.com + ts-api.cnbc.com both allow '*')
+  try {
+    const sectorEtfs = await discoverBrowserLiveSectorEtfs();
+    const benchDefs = [
+      [".SPX", "S&P 500", "SPY", "index"],
+      [".IXIC", "Nasdaq Composite", "QQQ", "index"],
+      [".RUT", "Russell 2000", "IWM", "index"],
+      [".VIX", "CBOE VIX", "VIXY", "vol"],
+      ["@GC.1", "Gold Futures", "GLD", "commodity"],
+      ["@CL.1", "WTI Crude Oil", "USO", "commodity"],
+      ["BTC.CM=", "Bitcoin Spot", "BTC-USD", "crypto"],
+      ["ETH.CM=", "Ethereum Spot", "ETH-USD", "crypto"],
+    ];
+
+    const [sectorRows, benchRows] = await Promise.all([
+      Promise.all(
+        sectorEtfs.map(async (s) => {
+          try {
+            const res = await fetchWasmCnbcHarmonyCandles(s.symbol, "1d", 260);
+            const bars = res?.candles || [];
+            if (bars.length < 2) return null;
+            const latest = bars[bars.length - 1];
+            const prev = bars[bars.length - 2];
+            const hi52 = Math.max(...bars.map((b) => b.high));
+            const lo52 = Math.min(...bars.map((b) => b.low));
+            return {
+              symbol: s.symbol,
+              name: s.name,
+              last: latest.close,
+              change_pct:
+                prev.close > 0 ? Number((((latest.close - prev.close) / prev.close) * 100).toFixed(2)) : 0,
+              range_52w_pct:
+                hi52 > lo52 ? Number((((latest.close - lo52) / (hi52 - lo52)) * 100).toFixed(1)) : null,
+            };
+          } catch (_) {
+            return null;
+          }
         })
-        .filter((b) => b.last != null);
-      const tenors = ["1M", "3M", "6M", "1Y", "2Y", "5Y", "10Y", "30Y"];
-      const yield_curve = tenors
-        .map((tenor) => {
-          const q = bySym.get(`US${tenor}`);
-          return {
-            tenor,
-            symbol: `US${tenor}`,
-            yield_pct: parseCleanFloat(q?.last),
-            change_pct: parseCleanFloat(q?.change_pct),
-          };
+      ),
+      Promise.all(
+        benchDefs.map(async ([cnbc, label, inspect_symbol, kind]) => {
+          try {
+            const res = await fetchWasmCnbcHarmonyCandles(cnbc, "1d", 45);
+            const bars = res?.candles || [];
+            if (bars.length < 2) return null;
+            const latest = bars[bars.length - 1];
+            const prev = bars[bars.length - 2];
+            return {
+              symbol: cnbc,
+              inspect_symbol,
+              label,
+              kind,
+              last: latest.close,
+              change_pct:
+                prev.close > 0 ? Number((((latest.close - prev.close) / prev.close) * 100).toFixed(2)) : 0,
+              market_status: "LIVE",
+            };
+          } catch (_) {
+            return null;
+          }
         })
-        .filter((t) => t.yield_pct != null);
-      const y2 = yield_curve.find((t) => t.tenor === "2Y")?.yield_pct ?? null;
-      const y10 = yield_curve.find((t) => t.tenor === "10Y")?.yield_pct ?? null;
-      const y3m = yield_curve.find((t) => t.tenor === "3M")?.yield_pct ?? null;
-      const data = {
+      ),
+    ]);
+
+    const sectors = sectorRows
+      .filter(Boolean)
+      .sort((a, b) => (b.change_pct || 0) - (a.change_pct || 0));
+    const benchmarks = benchRows.filter(Boolean);
+
+    if (sectors.length > 0 || benchmarks.length > 0) {
+      return commitPulse({
         fetched_at: new Date().toISOString(),
-        market_status: parseCleanString(bySym.get(".SPX")?.curmktstatus) || "CLOSED",
-        risk_free_rate_pct: y3m ?? y10 ?? 4.25,
-        spread_10y_2y_bps: y10 != null && y2 != null ? Math.round((y10 - y2) * 100) : null,
-        yield_curve,
+        market_status: "LIVE",
+        risk_free_rate_pct: state.liveRiskFreeRatePct || 4.25,
+        spread_10y_2y_bps: null,
+        yield_curve: [],
         benchmarks,
-        sectors: [],
-      };
-      state.marketPulse = data;
-      state.marketPulseFetchedAt = Date.now();
-      state.liveRiskFreeRatePct = data.risk_free_rate_pct;
-      notifyStore("market_pulse");
-      return data;
+        sectors,
+      });
     }
   } catch (_) {}
   return null;
@@ -537,9 +600,15 @@ export async function fetchWatchlistQuotes(symbols, includeSparklines = false) {
   ).slice(0, 25);
   if (!unique.length) return [];
 
+  const endpoints = [];
   if (state.runtimeMode === "server" || state.isCloudflareEdge) {
+    endpoints.push(`${ASSET_PREFIX}api/watchlist-quotes`);
+  }
+  endpoints.push(`${CLOUDFLARE_EDGE_API_BASE}/api/watchlist-quotes`);
+
+  for (const endpoint of endpoints) {
     try {
-      const resp = await fetch(`${ASSET_PREFIX}api/watchlist-quotes`, {
+      const resp = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ symbols: unique, include_sparklines: includeSparklines }),
@@ -547,69 +616,56 @@ export async function fetchWatchlistQuotes(symbols, includeSparklines = false) {
       if (resp.ok) {
         const json = await resp.json();
         const quotes = Array.isArray(json.quotes) ? json.quotes : [];
-        for (const q of quotes) {
-          if (q?.symbol) state.watchlistQuotes.set(q.symbol, q);
+        if (quotes.some((q) => q?.last != null)) {
+          for (const q of quotes) {
+            if (q?.symbol) state.watchlistQuotes.set(q.symbol, q);
+          }
+          if (json.market_status) state.marketStatus = json.market_status;
+          notifyStore("watchlist_quotes");
+          return quotes;
         }
-        if (json.market_status) state.marketStatus = json.market_status;
-        notifyStore("watchlist_quotes");
-        return quotes;
       }
     } catch (_) {}
   }
 
-  // Fallback direct batch CNBC quote in local WASM mode
-  const aliasToOrig = new Map();
-  const cnbcSyms = [];
-  for (const sym of unique) {
-    const cSym = isCryptoSymbol(sym)
-      ? toCoinMetricsCnbcSymbol(sym)
-      : normalizeCnbcEquitySymbol(sym);
-    if (!aliasToOrig.has(cSym)) {
-      aliasToOrig.set(cSym, []);
-      cnbcSyms.push(cSym);
-    }
-    aliasToOrig.get(cSym).push(sym);
-  }
+  // Zero-backend CORS-safe bar fallback via ts-api.cnbc.com
   const quotes = [];
-  try {
-    const resp = await fetch(
-      `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
-        cnbcSyms.join("|")
-      )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1`
-    );
-    if (resp.ok) {
-      const json = await resp.json();
-      const rawFq = json?.FormattedQuoteResult?.FormattedQuote;
-      const list = Array.isArray(rawFq) ? rawFq : rawFq ? [rawFq] : [];
-      for (const q of list) {
-        const qSym = String(q?.symbol || "").trim().toUpperCase();
-        const ev = q?.EventData || {};
-        const ext = q?.ExtendedMktQuote || {};
-        for (const orig of aliasToOrig.get(qSym) || []) {
+  await Promise.all(
+    unique.slice(0, 12).map(async (sym) => {
+      try {
+        const cSym = isCryptoSymbol(sym)
+          ? toCoinMetricsCnbcSymbol(sym)
+          : normalizeCnbcEquitySymbol(sym);
+        const res = await fetchWasmCnbcHarmonyCandles(cSym, "1d", 45);
+        const bars = res?.candles || [];
+        if (bars.length >= 2) {
+          const latest = bars[bars.length - 1];
+          const prev = bars[bars.length - 2];
           const item = {
-            symbol: orig,
-            name: parseCleanString(q?.name) || orig,
-            last: parseCleanFloat(q?.last),
-            change_pct: parseCleanFloat(q?.change_pct),
-            market_status: parseCleanString(q?.curmktstatus),
-            extended_last: parseCleanFloat(ext?.last),
-            extended_change_pct: parseCleanFloat(ext?.change_pct),
-            extended_type: parseCleanString(ext?.type),
-            forward_pe: parseCleanFloat(q?.fpe) ?? parseCleanFloat(q?.pe),
-            dividend_yield_pct: parseCleanFloat(q?.dividendyield),
-            dividend_per_share: parseCleanFloat(q?.dividend),
-            market_cap_view: parseCleanString(q?.mktcapView) || parseCleanString(q?.mktcap),
-            next_earnings_date: parseCleanString(ev?.next_earnings_date),
-            div_ex_date: parseCleanString(ev?.div_ex_date),
-            sparkline: null,
+            symbol: sym,
+            name: res?.companyName || getInstrumentMeta(sym).name || sym,
+            last: latest.close,
+            change_pct:
+              prev.close > 0 ? Number((((latest.close - prev.close) / prev.close) * 100).toFixed(2)) : 0,
+            market_status: "LIVE",
+            extended_last: null,
+            extended_change_pct: null,
+            extended_type: null,
+            forward_pe: null,
+            dividend_yield_pct: null,
+            dividend_per_share: null,
+            market_cap_view: null,
+            next_earnings_date: null,
+            div_ex_date: null,
+            sparkline: includeSparklines ? bars.slice(-20).map((b) => Number(b.close.toFixed(4))) : null,
           };
-          state.watchlistQuotes.set(orig, item);
+          state.watchlistQuotes.set(sym, item);
           quotes.push(item);
         }
-      }
-      notifyStore("watchlist_quotes");
-    }
-  } catch (_) {}
+      } catch (_) {}
+    })
+  );
+  if (quotes.length) notifyStore("watchlist_quotes");
   return quotes;
 }
 
@@ -696,38 +752,9 @@ export async function fetchReverse13fHolders(symbol, companyName = "") {
   return null;
 }
 
-function mapWasmQuoteToSnap(upper, q) {
-  const ev = q?.EventData || {};
-  return {
-    symbol: upper,
-    name: parseCleanString(q?.name),
-    security_subtype: parseCleanString(q?.subType),
-    exchange: parseCleanString(q?.exchange),
-    market_cap_view: parseCleanString(q?.mktcapView) || parseCleanString(q?.mktcap),
-    trailing_pe: parseCleanFloat(q?.pe),
-    forward_pe: parseCleanFloat(q?.fpe),
-    trailing_eps: parseCleanFloat(q?.eps),
-    forward_eps: parseCleanFloat(q?.feps),
-    price_to_sales: parseCleanFloat(q?.psales),
-    forward_price_to_sales: parseCleanFloat(q?.fpsales),
-    revenue_ttm: parseCleanString(q?.revenuettm),
-    gross_margin_pct: parseCleanFloat(q?.GROSMGNTTM),
-    net_margin_pct: parseCleanFloat(q?.NETPROFTTM),
-    roe_pct: parseCleanFloat(q?.ROETTM),
-    debt_to_equity_pct: parseCleanFloat(q?.DEBTEQTYQ),
-    dividend_yield_pct: parseCleanFloat(q?.dividendyield),
-    beta: parseCleanFloat(q?.beta),
-    high_52w: parseCleanFloat(q?.yrhiprice),
-    low_52w: parseCleanFloat(q?.yrloprice),
-    next_earnings_date: parseCleanString(ev.next_earnings_date),
-    div_ex_date: parseCleanString(ev.div_ex_date),
-  };
-}
-
 export async function fetchWasmBatchFundamentals(symbols) {
   const out = new Map();
-  const aliasToOrig = new Map();
-  const querySyms = [];
+  const missing = [];
 
   for (const raw of symbols || []) {
     const upper = String(raw || "").trim().toUpperCase();
@@ -737,35 +764,40 @@ export async function fetchWasmBatchFundamentals(symbols) {
       out.set(upper, cached.data);
       continue;
     }
-    const cnbcSym = normalizeCnbcEquitySymbol(upper);
-    if (!aliasToOrig.has(cnbcSym)) {
-      aliasToOrig.set(cnbcSym, []);
-      querySyms.push(cnbcSym);
-    }
-    aliasToOrig.get(cnbcSym).push(upper);
+    if (!missing.includes(upper)) missing.push(upper);
   }
 
-  for (let i = 0; i < querySyms.length; i += 25) {
-    const chunk = querySyms.slice(i, i + 25);
-    try {
-      const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
-        chunk.join("|")
-      )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1`;
-      const resp = await fetch(url);
-      if (!resp.ok) continue;
-      const json = await resp.json();
-      const rawFq = json?.FormattedQuoteResult?.FormattedQuote;
-      const list = Array.isArray(rawFq) ? rawFq : rawFq ? [rawFq] : [];
-      for (const q of list) {
-        const qSym = String(q?.symbol ?? "").trim().toUpperCase();
-        if (!qSym) continue;
-        for (const orig of aliasToOrig.get(qSym) || []) {
-          const snap = mapWasmQuoteToSnap(orig, q);
-          state.wasmFundCache.set(orig, { ts: Date.now(), data: snap });
-          out.set(orig, snap);
+  if (!missing.length) return out;
+
+  // Prefer CORS-enabled Edge batch fundamentals endpoint (avoids browser CORS block on quote.cnbc.com)
+  const endpoints = [];
+  if (state.isCloudflareEdge) endpoints.push(`${ASSET_PREFIX}api/fundamentals/batch`);
+  endpoints.push(`${CLOUDFLARE_EDGE_API_BASE}/api/fundamentals/batch`);
+
+  for (let i = 0; i < missing.length; i += 25) {
+    const chunk = missing.slice(i, i + 25);
+    let chunkLoaded = false;
+    for (const endpoint of endpoints) {
+      try {
+        const resp = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ symbols: chunk }),
+        });
+        if (!resp.ok) continue;
+        const json = await resp.json();
+        const fundObj = json?.fundamentals || {};
+        for (const orig of chunk) {
+          const snap = fundObj[orig];
+          if (snap) {
+            state.wasmFundCache.set(orig, { ts: Date.now(), data: snap });
+            out.set(orig, snap);
+            chunkLoaded = true;
+          }
         }
-      }
-    } catch (_) {}
+        if (chunkLoaded) break;
+      } catch (_) {}
+    }
   }
 
   return out;

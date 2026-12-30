@@ -1019,6 +1019,8 @@ function mapCnbcQuoteToFundamental(symbol, q) {
   return {
     symbol,
     name: parseCleanString(q?.name),
+    last: parseCleanFloat(q?.last),
+    change_pct: parseCleanFloat(q?.change_pct),
     security_subtype: parseCleanString(q?.subType),
     exchange: parseCleanString(q?.exchange),
     market_cap_view: parseCleanString(q?.mktcapView) || parseCleanString(q?.mktcap),
@@ -1073,7 +1075,14 @@ export async function fetchEdgeBatchFundamentals(symbols) {
       const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
         chunk.join("|")
       )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1`;
-      const resp = await fetch(url, { signal: AbortSignal.timeout(7_000) });
+      const resp = await fetch(url, {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+          Accept: "application/json",
+        },
+        signal: AbortSignal.timeout(7_000),
+      });
       if (!resp.ok) continue;
       const json = await resp.json();
       const rawFq = json?.FormattedQuoteResult?.FormattedQuote;
@@ -1237,49 +1246,83 @@ const TREASURY_TENORS = [
   { cnbc: "US30Y", tenor: "30Y" },
 ];
 
+const SECTOR_EXCLUDE_RE =
+  /(2x|3x|short|inverse|leveraged|ultra|covered call|equal weight|prem in|premium income|hedged)/i;
+
+function normalizeDiscoveredSectorName(rawName) {
+  let shortName = String(rawName || "")
+    .replace(/^Select Sector SPDR Trust\s*-\s*/i, "")
+    .replace(/^State Street\s*/i, "")
+    .replace(/\s*(Select\s+Sector|Sel\s+Sect)\s+SPDR.*$/i, "")
+    .trim();
+  if (/^Consumer Disc$/i.test(shortName)) shortName = "Consumer Discretionary";
+  if (/^Comm Services$/i.test(shortName)) shortName = "Communication Services";
+  return shortName || String(rawName || "").trim();
+}
+
 async function discoverLiveSectorEtfs(ctx = null) {
-  const cacheReq = new Request("https://edge-cache.oxidequant.internal/sector-etfs/v1");
+  const cacheReq = new Request("https://edge-cache.oxidequant.internal/sector-etfs/v2");
   try {
     const hit = await caches.default.match(cacheReq);
-    if (hit) return await hit.json();
+    if (hit) {
+      const cached = await hit.json();
+      if (Array.isArray(cached) && cached.length >= 10) return cached;
+    }
   } catch (_) {}
 
   const discovered = new Map();
-  const prefixes = ["Select Sector SPDR", "Select Sector"];
-  for (const pref of prefixes) {
-    try {
-      const resp = await fetch(
-        `https://symlookup.cnbc.com/symservice/symlookup.do?prefix=${encodeURIComponent(pref)}&maxresults=25`,
-        {
-          headers: {
-            "User-Agent":
-              "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-            Accept: "application/json",
-          },
-          signal: AbortSignal.timeout(5_000),
-        }
-      );
-      if (!resp.ok) continue;
-      const arr = await resp.json();
-      for (const item of Array.isArray(arr) && arr.length > 1 ? arr.slice(1) : []) {
-        const sym = String(item?.symbolName || "").trim().toUpperCase();
-        const name = String(item?.companyName || "").trim();
-        if (!sym || sym.includes("-") || sym.includes(".") || sym.length > 5) continue;
-        if (!/select sector/i.test(name)) continue;
-        const shortName = name
-          .replace(/^Select Sector SPDR Trust\s*-\s*/i, "")
-          .replace(/^State Street\s*/i, "")
-          .replace(/\s*Select Sector SPDR.*$/i, "")
-          .trim();
-        if (!discovered.has(sym)) {
-          discovered.set(sym, { symbol: sym, name: shortName || name });
-        }
+  // Query live exchange lookup in parallel: State Street abbreviates Consumer Discretionary
+  // as "Sel Sect SPDR" and Health Care appears outside the top 25 of "Select Sector SPDR".
+  const queries = [
+    { prefix: "Select Sector SPDR", max: 40 },
+    { prefix: "Sel Sect SPDR", max: 25 },
+    { prefix: "State Street Health Care", max: 15 },
+  ];
+
+  const responses = await Promise.all(
+    queries.map(async ({ prefix, max }) => {
+      try {
+        const resp = await fetch(
+          `https://symlookup.cnbc.com/symservice/symlookup.do?prefix=${encodeURIComponent(
+            prefix
+          )}&maxresults=${max}`,
+          {
+            headers: {
+              "User-Agent":
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+              Accept: "application/json",
+            },
+            signal: AbortSignal.timeout(5_500),
+          }
+        );
+        if (!resp.ok) return [];
+        const arr = await resp.json();
+        return Array.isArray(arr) && arr.length > 1 ? arr.slice(1) : [];
+      } catch (_) {
+        return [];
       }
-    } catch (_) {}
+    })
+  );
+
+  for (const rows of responses) {
+    for (const item of rows) {
+      const sym = String(item?.symbolName || "").trim().toUpperCase();
+      const name = String(item?.companyName || "").trim();
+      const cc = String(item?.countryCode || "").trim().toUpperCase();
+      if (!sym || sym.includes("-") || sym.includes(".") || sym.length > 5) continue;
+      if (cc && cc !== "US") continue;
+      if (!/(select\s+sector|sel\s+sect)/i.test(name)) continue;
+      if (!/(spdr|state street)/i.test(name)) continue;
+      if (SECTOR_EXCLUDE_RE.test(name)) continue;
+      const shortName = normalizeDiscoveredSectorName(name);
+      if (!discovered.has(sym)) {
+        discovered.set(sym, { symbol: sym, name: shortName });
+      }
+    }
   }
 
   const list = Array.from(discovered.values()).slice(0, 12);
-  if (list.length > 0) {
+  if (list.length >= 10) {
     const putP = caches.default
       .put(
         cacheReq,
@@ -1298,10 +1341,15 @@ async function discoverLiveSectorEtfs(ctx = null) {
 }
 
 export async function fetchEdgeMarketPulse(ctx = null) {
-  const cacheReq = new Request("https://edge-cache.oxidequant.internal/market-pulse/v1");
+  const cacheReq = new Request("https://edge-cache.oxidequant.internal/market-pulse/v2");
   try {
     const hit = await caches.default.match(cacheReq);
-    if (hit) return await hit.json();
+    if (hit) {
+      const cached = await hit.json();
+      if (Array.isArray(cached?.sectors) && cached.sectors.length >= 8) {
+        return cached;
+      }
+    }
   } catch (_) {}
 
   const sectorEtfs = await discoverLiveSectorEtfs(ctx);
@@ -1370,21 +1418,50 @@ export async function fetchEdgeMarketPulse(ctx = null) {
   const spread10y2yBps =
     y10 != null && y2 != null ? Math.round((y10 - y2) * 100) : null;
 
+  const missingSectorSyms = sectorEtfs.filter(
+    (s) => parseCleanFloat(bySym.get(s.symbol)?.last) == null
+  );
+  const barFallbackBySym = new Map();
+  if (missingSectorSyms.length > 0) {
+    await Promise.all(
+      missingSectorSyms.map(async (s) => {
+        try {
+          const barRes = await fetchCnbcHarmonyCandles(s.symbol, "1d", 260);
+          const bars = barRes?.candles || [];
+          if (bars.length >= 2) {
+            const latest = bars[bars.length - 1];
+            const prev = bars[bars.length - 2];
+            const hi52 = Math.max(...bars.map((b) => b.high));
+            const lo52 = Math.min(...bars.map((b) => b.low));
+            barFallbackBySym.set(s.symbol, {
+              last: latest.close,
+              change_pct:
+                prev.close > 0 ? Number((((latest.close - prev.close) / prev.close) * 100).toFixed(2)) : 0,
+              range_52w_pct:
+                hi52 > lo52 ? Number((((latest.close - lo52) / (hi52 - lo52)) * 100).toFixed(1)) : null,
+            });
+          }
+        } catch (_) {}
+      })
+    );
+  }
+
   const sectors = sectorEtfs
     .map((s) => {
       const q = bySym.get(s.symbol);
-      const last = parseCleanFloat(q?.last);
+      const fb = barFallbackBySym.get(s.symbol);
+      const last = parseCleanFloat(q?.last) ?? fb?.last ?? null;
       const hi52 = parseCleanFloat(q?.yrhiprice);
       const lo52 = parseCleanFloat(q?.yrloprice);
       return {
         symbol: s.symbol,
         name: s.name,
         last,
-        change_pct: parseCleanFloat(q?.change_pct) ?? 0,
+        change_pct: parseCleanFloat(q?.change_pct) ?? fb?.change_pct ?? 0,
         range_52w_pct:
           last != null && hi52 != null && lo52 != null && hi52 > lo52
             ? Number((((last - lo52) / (hi52 - lo52)) * 100).toFixed(1))
-            : null,
+            : fb?.range_52w_pct ?? null,
       };
     })
     .filter((s) => s.last != null)
@@ -1400,7 +1477,7 @@ export async function fetchEdgeMarketPulse(ctx = null) {
     sectors,
   };
 
-  if (benchmarks.length > 0 || yieldCurve.length > 0) {
+  if (sectors.length >= 8 && (benchmarks.length > 0 || yieldCurve.length > 0)) {
     const putP = caches.default
       .put(
         cacheReq,

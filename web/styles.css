@@ -4574,6 +4574,16 @@ html[data-theme="dark"] .select-input option {
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sector-heat-rng {
+  font-size: 9.5px;
+  color: var(--text-muted);
+  opacity: 0.9;
 }
 
 .sector-heat-name {

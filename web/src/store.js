@@ -1,6 +1,7 @@
 export const SUPABASE_URL = "https://ocelzaeagahhwmreothi.supabase.co";
 export const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_TKJzWZz4-zj-gJlORJLEcA_nPpWbArB";
 export const LIVE_INTEL_URL = `${SUPABASE_URL}/functions/v1/live-intel`;
+export const CLOUDFLARE_EDGE_API_BASE = "https://oxide-quant.zhifanli2000.workers.dev";
 
 export const IS_GH_PAGES =
   window.location.pathname === "/oxide-quant" ||

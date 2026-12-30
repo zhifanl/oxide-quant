@@ -8,7 +8,7 @@ let wasmInitPromise = null;
 
 async function getWasm() {
   if (!wasmInitPromise) {
-    wasmInitPromise = import("../../pkg/oxide_wasm.js?v=6.4.0").then(async (mod) => {
+    wasmInitPromise = import("../../pkg/oxide_wasm.js?v=6.4.1").then(async (mod) => {
       await mod.default();
       return mod;
     });

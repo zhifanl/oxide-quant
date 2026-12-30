@@ -147,7 +147,10 @@ export function createPageController({ navigateTo }) {
                 <h2 class="card-title">Live S&amp;P Sector Rotation Heatmap</h2>
                 <span class="card-subtitle">Dynamically discovered Select Sector ETFs ranked by today's session move — click any sector to inspect</span>
               </div>
-              <button type="button" class="btn-outline xs" id="btn-home-open-screener">Open Factor Screener</button>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="pill-tag mono-val" id="home-sector-breadth">Loading 11 Sectors</span>
+                <button type="button" class="btn-outline xs" id="btn-home-open-screener">Open Factor Screener</button>
+              </div>
             </div>
             <div class="sector-heatmap-grid" id="home-sector-heatmap">
               <div class="empty-cell" style="grid-column:1/-1">Loading live sector rotation...</div>
@@ -303,18 +306,28 @@ export function createPageController({ navigateTo }) {
     }
 
     const sectors = pulse.sectors || [];
+    const breadthEl = $("home-sector-breadth");
     if (sectors.length) {
+      const upCount = sectors.filter((s) => Number(s.change_pct ?? 0) > 0).length;
+      const downCount = sectors.filter((s) => Number(s.change_pct ?? 0) < 0).length;
+      if (breadthEl) {
+        breadthEl.textContent = `${sectors.length} Sectors · ${upCount} Up / ${downCount} Down`;
+      }
       sectorEl.innerHTML = sectors
         .map((s) => {
           const chg = Number(s.change_pct ?? 0);
-          const intensity = Math.min(0.32, Math.max(0.06, Math.abs(chg) / 3.2));
+          const intensity = Math.min(0.34, Math.max(0.07, Math.abs(chg) / 3.0));
           const bg = chg >= 0 ? posAlpha(intensity) : negAlpha(intensity);
           const cls = chg >= 0 ? "positive" : "negative";
+          const rngTag =
+            s.range_52w_pct != null && Number.isFinite(s.range_52w_pct)
+              ? `<span class="sector-heat-rng">52W ${Math.round(s.range_52w_pct)}%</span>`
+              : "";
           return `
             <button type="button" class="sector-heat-tile" style="background:${bg}" data-sector-sym="${escapeHtml(
             s.symbol
           )}">
-              <div class="sector-heat-sym">${escapeHtml(s.symbol)} · ${fmtPrice(s.last)}</div>
+              <div class="sector-heat-sym"><span>${escapeHtml(s.symbol)} · ${fmtPrice(s.last)}</span>${rngTag}</div>
               <div class="sector-heat-name">${escapeHtml(s.name)}</div>
               <div class="sector-heat-chg ${cls}">${fmtPct(chg)}</div>
             </button>`;
@@ -326,6 +339,7 @@ export function createPageController({ navigateTo }) {
         );
       });
     } else {
+      if (breadthEl) breadthEl.textContent = "Live Feed Syncing";
       sectorEl.innerHTML = `<div class="empty-cell" style="grid-column:1/-1">Sector ETF quotes update automatically when market feed connects.</div>`;
     }
 
