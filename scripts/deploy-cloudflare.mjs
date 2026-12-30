@@ -129,14 +129,49 @@ async function verifyLiveDeployment(baseUrl, expectedVersion) {
   let lastSnapshot = "no response";
   for (let attempt = 0; attempt < 8; attempt++) {
     try {
+      const inviteCode = String(process.env.INVITE_CODE || "").trim();
+      let authHeaders = {};
+      if (inviteCode) {
+        const verifyResp = await fetch(`${baseUrl}/api/invite/verify`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code: inviteCode }),
+          signal: AbortSignal.timeout(12_000),
+        });
+        const verifyBody = verifyResp.ok ? await verifyResp.json() : null;
+        if (verifyBody?.invite_token) {
+          authHeaders = { "X-Oxide-Invite-Token": verifyBody.invite_token };
+        }
+      }
       const [hResp, vResp, cResp, iResp, pResp] = await Promise.all([
         fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(12_000) }),
-        fetch(`${baseUrl}/api/validate`, { signal: AbortSignal.timeout(12_000) }),
-        fetch(`${baseUrl}/api/catalog`, { signal: AbortSignal.timeout(12_000) }),
-        fetch(`${baseUrl}/api/invite/status`, { signal: AbortSignal.timeout(12_000) }),
-        fetch(`${baseUrl}/api/market-pulse`, { signal: AbortSignal.timeout(15_000) }),
+        fetch(`${baseUrl}/api/validate`, { headers: authHeaders, signal: AbortSignal.timeout(12_000) }),
+        fetch(`${baseUrl}/api/catalog`, { headers: authHeaders, signal: AbortSignal.timeout(12_000) }),
+        fetch(`${baseUrl}/api/invite/status`, { headers: authHeaders, signal: AbortSignal.timeout(12_000) }),
+        fetch(`${baseUrl}/api/market-pulse`, { headers: authHeaders, signal: AbortSignal.timeout(15_000) }),
       ]);
-      if (hResp.ok && vResp.ok && cResp.ok && iResp.ok && pResp.ok) {
+      if (!inviteCode) {
+        // Unauthenticated smoke: public endpoints 200, protected API 401.
+        if (hResp.ok && iResp.ok && vResp.status === 401) {
+          const [health, invite] = await Promise.all([hResp.json(), iResp.json()]);
+          const verOk = !expectedVersion || health.version === expectedVersion;
+          lastSnapshot = JSON.stringify({
+            version: health.version,
+            expectedVersion,
+            inviteRequired: invite?.required,
+            protectedStatus: vResp.status,
+          });
+          if (health.status === "ok" && verOk && invite?.required === true) {
+            return {
+              health,
+              audit: { passed_count: 0, total_checks: 0 },
+              sectorsCount: 0,
+            };
+          }
+        } else {
+          lastSnapshot = `HTTP statuses: health=${hResp.status} validate=${vResp.status} invite=${iResp.status}`;
+        }
+      } else if (hResp.ok && vResp.ok && cResp.ok && iResp.ok && pResp.ok) {
         const [health, audit, catalog, invite, pulse] = await Promise.all([
           hResp.json(),
           vResp.json(),

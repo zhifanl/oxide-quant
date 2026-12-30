@@ -136,7 +136,7 @@ export function createPageController({ navigateTo }) {
               <span>Portfolio Hub</span>
             </button>
             <button type="button" class="btn-primary" id="btn-home-activation-audit">
-              <span>Run 60-Second Audit — No Sign-Up</span>
+              <span>Run 60-Second Audit</span>
             </button>
             <button type="button" class="btn-outline" id="btn-home-refresh">
               <svg class="icon-14"><use href="#ic-refresh"></use></svg>
@@ -152,7 +152,7 @@ export function createPageController({ navigateTo }) {
           return `<div class="surface-card" id="activation-card">
             <div class="card-header"><div>
               <h2 class="card-title">Start in 60 Seconds (${doneCount}/${ACTIVATION_STEPS.length})</h2>
-              <span class="card-subtitle">No account needed. Audit a strategy, check the Validation Badge, then paper-trade it.</span>
+              <span class="card-subtitle">Members: audit a strategy, check the Validation Badge, then paper-trade it.</span>
             </div></div>
             <div class="legend-strip" style="padding:0 15px 14px;">
               ${ACTIVATION_STEPS.map(

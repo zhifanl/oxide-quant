@@ -88,7 +88,7 @@ export function buildCorsHeaders(request, env) {
   const headers = {
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers":
-      "Content-Type, Authorization, X-Oxide-Desk, X-Oxide-AI-Key, X-Turnstile-Token",
+      "Content-Type, Authorization, X-Oxide-Desk, X-Oxide-AI-Key, X-Oxide-Invite-Token, X-Turnstile-Token",
     "Access-Control-Expose-Headers":
       "X-Oxide-Colo, X-Oxide-Edge-Cache, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Retry-After",
     Vary: "Origin",
@@ -341,9 +341,10 @@ export async function sha256Bytes(text) {
 }
 
 async function getInviteSigningKey(env) {
-  const rawSecret = String(
-    env?.INVITE_SIGNING_SECRET || env?.INVITE_CODE || INVITE_FALLBACK_SHA256
-  );
+  // Fail closed: without a configured secret there is no valid cookie.
+  // Never fall back to a public value an attacker can read from source.
+  const rawSecret = String(env?.INVITE_SIGNING_SECRET || env?.INVITE_CODE || "").trim();
+  if (!rawSecret) return null;
   const keyBytes = await sha256Bytes(`oxide-cookie-sign-v1:${rawSecret}`);
   return crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, [
     "sign",
@@ -354,6 +355,7 @@ export async function createSignedInviteCookieValue(env, ttlSec = INVITE_TTL_SEC
   const expMs = Date.now() + ttlSec * 1000;
   const payload = `v1.${expMs}`;
   const key = await getInviteSigningKey(env);
+  if (!key) throw new Error("invite signing secret not configured");
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payload));
   return `${payload}.${hexFromBytes(sig)}`;
 }
@@ -377,7 +379,12 @@ export function parseCookieHeader(headerVal, name) {
 }
 
 export async function isInviteCookieValid(request, env) {
-  const token = parseCookieHeader(request?.headers?.get("Cookie"), INVITE_COOKIE_NAME);
+  // Cookie for same-origin web; X-Oxide-Invite-Token for mobile/cross-origin
+  // clients that cannot rely on cookies. Same signed value, same HMAC check.
+  const token =
+    parseCookieHeader(request?.headers?.get("Cookie"), INVITE_COOKIE_NAME) ||
+    String(request?.headers?.get("X-Oxide-Invite-Token") || "").trim() ||
+    null;
   if (!token) return false;
   const parts = token.split(".");
   if (parts.length !== 3 || parts[0] !== "v1") return false;
@@ -386,6 +393,7 @@ export async function isInviteCookieValid(request, env) {
   const providedSig = bytesFromHex(parts[2]);
   if (!providedSig) return false;
   const key = await getInviteSigningKey(env);
+  if (!key) return false;
   const expectedSig = new Uint8Array(
     await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`v1.${parts[1]}`))
   );
@@ -395,10 +403,12 @@ export async function isInviteCookieValid(request, env) {
 export async function verifySubmittedInviteCode(submitted, env) {
   const clean = String(submitted || "").trim();
   if (!clean || clean.length > 128) return false;
+  // Fail closed: no configured code means no code is valid.
+  if (!env?.INVITE_CODE) return false;
   const submittedDigest = await sha256Bytes(`${INVITE_SALT}${clean}`);
-  const expectedDigest = env?.INVITE_CODE
-    ? await sha256Bytes(`${INVITE_SALT}${String(env.INVITE_CODE).trim()}`)
-    : bytesFromHex(INVITE_FALLBACK_SHA256);
+  const expectedDigest = await sha256Bytes(
+    `${INVITE_SALT}${String(env.INVITE_CODE).trim()}`
+  );
   return constantTimeEqualBytes(submittedDigest, expectedDigest);
 }
 
@@ -429,6 +439,18 @@ export function recordInviteFailure(ip) {
 
 export function clearInviteFailures(ip) {
   inviteAttemptMap.delete(ip);
+}
+
+const PUBLIC_API_PATHS = new Set([
+  "/api/health",
+  "/api/invite/status",
+  "/api/invite/verify",
+  "/api/invite/lock",
+  "/api/turnstile/verify",
+]);
+
+export function isPublicApiPath(path) {
+  return PUBLIC_API_PATHS.has(path);
 }
 
 export function resolveRateTier(path) {

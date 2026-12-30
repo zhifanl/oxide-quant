@@ -145,7 +145,7 @@ function getWasmWorker() {
   if (wasmWorkerBroken || typeof Worker === "undefined") return null;
   if (!wasmWorker) {
     try {
-      const workerUrl = new URL("../workers/wasmWorker.js?v=6.8.2", import.meta.url);
+      const workerUrl = new URL("../workers/wasmWorker.js?v=6.8.3", import.meta.url);
       wasmWorker = new Worker(workerUrl, { type: "module" });
       wasmWorker.onmessage = (ev) => {
         const { id, ok, result, error } = ev.data || {};
@@ -177,7 +177,7 @@ function getWasmWorker() {
 async function ensureBrowserWasm() {
   if (state.wasm) return state.wasm;
   if (!browserWasmPromise) {
-    const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.8.2", import.meta.url).href;
+    const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.8.3", import.meta.url).href;
     browserWasmPromise = import(wasmEntryUrl)
       .then(async (mod) => {
         await mod.default();

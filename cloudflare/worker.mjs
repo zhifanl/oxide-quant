@@ -13,6 +13,7 @@ import {
   createSignedInviteCookieValue,
   extractClientIp,
   isInviteCookieValid,
+  isPublicApiPath,
   readBoundedJson,
   recordInviteFailure,
   sanitizeDeskId,
@@ -292,7 +293,7 @@ export default {
           {
             status: "ok",
             engine: "cloudflare-edge-rust-wasm",
-            version: "6.8.2",
+            version: "6.8.3",
             edge_colo: colo,
             turnstile_sitekey: tsEnabled ? env.TURNSTILE_SITEKEY : null,
             capabilities: {
@@ -366,7 +367,7 @@ export default {
           cookieVal
         )}; Path=/; Max-Age=${INVITE_TTL_SEC}; HttpOnly; SameSite=Lax${isHttps ? "; Secure" : ""}`;
         return replyJson(
-          { unlocked: true },
+          { unlocked: true, invite_token: cookieVal },
           200,
           { "Cache-Control": "no-store", "Set-Cookie": setCookie, "X-Oxide-Colo": colo }
         );
@@ -382,6 +383,19 @@ export default {
           200,
           { "Cache-Control": "no-store", "Set-Cookie": clearCookie, "X-Oxide-Colo": colo }
         );
+      }
+
+      // 1c. Membership gate: every non-public API requires a valid invite
+      // cookie. The visual gate alone is not authorization.
+      if (path.startsWith("/api/") && !isPublicApiPath(path)) {
+        const unlocked = await isInviteCookieValid(request, env);
+        if (!unlocked) {
+          return replyJson(
+            { error: "invite_required" },
+            401,
+            { "Cache-Control": "no-store", "X-Oxide-Colo": colo }
+          );
+        }
       }
 
       // 2. 2-Tier Cloudflare Edge Cache + Workers KV SEC 13F & Universe Endpoint
