@@ -302,6 +302,7 @@ export function initCommandModal() {
   });
 
   window.addEventListener("keydown", (e) => {
+    if ($("app-shell")?.classList.contains("invite-locked")) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
       openCommandModal("primary");

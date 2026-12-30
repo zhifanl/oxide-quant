@@ -1,7 +1,8 @@
 import { APP_BASE, notifyStore, state } from "./store.js";
 import { $ } from "./utils/format.js";
+import { applyLanguageToSubtree } from "./utils/i18n.js";
 
-const ASSET_VER = "?v=6.2.0";
+const ASSET_VER = "?v=6.3.0";
 
 const QUANT_ROUTES = new Set(["terminal", "research", "broker", "audit"]);
 
@@ -265,6 +266,7 @@ export async function navigateTo(rawRoute, options = {}) {
     }
     activeController = controller;
     activeRouteKey = route;
+    applyLanguageToSubtree(outlet);
     window.scrollTo({ top: 0, behavior: "instant" });
   } catch (err) {
     if (gen !== navGeneration) return;

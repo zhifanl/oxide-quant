@@ -408,6 +408,129 @@ async function verifyTurnstileCanonical(request, env, token, expectedAction) {
   return { ok: true, hostname: result.hostname, action: result.action };
 }
 
+const INVITE_COOKIE_NAME = "oxide_invite_session";
+const INVITE_SALT = "oxidequant-invite-v1:";
+const INVITE_FALLBACK_SHA256 =
+  "13a8af6c056369992fd5739031970e1b8434eea02d64baa3a15a02022bfb4121";
+const INVITE_TTL_SEC = 30 * 24 * 3600;
+const inviteAttemptMap = new Map();
+
+function bytesFromHex(hex) {
+  const clean = String(hex || "").trim().toLowerCase();
+  if (!/^[0-9a-f]+$/.test(clean) || clean.length % 2 !== 0) return null;
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function hexFromBytes(bytes) {
+  return Array.from(new Uint8Array(bytes))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function constantTimeEqualBytes(a, b) {
+  if (!a || !b || a.byteLength !== b.byteLength) return false;
+  if (typeof crypto?.subtle?.timingSafeEqual === "function") {
+    try {
+      return crypto.subtle.timingSafeEqual(a, b);
+    } catch (_) {}
+  }
+  let diff = 0;
+  for (let i = 0; i < a.byteLength; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+async function sha256Bytes(text) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return new Uint8Array(buf);
+}
+
+async function getInviteSigningKey(env) {
+  const rawSecret =
+    String(env?.INVITE_SIGNING_SECRET || env?.INVITE_CODE || INVITE_FALLBACK_SHA256);
+  const keyBytes = await sha256Bytes(`oxide-cookie-sign-v1:${rawSecret}`);
+  return crypto.subtle.importKey(
+    "raw",
+    keyBytes,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+}
+
+async function createSignedInviteCookieValue(env) {
+  const expMs = Date.now() + INVITE_TTL_SEC * 1000;
+  const payload = `v1.${expMs}`;
+  const key = await getInviteSigningKey(env);
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payload));
+  return `${payload}.${hexFromBytes(sig)}`;
+}
+
+function parseCookieHeader(headerVal, name) {
+  const raw = String(headerVal || "");
+  for (const part of raw.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    const k = part.slice(0, eq).trim();
+    if (k === name) return decodeURIComponent(part.slice(eq + 1).trim());
+  }
+  return null;
+}
+
+async function isInviteCookieValid(request, env) {
+  const token = parseCookieHeader(request.headers.get("Cookie"), INVITE_COOKIE_NAME);
+  if (!token) return false;
+  const parts = token.split(".");
+  if (parts.length !== 3 || parts[0] !== "v1") return false;
+  const expMs = Number(parts[1]);
+  if (!Number.isFinite(expMs) || expMs <= Date.now()) return false;
+  const providedSig = bytesFromHex(parts[2]);
+  if (!providedSig) return false;
+  const key = await getInviteSigningKey(env);
+  const expectedSig = new Uint8Array(
+    await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`v1.${parts[1]}`))
+  );
+  return constantTimeEqualBytes(providedSig, expectedSig);
+}
+
+async function verifySubmittedInviteCode(submitted, env) {
+  const clean = String(submitted || "").trim();
+  if (!clean || clean.length > 128) return false;
+  const submittedDigest = await sha256Bytes(`${INVITE_SALT}${clean}`);
+  const expectedDigest = env?.INVITE_CODE
+    ? await sha256Bytes(`${INVITE_SALT}${String(env.INVITE_CODE).trim()}`)
+    : bytesFromHex(INVITE_FALLBACK_SHA256);
+  return constantTimeEqualBytes(submittedDigest, expectedDigest);
+}
+
+function checkInviteRateLimit(ip) {
+  const now = Date.now();
+  const windowMs = 15 * 60_000;
+  if (inviteAttemptMap.size > 500) inviteAttemptMap.clear();
+  const rec = inviteAttemptMap.get(ip);
+  if (!rec || now - rec.firstTs > windowMs) {
+    return { blocked: false };
+  }
+  if (rec.count >= 10) {
+    return { blocked: true, retryAfterSec: Math.ceil((windowMs - (now - rec.firstTs)) / 1000) };
+  }
+  return { blocked: false };
+}
+
+function recordInviteFailure(ip) {
+  const now = Date.now();
+  const windowMs = 15 * 60_000;
+  const rec = inviteAttemptMap.get(ip);
+  if (!rec || now - rec.firstTs > windowMs) {
+    inviteAttemptMap.set(ip, { count: 1, firstTs: now });
+  } else {
+    rec.count += 1;
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -459,7 +582,7 @@ export default {
           {
             status: "ok",
             engine: "cloudflare-edge-rust-wasm",
-            version: "6.2.0",
+            version: "6.3.0",
             edge_colo: colo,
             turnstile_sitekey: tsEnabled ? env.TURNSTILE_SITEKEY : null,
             capabilities: {
@@ -467,6 +590,7 @@ export default {
               websocket_streaming: Boolean(env.BROKER_DO),
               kv_13f_cache: Boolean(env.OXIDE_INTEL_KV),
               turnstile_siteverify: tsEnabled,
+              invite_gate: true,
               sec_13f_categories: 10,
               market_sectors: 12,
               quant_strategies: 8,
@@ -477,6 +601,64 @@ export default {
           },
           200,
           { "X-Oxide-Colo": colo }
+        );
+      }
+
+      // 1b. Invitation-Only Access Gate Endpoints (Constant-Time + Signed HttpOnly Cookie)
+      if (path === "/api/invite/status" && request.method === "GET") {
+        const unlocked = await isInviteCookieValid(request, env);
+        return replyJson(
+          { required: true, unlocked },
+          200,
+          { "Cache-Control": "no-store", "X-Oxide-Colo": colo }
+        );
+      }
+
+      if (path === "/api/invite/verify" && request.method === "POST") {
+        const clientIp =
+          request.headers.get("CF-Connecting-IP") ||
+          request.headers.get("X-Forwarded-For") ||
+          "unknown";
+        const rl = checkInviteRateLimit(clientIp);
+        if (rl.blocked) {
+          return replyJson(
+            { unlocked: false, error: "rate_limited", retry_after_sec: rl.retryAfterSec },
+            429,
+            { "Cache-Control": "no-store", "Retry-After": String(rl.retryAfterSec || 60) }
+          );
+        }
+        const body = await readBoundedJson(request);
+        const ok = await verifySubmittedInviteCode(body?.code, env);
+        if (!ok) {
+          recordInviteFailure(clientIp);
+          return replyJson(
+            { unlocked: false, error: "invalid_invite_code" },
+            401,
+            { "Cache-Control": "no-store" }
+          );
+        }
+        inviteAttemptMap.delete(clientIp);
+        const cookieVal = await createSignedInviteCookieValue(env);
+        const isHttps = url.protocol === "https:";
+        const setCookie = `${INVITE_COOKIE_NAME}=${encodeURIComponent(
+          cookieVal
+        )}; Path=/; Max-Age=${INVITE_TTL_SEC}; HttpOnly; SameSite=Lax${isHttps ? "; Secure" : ""}`;
+        return replyJson(
+          { unlocked: true },
+          200,
+          { "Cache-Control": "no-store", "Set-Cookie": setCookie, "X-Oxide-Colo": colo }
+        );
+      }
+
+      if (path === "/api/invite/lock" && request.method === "POST") {
+        const isHttps = url.protocol === "https:";
+        const clearCookie = `${INVITE_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${
+          isHttps ? "; Secure" : ""
+        }`;
+        return replyJson(
+          { unlocked: false },
+          200,
+          { "Cache-Control": "no-store", "Set-Cookie": clearCookie, "X-Oxide-Colo": colo }
         );
       }
 

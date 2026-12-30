@@ -41,6 +41,7 @@ fn embedded_src_module(rel: &str) -> Option<&'static str> {
         "router.js" => Some(include_str!("../../../web/src/router.js")),
         "store.js" => Some(include_str!("../../../web/src/store.js")),
         "utils/format.js" => Some(include_str!("../../../web/src/utils/format.js")),
+        "utils/i18n.js" => Some(include_str!("../../../web/src/utils/i18n.js")),
         "services/liveIntel.js" => Some(include_str!("../../../web/src/services/liveIntel.js")),
         "services/engine.js" => Some(include_str!("../../../web/src/services/engine.js")),
         "services/cloudSync.js" => Some(include_str!("../../../web/src/services/cloudSync.js")),
@@ -65,6 +66,9 @@ fn embedded_src_module(rel: &str) -> Option<&'static str> {
         }
         "components/commandModal.js" => {
             Some(include_str!("../../../web/src/components/commandModal.js"))
+        }
+        "components/inviteGate.js" => {
+            Some(include_str!("../../../web/src/components/inviteGate.js"))
         }
         "components/parameterRail.js" => {
             Some(include_str!("../../../web/src/components/parameterRail.js"))

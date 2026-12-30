@@ -1,4 +1,5 @@
 import { initCommandModal, openCommandModal } from "./components/commandModal.js";
+import { initInviteGate } from "./components/inviteGate.js";
 import { initShellChrome, syncActiveSecurityChrome } from "./components/shell.js";
 import {
   initRouterEvents,
@@ -18,8 +19,11 @@ import {
 } from "./services/engine.js";
 import { APP_BASE, state } from "./store.js";
 import { $ } from "./utils/format.js";
+import { applyLanguageToSubtree, initI18n } from "./utils/i18n.js";
 
 async function bootstrapApp() {
+  initI18n();
+  initInviteGate();
   restoreSpaRedirectIfNeeded();
   const authCallback = inspectAuthCallbackParams();
   const initialRoute = parseWindowLocation();
@@ -77,6 +81,7 @@ async function bootstrapApp() {
     pushHistory:
       window.location.pathname === "/" || window.location.pathname === `${APP_BASE}/`,
   });
+  applyLanguageToSubtree(document.body);
 
   if (state.runtimeMode === "server") {
     await pollServerBrokerStatus();

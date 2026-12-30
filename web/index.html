@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=6.2.0" />
+  <link rel="stylesheet" href="./styles.css?v=6.3.0" />
   <script src="./vendor/lightweight-charts.standalone.production.js"></script>
   <script src="./vendor/supabase.min.js"></script>
 </head>
@@ -60,9 +60,13 @@
     <symbol id="ic-menu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7H20" /><path d="M4 12H20" /><path d="M4 17H20" /></symbol>
     <symbol id="ic-bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8C6 15 3 17 3 17H21C21 17 18 15 18 8Z" /><path d="M13.7 21A2 2 0 0 1 10.3 21" /></symbol>
     <symbol id="ic-printer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V3H18V9" /><path d="M6 18H4A2 2 0 0 1 2 16V11A2 2 0 0 1 4 9H20A2 2 0 0 1 22 11V16A2 2 0 0 1 20 18H18" /><rect x="6" y="14" width="12" height="7" /></symbol>
+    <symbol id="ic-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="11" width="15" height="10" rx="2.5" /><path d="M8 11V7.5A4 4 0 0 1 16 7.5V11" /><circle cx="12" cy="16" r="1.2" /></symbol>
+    <symbol id="ic-unlock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="11" width="15" height="10" rx="2.5" /><path d="M8 11V7.5A4 4 0 0 1 15.6 6" /><circle cx="12" cy="16" r="1.2" /></symbol>
+    <symbol id="ic-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12C4.6 7.8 8 5.5 12 5.5C16 5.5 19.4 7.8 21.5 12C19.4 16.2 16 18.5 12 18.5C8 18.5 4.6 16.2 2.5 12Z" /><circle cx="12" cy="12" r="3" /></symbol>
+    <symbol id="ic-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3L21 21" /><path d="M10.6 10.6A2.8 2.8 0 0 0 13.4 13.4" /><path d="M9.4 5.9A9.6 9.6 0 0 1 12 5.5C16 5.5 19.4 7.8 21.5 12C20.7 13.6 19.6 15 18.3 16" /><path d="M6.2 7.2C4.6 8.4 3.4 10 2.5 12C4.6 16.2 8 18.5 12 18.5C13.6 18.5 15.1 18.1 16.5 17.4" /></symbol>
   </svg>
 
-  <div class="app-shell">
+  <div class="app-shell invite-locked" id="app-shell" inert>
     <!-- Top Application Navigation (Unified One-Stop Hub + Toggleable Quant Lab) -->
     <header class="topbar">
       <div class="topbar-left">
@@ -129,8 +133,18 @@
           <strong id="header-regime-val">Live</strong>
         </div>
 
+        <button type="button" class="lang-toggle-btn" id="btn-lang-toggle" data-lang-toggle="1" title="Switch interface language (English / 简体中文)" aria-label="Switch language" aria-pressed="false" data-no-i18n="1">
+          <span data-lang-opt="en" class="active">EN</span>
+          <span class="lang-sep">/</span>
+          <span data-lang-opt="zh">中文</span>
+        </button>
+
         <button type="button" class="icon-btn" id="btn-theme-toggle" title="Switch Dark / Light interface theme" aria-label="Toggle color theme">
           <svg class="icon-16" id="theme-icon-svg"><use href="#ic-sun"></use></svg>
+        </button>
+
+        <button type="button" class="icon-btn" id="btn-lock-session" title="Lock Terminal" aria-label="Lock Terminal">
+          <svg class="icon-15"><use href="#ic-lock"></use></svg>
         </button>
 
         <button type="button" class="btn-outline compact" id="btn-open-guide" title="System architecture, hub guide, and licenses">
@@ -171,6 +185,64 @@
           <div class="empty-cell">Initializing OxideQuant modular runtime...</div>
         </div>
       </main>
+    </div>
+  </div>
+
+  <!-- Invitation-Only Frosted Glass Access Gate -->
+  <div class="invite-gate-overlay open" id="invite-gate-overlay" role="dialog" aria-modal="true" aria-labelledby="invite-gate-title">
+    <div class="invite-gate-card">
+      <div class="invite-gate-top">
+        <div class="invite-brand-row">
+          <img src="./assets/logo-128.png" srcset="./assets/logo-64.png 1x, ./assets/logo-128.png 2x" alt="OxideQuant Logo" width="38" height="38" class="invite-logo-img" />
+          <div>
+            <div class="invite-brand-name" data-no-i18n="1">OxideQuant</div>
+            <span class="invite-access-pill">PRIVATE ACCESS</span>
+          </div>
+        </div>
+        <button type="button" class="lang-toggle-btn" id="btn-invite-lang-toggle" data-lang-toggle="1" title="Switch language (English / 简体中文)" aria-label="Switch language" aria-pressed="false" data-no-i18n="1">
+          <span data-lang-opt="en" class="active">EN</span>
+          <span class="lang-sep">/</span>
+          <span data-lang-opt="zh">中文</span>
+        </button>
+      </div>
+
+      <h1 class="invite-gate-title" id="invite-gate-title">Invitation-Only Terminal</h1>
+      <p class="invite-gate-desc">Enter your private invitation code to unlock live market pulse, multi-decade SEC research, Wall Street price targets, AI Trade Coach, and the quantitative backtesting engine.</p>
+
+      <form class="invite-gate-form" id="invite-gate-form" autocomplete="off">
+        <label class="invite-field-label" for="invite-code-input">INVITATION CODE</label>
+        <div class="invite-input-wrap">
+          <svg class="icon-16 invite-lead-icon"><use href="#ic-lock"></use></svg>
+          <input
+            type="password"
+            id="invite-code-input"
+            class="invite-code-input"
+            placeholder="Enter invitation code..."
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            required
+          />
+          <button type="button" class="invite-eye-btn" id="btn-invite-toggle-vis" aria-label="Show or hide invitation code" aria-pressed="false">
+            <svg class="icon-16"><use href="#ic-eye"></use></svg>
+          </button>
+        </div>
+
+        <div class="invite-error-msg" id="invite-gate-error" role="alert" hidden>
+          Invalid invitation code. Please check your passkey and try again.
+        </div>
+
+        <button type="submit" class="btn-primary invite-submit-btn" id="btn-invite-submit">
+          <svg class="icon-15"><use href="#ic-unlock"></use></svg>
+          <span>Unlock Terminal</span>
+        </button>
+      </form>
+
+      <div class="invite-feature-strip">
+        <span class="invite-feat-chip">Market Pulse &amp; 13F</span>
+        <span class="invite-feat-chip">20Y Financials &amp; Targets</span>
+        <span class="invite-feat-chip">AI Trade Coach &amp; Quant</span>
+      </div>
     </div>
   </div>
 
@@ -264,6 +336,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=6.2.0"></script>
+  <script type="module" src="./src/main.js?v=6.3.0"></script>
 </body>
 </html>
