@@ -62,17 +62,18 @@ Every pull request must pass all five specialist review angles below (enforced a
 Run all commands below from the repository root before pushing or approving any change:
 
 ```bash
-# 1. Rust formatting, strict Clippy lints (native + wasm32), and full unit/invariant test suite
+# 1. Rust formatting, strict Clippy lints (native + wasm32), full tests & >=90% LLVM line coverage
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p oxide-wasm --target wasm32-unknown-unknown -- -D warnings
 cargo test --workspace
+cargo llvm-cov -p oxide-core -p oxide-wasm --locked --summary-only --fail-under-lines 90
 
 # 2. Build WebAssembly package and stage dist/
 bash ./scripts/build-wasm.sh
 
-# 3. Run Node unit test suites, check JS/MJS syntax, and run the 11-check Automated PR Review Agent
-npm test
+# 3. Run Node unit test suites with >=90% c8 line coverage, check JS/MJS syntax, and run the 11-check Automated PR Review Agent
+npm run test:coverage
 npm run check:syntax
 npm run review:agent
 ```

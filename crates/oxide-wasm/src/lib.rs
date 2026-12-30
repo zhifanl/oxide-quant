@@ -666,10 +666,123 @@ mod tests {
             serde_json::from_str(&core_compute_drip_json(&drip_payload).unwrap()).unwrap();
         assert!(drip_out["final_value_drip_usd"].as_f64().unwrap() > 25000.0);
 
-        // Malformed JSON payloads return clean Err strings
+        // Minimal serde-default payloads for DRIP and DCF exercise all serde default helpers
+        let drip_defaults_out: serde_json::Value = serde_json::from_str(
+            &core_compute_drip_json(r#"{"initial_investment_usd":10000,"starting_yield_pct":3.0}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(drip_defaults_out["years"], 20);
+        let dcf_defaults_out: serde_json::Value = serde_json::from_str(
+            &core_compute_dcf_json(
+                r#"{"symbol":"MSFT","current_price":400,"fcf_ttm":70000000000,"cash_and_equivalents":80000000000,"total_debt":40000000000,"diluted_shares":7500000000}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(dcf_defaults_out["fair_value_per_share"].as_f64().unwrap() > 0.0);
+
+        // Portfolio, Screener, Comparator, Investor Dossier, Portfolio Disciplines, and Psychology
+        let c2 = generate_stress_scenario_candles("STRESS-BULL", "1d", 240, 88, 1_765_000_000);
+        let port_payload = serde_json::json!({
+            "assets": [
+                { "symbol": "AAA", "name": "Alpha", "candles": candles },
+                { "symbol": "BBB", "name": "Beta", "candles": c2 }
+            ]
+        })
+        .to_string();
+        let port_out: serde_json::Value =
+            serde_json::from_str(&core_run_portfolio_json(&port_payload).unwrap()).unwrap();
+        assert_eq!(port_out["attributions"].as_array().unwrap().len(), 2);
+
+        let scr_out: serde_json::Value =
+            serde_json::from_str(&core_run_screener_json(&port_payload).unwrap()).unwrap();
+        assert_eq!(scr_out["rows"].as_array().unwrap().len(), 2);
+
+        let cmp_rel_payload = serde_json::json!({
+            "assets": [
+                { "symbol": "AAA", "name": "Alpha", "candles": candles },
+                { "symbol": "BBB", "name": "Beta", "candles": c2 }
+            ],
+            "risk_free_rate_pct": 4.25
+        })
+        .to_string();
+        let cmp_rel_out: serde_json::Value =
+            serde_json::from_str(&core_run_comparator_json(&cmp_rel_payload).unwrap()).unwrap();
+        assert_eq!(cmp_rel_out["summaries"].as_array().unwrap().len(), 2);
+
+        let dossier_default_src = serde_json::json!({
+            "symbol": "AAPL",
+            "candles": candles,
+            "fundamentals": { "symbol": "AAPL", "name": "Apple Inc.", "forward_pe": 26.0, "roe_pct": 45.0 }
+        })
+        .to_string();
+        let d_out: serde_json::Value =
+            serde_json::from_str(&core_build_investor_dossier_json(&dossier_default_src).unwrap())
+                .unwrap();
+        assert_eq!(d_out["data_source"], "Live Market Feed");
+
+        let dossier_custom_src = serde_json::json!({
+            "symbol": "MSFT",
+            "data_source": "Edge Yahoo",
+            "candles": candles
+        })
+        .to_string();
+        let d_out2: serde_json::Value =
+            serde_json::from_str(&core_build_investor_dossier_json(&dossier_custom_src).unwrap())
+                .unwrap();
+        assert_eq!(d_out2["data_source"], "Edge Yahoo");
+
+        let disc_payload = serde_json::json!({
+            "symbols": ["AAPL", "VOO", "BTC-USD"],
+            "portfolio_vol_pct": 18.5,
+            "portfolio_sharpe": 1.3,
+            "diversification_benefit_pct": 12.0,
+            "weighted_forward_pe": 22.0,
+            "weighted_roe_pct": 24.0,
+            "weighted_dividend_yield_pct": 1.8,
+            "portfolio_return_pct": 19.0
+        })
+        .to_string();
+        let disc_out: serde_json::Value =
+            serde_json::from_str(&core_evaluate_portfolio_disciplines_json(&disc_payload).unwrap())
+                .unwrap();
+        assert_eq!(disc_out.as_array().unwrap().len(), 10);
+
+        let psych_payload = serde_json::json!({
+            "lot_method": "acb",
+            "fills": [
+                { "id": "f1", "broker": "Wealthsimple", "account_label": "TFSA", "symbol": "NVDA", "side": "buy", "quantity": 5.0, "price": 100.0, "fee": 0.0, "currency": "USD", "executed_at": "2026-01-05" },
+                { "id": "f2", "broker": "Wealthsimple", "account_label": "TFSA", "symbol": "NVDA", "side": "sell", "quantity": 5.0, "price": 125.0, "fee": 0.0, "currency": "USD", "executed_at": "2026-01-25" }
+            ],
+            "market_series": {},
+            "journal_entries": []
+        })
+        .to_string();
+        let psych_out: serde_json::Value =
+            serde_json::from_str(&core_analyze_trading_psychology_json(&psych_payload).unwrap())
+                .unwrap();
+        assert_eq!(psych_out["lot_method"], "acb");
+        assert_eq!(psych_out["summary"]["closed_round_trips"], 1);
+
+        // Zero seed triggers default_seed_for fallback
+        let default_seed_stress: Vec<Candle> = serde_json::from_str(
+            &wasm_generate_stress_candles_json("STRESS-BULL", "1d", 100, 0.0, 1_765_000_000.0),
+        )
+        .unwrap();
+        assert_eq!(default_seed_stress.len(), 120); // clamped from 100 -> 120
+
+        // Malformed JSON payloads return clean Err strings across all core endpoints
         assert!(core_run_backtest_json("{bad json").is_err());
-        assert!(core_compute_dcf_json("{}").is_err());
+        assert!(core_compare_strategies_json("{bad json").is_err());
+        assert!(core_optimize_strategy_json("{bad json").is_err());
         assert!(core_run_portfolio_json("{}").is_err());
+        assert!(core_run_screener_json("{bad").is_err());
+        assert!(core_build_investor_dossier_json("{bad").is_err());
+        assert!(core_evaluate_portfolio_disciplines_json("{bad").is_err());
+        assert!(core_compute_dcf_json("{}").is_err());
+        assert!(core_analyze_trading_psychology_json("{bad").is_err());
+        assert!(core_compute_drip_json("{bad").is_err());
         assert!(core_run_comparator_json("{}").is_err());
     }
 
@@ -685,35 +798,98 @@ mod tests {
             "seed": 777
         })
         .to_string();
-        let mut broker = WasmPaperBroker::from_init_json(&init_json).unwrap();
-        broker.set_running(true);
-        let snap1: serde_json::Value = serde_json::from_str(&broker.step_simulated(false)).unwrap();
-        assert_eq!(snap1["running"], true);
+        assert!(WasmPaperBroker::from_init_json("{bad").is_err());
 
-        // Millisecond timestamp and NaN price guards
+        // Omit seed to cover default_seed_for fallback on both init and reload
+        let init_no_seed = serde_json::json!({
+            "symbol": "TEST-USD",
+            "timeframe": "1h",
+            "data_source": "UnitTest",
+            "candles": candles
+        })
+        .to_string();
+        let mut broker = WasmPaperBroker::from_init_json(&init_no_seed).unwrap();
+        let started: serde_json::Value = serde_json::from_str(&broker.set_running(true)).unwrap();
+        assert_eq!(started["running"], true);
+        let paused: serde_json::Value = serde_json::from_str(&broker.set_running(false)).unwrap();
+        assert_eq!(paused["running"], false);
+
+        // Flatten when no open position logs info without failing
+        let flat_empty: serde_json::Value = serde_json::from_str(&broker.flatten()).unwrap();
+        assert!(flat_empty["open_position"].is_null());
+
+        let snap1: serde_json::Value = serde_json::from_str(&broker.step_simulated(false)).unwrap();
         let before_px = snap1["last_price"].as_f64().unwrap();
+
+        // NaN, negative, seconds, milliseconds, and fallback-timestamp tick paths
         let nan_snap: serde_json::Value =
             serde_json::from_str(&broker.ingest_spot_tick(f64::NAN, 1_765_500_000.0)).unwrap();
         assert_eq!(nan_snap["last_price"].as_f64().unwrap(), before_px);
+        let neg_snap: serde_json::Value =
+            serde_json::from_str(&broker.ingest_spot_tick(-10.0, 1_765_500_000.0)).unwrap();
+        assert_eq!(neg_snap["last_price"].as_f64().unwrap(), before_px);
+
+        let sec_snap: serde_json::Value =
+            serde_json::from_str(&broker.ingest_spot_tick(before_px * 1.005, 1_765_500_000.0))
+                .unwrap();
+        assert!((sec_snap["last_price"].as_f64().unwrap() - before_px * 1.005).abs() < 1e-6);
+
+        let fallback_ts_snap: serde_json::Value =
+            serde_json::from_str(&broker.ingest_spot_tick(before_px * 1.008, 0.0)).unwrap();
+        assert!(
+            (fallback_ts_snap["last_price"].as_f64().unwrap() - before_px * 1.008).abs() < 1e-6
+        );
 
         let ms_snap: serde_json::Value =
-            serde_json::from_str(&broker.ingest_spot_tick(before_px * 1.01, 1_765_500_000_000.0))
+            serde_json::from_str(&broker.ingest_spot_tick(before_px * 1.01, 1_765_510_000_000.0))
                 .unwrap();
         assert!((ms_snap["last_price"].as_f64().unwrap() - before_px * 1.01).abs() < 1e-6);
 
-        // Reload honors seed and resets session cleanly
+        // Reload honors seed and resets session cleanly; malformed reload returns Err
+        assert!(broker.reload_market_inner("{bad").is_err());
         let reloaded: serde_json::Value =
-            serde_json::from_str(&broker.reload_market_inner(&init_json).unwrap()).unwrap();
+            serde_json::from_str(&broker.reload_market_inner(&init_no_seed).unwrap()).unwrap();
         assert_eq!(reloaded["ticks_processed"], 0);
+        let reloaded_seeded: serde_json::Value =
+            serde_json::from_str(&broker.reload_market_inner(&init_json).unwrap()).unwrap();
+        assert_eq!(reloaded_seeded["ticks_processed"], 0);
 
-        // Configure and manual order + flatten
-        let cfg_snap: serde_json::Value = serde_json::from_str(
-            &broker
-                .configure_inner(r#"{"speed_multiplier":10,"strategy_id":"ema_regime"}"#)
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(cfg_snap["speed_multiplier"], 10);
+        // Restore cloud state + hibernation metadata + malformed error path
+        assert!(broker.restore_cloud_state_inner("{bad").is_err());
+        let restore_payload = serde_json::json!({
+            "cash": 42_500.0,
+            "open_position": null,
+            "trades": [],
+            "pending_order": null,
+            "subticks_in_bar": 2,
+            "ticks_processed": 75,
+            "circuit_breaker_triggered": false,
+            "max_drawdown_pct": 4.2,
+            "peak_equity": 45_000.0,
+            "benchmark_base_price": 100.0
+        })
+        .to_string();
+        let restored: serde_json::Value =
+            serde_json::from_str(&broker.restore_cloud_state_inner(&restore_payload).unwrap())
+                .unwrap();
+        assert_eq!(restored["ticks_processed"], 75);
+        assert!((restored["cash"].as_f64().unwrap() - 42_500.0).abs() < 1e-6);
+
+        // Configure params, risk, feed_mode, speed_multiplier, strategy_id + malformed error path
+        assert!(broker.configure_inner("{bad").is_err());
+        let full_cfg = serde_json::json!({
+            "params": StrategyParameters::default(),
+            "risk": ExecutionRiskConfig { initial_capital: 50.0, ..ExecutionRiskConfig::default() },
+            "speed_multiplier": 99,
+            "feed_mode": "live_exchange_quote",
+            "strategy_id": "ema_regime"
+        })
+        .to_string();
+        let cfg_snap: serde_json::Value =
+            serde_json::from_str(&broker.configure_inner(&full_cfg).unwrap()).unwrap();
+        assert_eq!(cfg_snap["speed_multiplier"], 20); // clamped to 20
+        assert_eq!(cfg_snap["strategy_id"], "ema_regime");
+
         let bought: serde_json::Value =
             serde_json::from_str(&broker.place_manual_order("buy", 1000.0)).unwrap();
         assert!(bought["open_position"].is_object());

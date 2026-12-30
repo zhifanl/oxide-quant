@@ -1428,10 +1428,10 @@ const ZH_PATTERNS = [
   [/^High: (\$[\d,.]+)$/, "最高: $1"],
   [/^YoY Growth: (.+)$/, "同比增速: $1"],
   [/^Period (.+) · (.+)$/, "周期 $1 · $2"],
-  [/^(\d+)th Historical Percentile$/, "处于历史第 $1 百分位"],
+  [/^(\d+)(?:st|nd|rd|th) Historical Percentile$/, "处于历史第 $1 百分位"],
   [/^(\d+)Y SEC XBRL anchor$/, "$1 年 SEC XBRL 财报锚定"],
   [
-    /^([A-Z0-9.\-]+) trades at ([\d.]+)x (P\/E|P\/S|P\/FCF) \((\d+)th pct vs (\d+)Y median ([\d.]+)x\) — (Historically Discounted Zone|Historically Rich Premium|Mid-Cycle Fair Valuation Band)$/,
+    /^([A-Z0-9.\-]+) trades at ([\d.]+)x (P\/E|P\/S|P\/FCF) \((\d+)(?:st|nd|rd|th) pct vs (\d+)Y median ([\d.]+)x\) — (Historically Discounted Zone|Historically Rich Premium|Mid-Cycle Fair Valuation Band)$/,
     (_, sym, cur, m, pct, yrs, med, zone) => {
       const zZh =
         zone === "Historically Discounted Zone"

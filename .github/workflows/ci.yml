@@ -33,8 +33,11 @@ jobs:
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: rustfmt, clippy, llvm-tools-preview
           targets: wasm32-unknown-unknown
+
+      - name: Install cargo-llvm-cov for Rust line coverage gate
+        uses: taiki-e/install-action@cargo-llvm-cov
 
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
@@ -59,6 +62,16 @@ jobs:
       - name: Run full Rust unit, HTTP & 20-point quantitative invariant tests
         run: cargo test --workspace --locked
 
+      - name: Enforce >= 90% Rust LLVM line coverage (oxide-core + oxide-wasm)
+        run: |
+          set -o pipefail
+          {
+            echo "## Rust LLVM Coverage (oxide-core + oxide-wasm, Gate: >= 90% lines)"
+            echo '```text'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cargo llvm-cov -p oxide-core -p oxide-wasm --locked --summary-only --fail-under-lines 90 | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
       - name: Run headless CLI 8-strategy benchmark & 20-point audit (deterministic)
         run: cargo run -p oxide-server --locked -- --cli --symbol STRESS-REGIME --timeframe 1d --limit 400
 
@@ -66,7 +79,7 @@ jobs:
         run: bash ./scripts/build-wasm.sh
 
   js-edge-and-deno-ci:
-    name: Node Tests, JS/MJS Syntax, PR Review Agent & Deno Type-Check
+    name: Node Tests (>=90% Coverage), JS/MJS Syntax, PR Review Agent & Deno Type-Check
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -77,14 +90,25 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22"
+          cache: "npm"
 
       - name: Setup Deno 2
         uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
 
-      - name: Run Node unit test suites (CSV importer, i18n, SEC 13F XML, Edge Security)
-        run: npm test
+      - name: Install devDependencies (c8 coverage runner)
+        run: npm ci
+
+      - name: Run Node unit test suites & enforce >= 90% c8 line coverage
+        run: |
+          set -o pipefail
+          {
+            echo "## Web & Edge JS V8 Coverage (c8, Gate: >= 90% lines)"
+            echo '```text'
+          } >> "$GITHUB_STEP_SUMMARY"
+          npm run test:coverage | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify all Frontend, Worker, Script & Test ES modules
         run: npm run check:syntax

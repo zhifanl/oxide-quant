@@ -1,0 +1,24 @@
+{
+  "all": true,
+  "check-coverage": true,
+  "lines": 90,
+  "functions": 90,
+  "include": [
+    "cloudflare/edgeSecurity.mjs",
+    "cloudflare/geminiAi.mjs",
+    "cloudflare/marketData.mjs",
+    "cloudflare/secEdgar.mjs",
+    "web/src/store.js",
+    "web/src/utils/format.js",
+    "web/src/utils/i18n.js",
+    "web/src/services/brokerImporter.js",
+    "web/src/services/liveTicker.js",
+    "web/src/services/membership.js"
+  ],
+  "reporter": [
+    "text",
+    "text-summary",
+    "lcov",
+    "json-summary"
+  ]
+}

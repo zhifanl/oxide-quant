@@ -1,41 +1,62 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  BROKER_EXPORT_GUIDES,
+  EMOTION_TAGS,
   cleanNum,
   findHeaderRow,
   mapActionToSide,
   parseBrokerageCsv,
+  parseCsvMatrix,
 } from "../web/src/services/brokerImporter.js";
+
+test("BROKER_EXPORT_GUIDES and EMOTION_TAGS expose complete broker metadata", () => {
+  assert.equal(BROKER_EXPORT_GUIDES.length, 8);
+  assert.ok(BROKER_EXPORT_GUIDES.some((g) => g.id === "Wealthsimple" && g.lotDefault === "acb"));
+  assert.ok(BROKER_EXPORT_GUIDES.some((g) => g.id === "Interactive Brokers" && g.lotDefault === "fifo"));
+  assert.ok(EMOTION_TAGS.includes("Calm / Planned"));
+  assert.ok(EMOTION_TAGS.includes("Revenge / Tilt"));
+});
+
+test("parseCsvMatrix handles UTF-8 BOM, CRLF, quoted commas, escaped quotes, and blank rows", () => {
+  const raw = '\uFEFFDate,Symbol,Notes\r\n2026-01-01,AAPL,"Bought ""core"", lot 1"\r\n\r\n2026-01-02,MSFT,Plain';
+  const rows = parseCsvMatrix(raw);
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows[0], ["Date", "Symbol", "Notes"]);
+  assert.deepEqual(rows[1], ["2026-01-01", "AAPL", 'Bought "core", lot 1']);
+  assert.deepEqual(rows[2], ["2026-01-02", "MSFT", "Plain"]);
+});
 
 test("cleanNum strips full currency codes without mangling arbitrary letters", () => {
   assert.equal(cleanNum("$1,234.56"), 1234.56);
   assert.equal(cleanNum("CAD 42.50"), 42.5);
   assert.equal(cleanNum("EUR 99.10"), 99.1);
   assert.equal(cleanNum("GBP (15.25)"), -15.25);
+  assert.ok(Number.isNaN(cleanNum(null)));
+  assert.ok(Number.isNaN(cleanNum("")));
   assert.ok(Number.isNaN(cleanNum("--")));
   assert.ok(Number.isNaN(cleanNum("N/A")));
   assert.ok(Number.isNaN(cleanNum("USD")));
+  assert.ok(Number.isNaN(cleanNum("not-a-number")));
 });
 
 test("mapActionToSide prioritizes explicit Action column over Description company names", () => {
-  // Best Buy Co Inc dividend must NEVER be misclassified as 'buy'
   assert.equal(mapActionToSide("Dividend", "BEST BUY CO INC CASH DIVIDEND"), "dividend");
   assert.equal(mapActionToSide("Cash Dividend", "BEST BUY CO INC"), "dividend");
   assert.equal(mapActionToSide("DRIP", "VANGUARD S&P 500 REINVEST"), "drip");
-  // Robinhood option transaction codes
   assert.equal(mapActionToSide("BTO", "NVDA Call"), "buy");
   assert.equal(mapActionToSide("STC", "NVDA Call"), "sell");
   assert.equal(mapActionToSide("SLD", "AAPL"), "sell");
-  // Fallback to description only when Action is blank
   assert.equal(mapActionToSide("", "AAPL - Apple Inc.: Bought 5 shares @ $220.00"), "buy");
+  assert.equal(mapActionToSide("", ""), "");
 });
 
-test("parseBrokerageCsv detects and parses Charles Schwab with Fees & Comm", async () => {
+test("parseBrokerageCsv detects and parses Charles Schwab with Fees & Comm and AM/PM dates", async () => {
   const csv = [
     '"Transactions for account Individual"',
     '"Date","Action","Symbol","Description","Quantity","Price","Fees & Comm","Amount"',
-    '"01/15/2026","Buy","NVDA","NVIDIA CORP","10","$140.50","$0.65","-$1,405.65"',
-    '"02/10/2026","Cash Dividend","BBY","BEST BUY CO INC","","","$0.00","$28.20"',
+    '"01/15/2026 12:30:15 AM","Buy","$NVDA","NVIDIA CORP","10","$140.50","$0.65","-$1,405.65"',
+    '"02/10/2026 2:15 PM","Cash Dividend","BBY","BEST BUY CO INC","","","$0.00","$28.20"',
     '"02/18/2026","Sell","NVDA","NVIDIA CORP","10","$152.00","$0.65","$1,519.35"',
   ].join("\n");
 
@@ -45,8 +66,10 @@ test("parseBrokerageCsv detects and parses Charles Schwab with Fees & Comm", asy
   assert.equal(parsed.fills.length, 3);
   assert.equal(parsed.fills[0].side, "buy");
   assert.equal(parsed.fills[0].symbol, "NVDA");
+  assert.equal(parsed.fills[0].executed_at, "2026-01-15T00:30:15Z");
   assert.equal(parsed.fills[0].fee, 0.65);
   assert.equal(parsed.fills[1].side, "dividend");
+  assert.equal(parsed.fills[1].executed_at, "2026-02-10T14:15:00Z");
   assert.equal(parsed.fills[1].symbol, "BBY");
   assert.equal(parsed.fills[1].price, 28.2);
   assert.equal(parsed.fills[2].side, "sell");
@@ -74,37 +97,100 @@ test("parseBrokerageCsv detects modern Coinbase CSV without Price Currency colli
   assert.equal(parsed.fills[1].price, 102000);
 });
 
-test("parseBrokerageCsv parses Wealthsimple CAD TSX and description-packed rows", async () => {
-  const csv = [
-    "transaction_date,transaction,account,description,amount,balance,currency",
+test("parseBrokerageCsv parses Wealthsimple, Questrade, Fidelity, Robinhood, Webull, and IBKR Flex CSVs", async () => {
+  // Wealthsimple with UTF-8 BOM, Canadian suffixes, and description-packed fills
+  const wsCsv = [
+    "\uFEFFtransaction_date,transaction,account,description,amount,balance,currency",
     '2026-01-10,BUY,TFSA,"VFV.TO - Vanguard S&P 500: Bought 12 shares @ $135.50",-1626.00,10000.00,CAD',
     '2026-01-28,DIV,TFSA,"XEQT.TO - iShares Core Equity ETF Distribution",42.15,10042.15,CAD',
+    '2026-02-01,BUY,TFSA,"SHOP-CA - Shopify: Bought 4 shares",-400.00,9642.15,CAD',
   ].join("\n");
+  const wsParsed = await parseBrokerageCsv(wsCsv);
+  assert.equal(wsParsed.detectedBroker, "Wealthsimple");
+  assert.equal(wsParsed.fills.length, 3);
+  assert.equal(wsParsed.fills[0].symbol, "VFV.TO");
+  assert.equal(wsParsed.fills[2].symbol, "SHOP.TO");
+  assert.equal(wsParsed.fills[2].price, 100);
 
-  const parsed = await parseBrokerageCsv(csv);
-  assert.equal(parsed.detectedBroker, "Wealthsimple");
-  assert.equal(parsed.fills.length, 2);
-  assert.equal(parsed.fills[0].symbol, "VFV.TO");
-  assert.equal(parsed.fills[0].quantity, 12);
-  assert.equal(parsed.fills[0].price, 135.5);
-  assert.equal(parsed.fills[0].account_label, "TFSA");
-  assert.equal(parsed.fills[1].side, "dividend");
-  assert.equal(parsed.fills[1].symbol, "XEQT.TO");
-  assert.equal(parsed.fills[1].price, 42.15);
+  // Questrade with TSX exchange hint and .TSX normalization
+  const qtCsv = [
+    "Transaction Date,Settlement Date,Action,Symbol,Description,Quantity,Price,Gross Amount,Commission,Net Amount,Currency,Account #,Exchange",
+    '"Jan 15, 2026","Jan 17, 2026",Buy,RY,Royal Bank of Canada,10,165.00,-1650.00,-4.95,-1654.95,CAD,TFSA-01,TSX',
+    "2026-02-01,2026-02-03,Sell,TD.TSX,TD Bank,-5,82.00,410.00,-4.95,405.05,CAD,TFSA-01,TSX",
+  ].join("\n");
+  const qtParsed = await parseBrokerageCsv(qtCsv);
+  assert.equal(qtParsed.detectedBroker, "Questrade");
+  assert.equal(qtParsed.fills.length, 2);
+  assert.equal(qtParsed.fills[0].symbol, "RY.TO");
+  assert.equal(qtParsed.fills[1].symbol, "TD.TO");
+  assert.equal(qtParsed.fills[1].side, "sell");
+
+  // Webull skips Cancelled/Rejected/Expired orders and keeps Filled orders
+  const wbCsv = [
+    "Name,Symbol,Side,Status,Filled,Total Qty,Price,Avg Price,Time-in-Force,Placed Time,Filled Time",
+    "NVIDIA,NASDAQ:NVDA,Buy,Filled,8,8,130.00,129.50,DAY,2026-01-05 10:00:00,2026-01-05 10:01:00",
+    "NVIDIA,NVDA,Buy,Cancelled,0,8,125.00,0,DAY,2026-01-06 10:00:00,2026-01-06 10:01:00",
+    "AMD,AMD,Sell,Rejected,0,5,140.00,0,DAY,2026-01-07 10:00:00,2026-01-07 10:01:00",
+  ].join("\n");
+  const wbParsed = await parseBrokerageCsv(wbCsv);
+  assert.equal(wbParsed.detectedBroker, "Webull");
+  assert.equal(wbParsed.fills.length, 1);
+  assert.equal(wbParsed.skippedRows, 2);
+  assert.equal(wbParsed.fills[0].symbol, "NVDA");
+  assert.equal(wbParsed.fills[0].price, 129.5);
+
+  // Fidelity with dividend calculated from qty*price and zero dividend skipped
+  const fidCsv = [
+    "Run Date,Account,Action,Symbol,Security Description,Quantity,Price ($),Commission ($),Amount ($)",
+    "01/20/2026,IRA,YOU BOUGHT,MSFT,MICROSOFT CORP,4,420.00,0,-1680.00",
+    "02/01/2026,IRA,DIVIDEND,MSFT,MICROSOFT CORP,4,0.75,0,",
+    "02/02/2026,IRA,DIVIDEND,MSFT,MICROSOFT CORP,0,0,0,0",
+  ].join("\n");
+  const fidParsed = await parseBrokerageCsv(fidCsv);
+  assert.equal(fidParsed.detectedBroker, "Fidelity");
+  assert.equal(fidParsed.fills.length, 2);
+  assert.equal(fidParsed.fills[1].side, "dividend");
+  assert.equal(fidParsed.fills[1].price, 3);
+  assert.equal(fidParsed.skippedRows, 1);
+
+  // Robinhood
+  const rhCsv = [
+    "Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount",
+    "03/01/2026,03/01/2026,03/03/2026,TSLA,Tesla Inc,Buy,3,$260.00,-$780.00",
+    "03/05/2026,03/05/2026,03/07/2026,TSLA,Tesla Inc,Sell,3,$275.00,$825.00",
+  ].join("\n");
+  const rhParsed = await parseBrokerageCsv(rhCsv);
+  assert.equal(rhParsed.detectedBroker, "Robinhood");
+  assert.equal(rhParsed.fills.length, 2);
+
+  // IBKR Flex Query (single-table with IBCommission & TradePrice)
+  const flexCsv = [
+    "DateTime,Symbol,Quantity,TradePrice,IBCommission,CurrencyPrimary",
+    "2026-01-11 09:35:00,NYSE:JPM,10,250.00,-1.05,USD",
+    "2026-01-22 15:40:00,JPM,-10,260.00,-1.05,USD",
+  ].join("\n");
+  const flexParsed = await parseBrokerageCsv(flexCsv);
+  assert.equal(flexParsed.detectedBroker, "Interactive Brokers");
+  assert.equal(flexParsed.fills.length, 2);
+  assert.equal(flexParsed.fills[0].side, "buy");
+  assert.equal(flexParsed.fills[1].side, "sell");
 });
 
-test("parseBrokerageCsv parses IBKR multi-section Activity Statement and assigns unique twin hashes", async () => {
+test("parseBrokerageCsv parses IBKR multi-section Activity Statement, skips SubTotals/invalid rows, and assigns unique twin hashes", async () => {
   const csv = [
     "Statement,Header,Field Name,Field Value",
     "Trades,Header,DataDiscriminator,Asset Category,Currency,Symbol,Date/Time,Quantity,T. Price,C. Price,Proceeds,Comm/Fee,Basis,Realized P/L",
     'Trades,Data,Order,Stocks,USD,AAPL,"2026-01-12, 10:15:00",5,230.00,231.00,-1150.00,-1.00,1151.00,0',
     'Trades,Data,Order,Stocks,USD,AAPL,"2026-01-12, 10:15:00",5,230.00,231.00,-1150.00,-1.00,1151.00,0',
+    'Trades,Data,SubTotal,Stocks,USD,AAPL,"",10,230.00,231.00,-2300.00,-2.00,2302.00,0',
+    'Trades,Data,Order,Stocks,USD,,"2026-01-12, 10:15:00",0,bad,0,0,0,0,0',
     'Trades,Data,Order,Stocks,USD,AAPL,"2026-02-01, 14:30:00",-10,245.00,244.00,2450.00,-1.00,-2302.00,147.00',
   ].join("\n");
 
   const parsed = await parseBrokerageCsv(csv);
   assert.equal(parsed.detectedBroker, "Interactive Brokers");
   assert.equal(parsed.fills.length, 3);
+  assert.equal(parsed.skippedRows, 2);
   assert.notEqual(
     parsed.fills[0].dedupe_hash,
     parsed.fills[1].dedupe_hash,
@@ -114,21 +200,52 @@ test("parseBrokerageCsv parses IBKR multi-section Activity Statement and assigns
   assert.equal(parsed.fills[2].quantity, 10);
 });
 
-test("findHeaderRow detects Robinhood, Fidelity, Questrade, Webull", () => {
+test("parseBrokerageCsv handles generic CSV, overrides, malformed rows, <2 rows error, and FNV-1a fallback", async () => {
+  await assert.rejects(() => parseBrokerageCsv("Date,Symbol,Qty,Price"), /fewer than 2 rows/);
+
+  // Header detection covers Generic CSV branches & fallback headerIndex 0
   assert.equal(
-    findHeaderRow([["Activity Date", "Process Date", "Settle Date", "Instrument", "Description", "Trans Code", "Quantity", "Price", "Amount"]]).format,
-    "Robinhood"
+    findHeaderRow([["Date", "Type", "Symbol", "Amount"]]).format,
+    "Generic CSV"
   );
   assert.equal(
-    findHeaderRow([["Run Date", "Account", "Action", "Symbol", "Security Description", "Quantity", "Price ($)", "Commission ($)", "Amount ($)"]]).format,
-    "Fidelity"
+    findHeaderRow([["Ticker", "Date", "Shares", "Price"]]).format,
+    "Generic CSV"
   );
   assert.equal(
-    findHeaderRow([["Transaction Date", "Settlement Date", "Action", "Symbol", "Description", "Quantity", "Price", "Gross Amount", "Commission", "Net Amount", "Currency", "Account #", "Activity Type"]]).format,
-    "Questrade"
+    findHeaderRow([["ColA", "ColB", "ColC", "ColD"]]).headerIndex,
+    0
   );
-  assert.equal(
-    findHeaderRow([["Name", "Symbol", "Side", "Status", "Filled", "Total Qty", "Price", "Avg Price", "Time-in-Force", "Placed Time", "Filled Time"]]).format,
-    "Webull"
-  );
+
+  // Generic CSV with brokerOverride, defaultAccount, bad date, missing side, missing symbol, invalid qty
+  const genericCsv = [
+    "Date,Symbol,Qty,Price,Notes",
+    "bad-date,AAPL,5,200,invalid date",
+    "2026-01-10,AAPL,0,200,zero qty no side",
+    "2026-01-11,,5,200,missing symbol",
+    "2026-01-12,AAPL,0,bad,bad qty and price with Buy note",
+    "2026-01-13,MSFT,4,410,Valid inferred buy",
+    "2026-01-14,MSFT,-2,430,Valid inferred sell",
+    "short,row",
+  ].join("\n");
+
+  const origDigest = crypto.subtle.digest;
+  crypto.subtle.digest = async () => {
+    throw new Error("no_subtle_digest");
+  };
+  try {
+    const parsed = await parseBrokerageCsv(genericCsv, {
+      brokerOverride: "Custom Desk",
+      defaultAccount: "Margin-X",
+    });
+    assert.equal(parsed.detectedBroker, "Custom Desk");
+    assert.equal(parsed.fills.length, 2);
+    assert.equal(parsed.skippedRows, 4);
+    assert.equal(parsed.fills[0].account_label, "Margin-X");
+    assert.equal(parsed.fills[0].side, "buy");
+    assert.equal(parsed.fills[1].side, "sell");
+    assert.ok(parsed.fills[0].dedupe_hash.startsWith("fnv_"));
+  } finally {
+    crypto.subtle.digest = origDigest;
+  }
 });

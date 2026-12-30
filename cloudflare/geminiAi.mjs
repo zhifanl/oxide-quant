@@ -362,12 +362,12 @@ export async function handleEdgeAiInsight(request, env, ctx, payload) {
           .filter(Boolean),
         action_plan: sanitizeTextNoEmoji(parsed.action_plan),
         citations: (Array.isArray(parsed.citations) ? parsed.citations : [])
-          .slice(0, 6)
           .map((c) => ({
             label: sanitizeTextNoEmoji(c?.label),
             value: sanitizeTextNoEmoji(c?.value),
           }))
-          .filter((c) => c.label && c.value),
+          .filter((c) => c.label && c.value)
+          .slice(0, 6),
       };
 
   if (edgeCache && !headerKey) {
