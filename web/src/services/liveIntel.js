@@ -13,7 +13,8 @@ function buildIntelUrl(queryString) {
   }
   if (
     queryString.startsWith("action=analyst_targets") ||
-    queryString.startsWith("action=universe")
+    queryString.startsWith("action=universe") ||
+    queryString.startsWith("action=discover_institutions")
   ) {
     return `${CLOUDFLARE_EDGE_API_BASE}/api/intel?${queryString}`;
   }
@@ -274,22 +275,23 @@ export async function searchLiveSymbols(query) {
 }
 
 export async function fetchDiscoveredInstitutions(query = "", opts = {}) {
-  const category = opts.category || state.inst13fCategory || "all_recent";
+  const category = opts.category || state.inst13fCategory || "superstar_funds";
   const page = Number(opts.page ?? state.inst13fPage ?? 0) || 0;
   const days = Number(opts.days ?? state.inst13fDays ?? 365) || 365;
   const qs = `action=discover_institutions&q=${encodeURIComponent(
     query
   )}&category=${encodeURIComponent(category)}&page=${page}&days=${days}`;
-  let resp = await fetch(buildIntelUrl(qs));
-  if (!resp.ok && state.runtimeMode === "server" && !state.isCloudflareEdge) {
+  const primaryUrl = buildIntelUrl(qs);
+  let resp = await fetch(primaryUrl).catch(() => null);
+  if ((!resp || !resp.ok) && primaryUrl !== `${LIVE_INTEL_URL}?${qs}`) {
     resp = await fetch(`${LIVE_INTEL_URL}?${qs}`);
   }
-  if (!resp.ok) throw new Error(`SEC EDGAR discovery HTTP ${resp.status}`);
+  if (!resp || !resp.ok) throw new Error(`SEC EDGAR discovery HTTP ${resp?.status || "err"}`);
   recordEdgeCacheHeader(resp);
   const json = await resp.json();
   state.inst13fMeta = {
     category: json.category || category,
-    category_label: json.category_label || "All Live SEC 13F Filers",
+    category_label: json.category_label || "Superstar Funds & Legends",
     page: Number(json.page ?? page),
     total_estimate: Number(json.total_estimate ?? (json.institutions?.length || 0)),
     has_more: Boolean(json.has_more),
@@ -590,6 +592,123 @@ export async function fetchMarketPulse(force = false) {
       });
     }
   } catch (_) {}
+  return null;
+}
+
+function classifyBrowserSectorTrend(ret5d, ret30d) {
+  if (ret30d == null || ret5d == null) return { code: "neutral", label: "Live" };
+  if (ret30d >= 3.0 && ret5d >= 0.0) return { code: "leading", label: "Leading" };
+  if (ret5d >= 1.0 && ret30d < 3.0) return { code: "rotating_in", label: "Rotating In" };
+  if (ret30d >= 3.0 && ret5d <= -0.5) return { code: "pullback", label: "Pullback" };
+  if (ret30d <= -2.0 && ret5d <= 0.0) return { code: "lagging", label: "Lagging" };
+  return { code: "neutral", label: "Rangebound" };
+}
+
+function mergeTrendsIntoMarketPulse(trendsObj) {
+  if (!trendsObj || typeof trendsObj !== "object") return;
+  state.sectorTrends = trendsObj;
+  state.sectorTrendsFetchedAt = Date.now();
+  if (state.marketPulse && Array.isArray(state.marketPulse.sectors)) {
+    state.marketPulse.sectors = state.marketPulse.sectors.map((s) => {
+      const tr = trendsObj[s.symbol];
+      if (!tr) return s;
+      return {
+        ...s,
+        ret_1d: s.ret_1d ?? s.change_pct ?? tr.ret_1d ?? null,
+        ret_3d: tr.ret_3d ?? s.ret_3d ?? null,
+        ret_5d: tr.ret_5d ?? s.ret_5d ?? null,
+        ret_30d: tr.ret_30d ?? s.ret_30d ?? null,
+        ret_90d: tr.ret_90d ?? s.ret_90d ?? null,
+        ret_ytd: tr.ret_ytd ?? s.ret_ytd ?? null,
+        trend_code: tr.trend_code ?? s.trend_code ?? null,
+        trend_label: tr.trend_label ?? s.trend_label ?? null,
+        range_52w_pct: s.range_52w_pct ?? tr.range_52w_pct ?? null,
+      };
+    });
+  }
+  notifyStore("market_pulse");
+}
+
+export async function fetchSectorTrends(force = false) {
+  if (
+    !force &&
+    state.sectorTrends &&
+    Object.keys(state.sectorTrends).length >= 10 &&
+    Date.now() - state.sectorTrendsFetchedAt < 5 * 60_000
+  ) {
+    mergeTrendsIntoMarketPulse(state.sectorTrends);
+    return state.sectorTrends;
+  }
+
+  const syms = (state.marketPulse?.sectors || [])
+    .map((s) => s.symbol)
+    .filter(Boolean)
+    .slice(0, 32);
+  const qs = syms.length ? `?symbols=${encodeURIComponent(syms.join(","))}` : "";
+
+  const endpoints = [];
+  if (state.runtimeMode === "server" || state.isCloudflareEdge) {
+    endpoints.push(`${ASSET_PREFIX}api/sector-trends${qs}`);
+  }
+  endpoints.push(`${CLOUDFLARE_EDGE_API_BASE}/api/sector-trends${qs}`);
+
+  for (const endpoint of endpoints) {
+    try {
+      const resp = await fetch(endpoint);
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data?.trends && Object.keys(data.trends).length >= 8) {
+          mergeTrendsIntoMarketPulse(data.trends);
+          return data.trends;
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (syms.length) {
+    const trends = {};
+    await Promise.all(
+      syms.slice(0, 24).map(async (sym) => {
+        try {
+          const res = await fetchWasmCnbcHarmonyCandles(sym, "1d", 260);
+          const bars = res?.candles || [];
+          if (bars.length < 6) return;
+          const lastBar = bars[bars.length - 1];
+          const lastClose = lastBar.close;
+          const pctFrom = (n) => {
+            const ref = bars[Math.max(0, bars.length - 1 - n)]?.close;
+            return ref > 0 ? Number((((lastClose - ref) / ref) * 100).toFixed(2)) : null;
+          };
+          const lastYear = new Date(lastBar.timestamp * 1000).getUTCFullYear();
+          let ytdRef = bars[0]?.close;
+          for (let i = bars.length - 1; i >= 0; i--) {
+            if (new Date(bars[i].timestamp * 1000).getUTCFullYear() < lastYear) {
+              ytdRef = bars[i].close;
+              break;
+            }
+          }
+          const ret5d = pctFrom(5);
+          const ret30d = pctFrom(21);
+          const tr = classifyBrowserSectorTrend(ret5d, ret30d);
+          trends[sym] = {
+            symbol: sym,
+            ret_1d: pctFrom(1),
+            ret_3d: pctFrom(3),
+            ret_5d: ret5d,
+            ret_30d: ret30d,
+            ret_90d: pctFrom(63),
+            ret_ytd: ytdRef > 0 ? Number((((lastClose - ytdRef) / ytdRef) * 100).toFixed(2)) : null,
+            trend_code: tr.code,
+            trend_label: tr.label,
+          };
+        } catch (_) {}
+      })
+    );
+    if (Object.keys(trends).length > 0) {
+      mergeTrendsIntoMarketPulse(trends);
+      return trends;
+    }
+  }
   return null;
 }
 

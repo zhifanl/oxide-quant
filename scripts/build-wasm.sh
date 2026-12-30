@@ -48,6 +48,30 @@ rm -rf dist
 mkdir -p dist/pkg
 cp web/index.html web/404.html web/_headers web/styles.css web/favicon.png web/apple-touch-icon.png web/site.webmanifest dist/
 cp -r web/src web/vendor web/assets dist/
+
+# Stamp ?v=<version> on relative ES module imports in dist/src so static hosts (e.g. GitHub Pages
+# max-age=600) never serve stale cached sub-modules across releases.
+node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const ver = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+function stamp(dir) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) stamp(p);
+    else if (e.name.endsWith(".js")) {
+      const src = fs.readFileSync(p, "utf8");
+      const out = src
+        .replace(/(\bfrom\s+["\x27])(\.\.?\/[^"\x27?]+\.js)(["\x27])/g, `$1$2?v=${ver}$3`)
+        .replace(/(\bimport\s*\(\s*["\x27])(\.\.?\/[^"\x27?]+\.js)(["\x27]\s*\))/g, `$1$2?v=${ver}$3`);
+      if (out !== src) fs.writeFileSync(p, out, "utf8");
+    }
+  }
+}
+stamp("dist/src");
+console.log("Stamped ES module imports in dist/src with ?v=" + ver);
+'
+
 touch dist/.nojekyll
 printf ".nojekyll\n" > dist/.assetsignore
 

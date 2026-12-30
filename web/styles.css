@@ -4549,15 +4549,37 @@ html[data-theme="dark"] .select-input option {
   color: var(--text-primary);
 }
 
+.sector-controls-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 15px 0;
+}
+
+.sector-trend-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 15px 0;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
 .sector-heatmap-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(142px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
   gap: 8px;
-  padding: 12px 15px 15px;
+  padding: 10px 15px 15px;
+  max-height: 410px;
+  overflow-y: auto;
 }
 
 .sector-heat-tile {
-  padding: 10px 11px;
+  padding: 9px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   text-align: left;
@@ -4572,7 +4594,7 @@ html[data-theme="dark"] .select-input option {
 
 .sector-heat-sym {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--text-secondary);
   display: flex;
   align-items: center;
@@ -4586,20 +4608,68 @@ html[data-theme="dark"] .select-input option {
   opacity: 0.9;
 }
 
+.sector-heat-name-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  margin-top: 3px;
+}
+
 .sector-heat-name {
   font-size: 12px;
   font-weight: 600;
-  margin-top: 2px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.sector-trend-pill {
+  flex-shrink: 0;
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 17, 21, 0.35);
+  color: var(--text-secondary);
+}
+
+.sector-trend-pill.trend-leading {
+  color: var(--positive);
+  border-color: rgba(34, 197, 94, 0.35);
+}
+
+.sector-trend-pill.trend-rotating_in {
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.38);
+}
+
+.sector-trend-pill.trend-pullback {
+  color: #f59e0b;
+  border-color: rgba(245, 158, 11, 0.38);
+}
+
+.sector-trend-pill.trend-lagging {
+  color: var(--negative);
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
 .sector-heat-chg {
   font-family: var(--font-mono);
-  font-size: 14px;
+  font-size: 14.5px;
   font-weight: 700;
   margin-top: 4px;
+}
+
+.sector-heat-mini {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+  margin-top: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .home-top-grid {

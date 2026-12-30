@@ -61,6 +61,12 @@ interface InstitutionCategorySpec {
 
 const INSTITUTION_13F_CATEGORIES: InstitutionCategorySpec[] = [
   {
+    id: "superstar_funds",
+    label: "Superstar Funds & Legends",
+    form: "13F-HR",
+    facets: [],
+  },
+  {
     id: "all_recent",
     label: "All Live 13F Filers",
     form: "13F-HR",
@@ -898,14 +904,181 @@ async function liveSymbolSearch(query: string) {
   return Array.from(bySym.values()).slice(0, 45);
 }
 
+const SUPERSTAR_13F_SPECS: Array<{ re: RegExp; style: string }> = [
+  { re: /^BERKSHIRE HATHAWAY INC$/i, style: "Value Compounder · Berkshire" },
+  { re: /^DUQUESNE FAMILY OFFICE/i, style: "Macro & Growth · Family Office" },
+  { re: /^PERSHING SQUARE/i, style: "Concentrated Activist" },
+  { re: /^BRIDGEWATER ASSOCIATES/i, style: "Global Macro · All-Weather" },
+  { re: /^CITADEL ADVISORS/i, style: "Multi-Strategy Giant" },
+  { re: /^RENAISSANCE TECHNOLOGIES/i, style: "Quantitative Systematic" },
+  { re: /^HIMALAYA CAPITAL MANAGEMENT/i, style: "Global Quality Value" },
+  { re: /^BAUPOST GROUP/i, style: "Margin-of-Safety Value" },
+  { re: /^APPALOOSA\b/i, style: "Opportunistic Macro & Event" },
+  { re: /^COATUE MANAGEMENT/i, style: "Tech & AI Growth" },
+  { re: /^TIGER GLOBAL MANAGEMENT/i, style: "Tiger Cub · Tech Growth" },
+  { re: /^VIKING GLOBAL INVESTORS/i, style: "Tiger Cub · Long/Short" },
+  { re: /^LONE PINE CAPITAL/i, style: "Tiger Cub · Growth" },
+  { re: /^THIRD POINT LLC/i, style: "Event-Driven Activist" },
+  { re: /^POINT72 ASSET MANAGEMENT/i, style: "Multi-Strategy Platform" },
+  { re: /^MILLENNIUM MANAGEMENT/i, style: "Multi-Strategy Platform" },
+  { re: /^TWO SIGMA ADVISERS/i, style: "Quantitative Systematic" },
+  { re: /^D\.?\s*E\.?\s*SHAW/i, style: "Quantitative & Macro" },
+  { re: /^SOROS FUND MANAGEMENT/i, style: "Global Macro · Family Office" },
+  { re: /^ELLIOTT INVESTMENT MANAGEMENT/i, style: "Global Activist & Credit" },
+  { re: /^STARBOARD VALUE/i, style: "Constructive Activist" },
+  { re: /^VALUEACT HOLDINGS/i, style: "Constructive Activist" },
+  { re: /^TCI FUND MANAGEMENT/i, style: "Concentrated Quality Compounder" },
+  { re: /^AKRE CAPITAL MANAGEMENT/i, style: "Compounding Machine" },
+  { re: /^FUNDSMITH INVESTMENT/i, style: "Quality Compounders" },
+  { re: /^ALTIMETER CAPITAL MANAGEMENT/i, style: "Cloud & AI Crossover" },
+  { re: /^DRAGONEER INVESTMENT GROUP/i, style: "Growth Crossover" },
+  { re: /^ARK INVESTMENT MANAGEMENT/i, style: "Disruptive Innovation" },
+  { re: /^GATES FOUNDATION TRUST/i, style: "Iconic Foundation Trust" },
+  { re: /^DALAL STREET,\s*LLC$/i, style: "Concentrated Deep Value" },
+  { re: /^DAILY JOURNAL CORP$/i, style: "Concentrated Value" },
+  { re: /^MARKEL GROUP INC/i, style: "Insurance Float Compounder" },
+  { re: /^FAIRFAX FINANCIAL HOLDINGS/i, style: "Value & Insurance Holding" },
+  { re: /^ICAHN CARL C$/i, style: "Activist Value Investor" },
+  { re: /^BLACKROCK,\s*INC/i, style: "Global Asset Manager" },
+  { re: /^VANGUARD ADVISERS INC$/i, style: "Index & Asset Manager" },
+  { re: /^FMR LLC$/i, style: "Fidelity Institutional" },
+  { re: /^STATE STREET CORP$/i, style: "Global Index & Custody" },
+  { re: /^NORGES BANK$/i, style: "Sovereign Wealth Fund" },
+  { re: /^T\.?\s*ROWE PRICE INVESTMENT MANAGEMENT/i, style: "Active Fundamental Manager" },
+  { re: /^DODGE & COX$/i, style: "Long-Term Fundamental Value" },
+  { re: /^BAILLIE GIFFORD & CO$/i, style: "Long-Duration Growth" },
+  { re: /^SANDS CAPITAL MANAGEMENT/i, style: "Concentrated Growth" },
+  { re: /^AQR CAPITAL MANAGEMENT/i, style: "Factor Quantitative" },
+  { re: /^JANE STREET GROUP/i, style: "Quantitative Market Maker" },
+  { re: /^SUSQUEHANNA INTERNATIONAL GROUP/i, style: "Quantitative Options & Equity" },
+  { re: /^MAVERICK CAPITAL LTD$/i, style: "Tiger Cub · Fundamental L/S" },
+  { re: /^GLENVIEW CAPITAL MANAGEMENT/i, style: "Healthcare & Event Hedge Fund" },
+  { re: /^CAUSEWAY CAPITAL MANAGEMENT/i, style: "Global Fundamental Value" },
+  { re: /^HARVARD MANAGEMENT CO/i, style: "University Endowment" },
+  { re: /^CALIFORNIA PUBLIC EMPLOYEES RETIREMENT/i, style: "Public Pension Giant" },
+];
+
+async function discoverLiveSuperstar13fFunds() {
+  const now = new Date();
+  let yr = now.getUTCFullYear();
+  let qtr = Math.floor(now.getUTCMonth() / 3) + 1;
+  const candidateQuarters: Array<{ yr: number; qtr: number }> = [];
+  for (let i = 0; i < 3; i++) {
+    candidateQuarters.push({ yr, qtr });
+    qtr -= 1;
+    if (qtr <= 0) {
+      qtr = 4;
+      yr -= 1;
+    }
+  }
+
+  const matchedBySpecIdx = new Map<
+    number,
+    {
+      cik: string;
+      name: string;
+      latest_filing_date: string;
+      form_type: string;
+      category_label: string;
+      location: string;
+    }
+  >();
+  let total13fIndexed = 0;
+
+  for (const { yr: y, qtr: q } of candidateQuarters) {
+    if (matchedBySpecIdx.size >= 40) break;
+    try {
+      const resp = await fetch(
+        `https://www.sec.gov/Archives/edgar/full-index/${y}/QTR${q}/form.idx`,
+        { headers: SEC_HEADERS, signal: AbortSignal.timeout(8500) }
+      );
+      if (!resp.ok) continue;
+      const txt = await resp.text();
+      const startIdx = txt.indexOf("\n13F-HR ");
+      if (startIdx < 0) continue;
+      const endIdx = txt.indexOf("\n13F-NT", startIdx);
+      const block = txt.slice(startIdx + 1, endIdx > startIdx ? endIdx : undefined);
+
+      let pos = 0;
+      while (pos < block.length) {
+        let nl = block.indexOf("\n", pos);
+        if (nl < 0) nl = block.length;
+        const line = block.slice(pos, nl);
+        pos = nl + 1;
+        if (!line.startsWith("13F-HR ")) {
+          if (line.startsWith("13F-HR/A")) continue;
+          if (line.length > 0 && !line.startsWith("13F-HR")) break;
+          continue;
+        }
+        total13fIndexed += 1;
+        const name = line.slice(12, 74).trim();
+        if (!name) continue;
+        const rest = line.slice(74).trim().split(/\s+/);
+        const rawCik = rest[0] || "";
+        const fileDate = rest[1] || "";
+        if (!/^\d+$/.test(rawCik)) continue;
+
+        for (let sIdx = 0; sIdx < SUPERSTAR_13F_SPECS.length; sIdx++) {
+          const spec = SUPERSTAR_13F_SPECS[sIdx];
+          if (spec.re.test(name)) {
+            const prev = matchedBySpecIdx.get(sIdx);
+            if (!prev || fileDate > prev.latest_filing_date) {
+              matchedBySpecIdx.set(sIdx, {
+                cik: padCik(rawCik),
+                name,
+                latest_filing_date: fileDate,
+                form_type: "13F-HR",
+                category_label: spec.style,
+                location: "",
+              });
+            }
+            break;
+          }
+        }
+      }
+      if (matchedBySpecIdx.size >= 30) break;
+    } catch {
+      // ignore
+    }
+  }
+
+  const ordered = [];
+  const seenCik = new Set<string>();
+  for (let sIdx = 0; sIdx < SUPERSTAR_13F_SPECS.length; sIdx++) {
+    const item = matchedBySpecIdx.get(sIdx);
+    if (item && !seenCik.has(item.cik)) {
+      seenCik.add(item.cik);
+      ordered.push(item);
+    }
+  }
+  return { institutions: ordered, total13fIndexed };
+}
+
 async function discoverLive13fInstitutions(searchParams: URLSearchParams) {
   const q = (searchParams.get("q") || "").trim();
-  const categoryId = (searchParams.get("category") || "all_recent").trim();
+  const categoryId = (searchParams.get("category") || "superstar_funds").trim();
   const page = Math.max(0, Math.min(20, Number(searchParams.get("page")) || 0));
   const windowDays = Math.max(30, Math.min(1825, Number(searchParams.get("days")) || 365));
 
   const catSpec =
     INSTITUTION_13F_CATEGORIES.find((c) => c.id === categoryId) || INSTITUTION_13F_CATEGORIES[0];
+
+  if (!q && categoryId === "superstar_funds") {
+    const { institutions, total13fIndexed } = await discoverLiveSuperstar13fFunds();
+    if (institutions.length > 0) {
+      return {
+        query: "",
+        category: "superstar_funds",
+        category_label: catSpec.label,
+        categories: INSTITUTION_13F_CATEGORIES.map(({ id, label }) => ({ id, label })),
+        page: 0,
+        window_days: windowDays,
+        total_estimate: Math.max(total13fIndexed, institutions.length),
+        has_more: false,
+        institutions: institutions.slice(0, 48),
+      };
+    }
+  }
 
   if (q && /^\d{4,10}$/.test(q)) {
     const cik = padCik(q);

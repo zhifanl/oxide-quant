@@ -10,6 +10,7 @@ import {
   fetchEdgeFundamentals,
   fetchEdgeMarketPulse,
   fetchEdgeNews,
+  fetchEdgeSectorTrends,
   fetchEdgeWatchlistQuotes,
   getKvBudgetSnapshot,
   isCryptoSymbol,
@@ -727,7 +728,7 @@ export default {
           {
             status: "ok",
             engine: "cloudflare-edge-rust-wasm",
-            version: "6.5.0",
+            version: "6.6.0",
             edge_colo: colo,
             turnstile_sitekey: tsEnabled ? env.TURNSTILE_SITEKEY : null,
             capabilities: {
@@ -736,8 +737,9 @@ export default {
               kv_13f_cache: Boolean(env.OXIDE_INTEL_KV),
               turnstile_siteverify: tsEnabled,
               invite_gate: true,
-              sec_13f_categories: 10,
-              market_sectors: 12,
+              sec_13f_categories: 11,
+              market_sectors: 31,
+              sector_heatmap_horizons: ["1d", "3d", "5d", "30d", "90d", "ytd"],
               quant_strategies: 8,
               factor_disciplines: 10,
               validation_invariants: 20,
@@ -851,10 +853,23 @@ export default {
         });
       }
 
-      // 2b. Live Macro Pulse, Yield Curve & 11-Sector Heatmap (Edge-Cached 90s, 0 KV writes)
+      // 2b. Live Macro Pulse, Yield Curve & 31-Sector Heatmap (Edge-Cached 90s, 0 KV writes)
       if (path === "/api/market-pulse" && request.method === "GET") {
         const pulse = await fetchEdgeMarketPulse(ctx);
         return replyJson(pulse, 200, { "X-Oxide-Colo": colo });
+      }
+
+      // 2b-ii. Multi-Horizon Sector & Industry Rotation Trends (1D, 3D, 5D, 30D, 90D, YTD — Edge-Cached 10m)
+      if (path === "/api/sector-trends" && request.method === "GET") {
+        const rawSyms = (url.searchParams.get("symbols") || "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const trends = await fetchEdgeSectorTrends(ctx, rawSyms.length ? rawSyms : null);
+        return replyJson(trends, 200, {
+          "X-Oxide-Colo": colo,
+          "Cache-Control": "public, max-age=300",
+        });
       }
 
       // 2c. Batched Watchlist Live Quotes, Extended Hours, Catalyst Dates & Optional Sparklines

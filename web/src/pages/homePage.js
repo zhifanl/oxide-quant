@@ -3,6 +3,7 @@ import { addSymbolToPortfolio } from "../components/shell.js";
 import {
   fetchDiscoveredInstitutions,
   fetchMarketPulse,
+  fetchSectorTrends,
   fetchWatchlistQuotes,
   getInstrumentMeta,
 } from "../services/liveIntel.js";
@@ -99,9 +100,19 @@ function summarizeHoldingsValue() {
   return { positions, marketVal, totalCost, unreal, unrealPct, dayPnl, dayPct, annualDivEst };
 }
 
+const SECTOR_HORIZONS = [
+  { key: "1d", field: "ret_1d", label: "1D", scale: 3.0 },
+  { key: "3d", field: "ret_3d", label: "3D", scale: 5.0 },
+  { key: "5d", field: "ret_5d", label: "5D", scale: 6.5 },
+  { key: "30d", field: "ret_30d", label: "30D", scale: 12.0 },
+  { key: "90d", field: "ret_90d", label: "90D", scale: 20.0 },
+  { key: "ytd", field: "ret_ytd", label: "YTD", scale: 30.0 },
+];
+
 export function createPageController({ navigateTo }) {
   let unsubStore = null;
   let loadingPulse = false;
+  let autoRetriedSectors = false;
 
   function template() {
     const savedWls = state.savedWatchlists || [];
@@ -139,19 +150,35 @@ export function createPageController({ navigateTo }) {
             .join("")}
         </div>
 
-        <!-- 2. Treasury Yield Curve + 11-Sector Heatmap -->
+        <!-- 2. Treasury Yield Curve + 30+ Sector & Thematic Multi-Horizon Rotation Heatmap -->
         <div class="home-top-grid">
           <div class="surface-card">
-            <div class="card-header">
+            <div class="card-header" style="align-items:flex-start;">
               <div>
-                <h2 class="card-title">Live S&amp;P Sector Rotation Heatmap</h2>
-                <span class="card-subtitle">Dynamically discovered Select Sector ETFs ranked by today's session move — click any sector to inspect</span>
+                <h2 class="card-title">Live Sector &amp; Thematic Rotation Heatmap</h2>
+                <span class="card-subtitle">30+ dynamically discovered S&amp;P GICS sectors, industry groups &amp; themes across 1D–YTD — click any tile to inspect</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <span class="pill-tag mono-val" id="home-sector-breadth">Loading 11 Sectors</span>
+                <span class="pill-tag mono-val" id="home-sector-breadth">Loading Sectors</span>
                 <button type="button" class="btn-outline xs" id="btn-home-open-screener">Open Factor Screener</button>
               </div>
             </div>
+            <div class="sector-controls-bar">
+              <div class="seg-control compact" id="home-sector-scope">
+                <button type="button" class="seg-item ${(state.sectorHeatmapScope || "all") === "all" ? "active" : ""}" data-sscope="all">All Sectors &amp; Themes</button>
+                <button type="button" class="seg-item ${state.sectorHeatmapScope === "core" ? "active" : ""}" data-sscope="core">Core 11 S&amp;P</button>
+                <button type="button" class="seg-item ${state.sectorHeatmapScope === "themes" ? "active" : ""}" data-sscope="themes">Industries &amp; Themes</button>
+              </div>
+              <div class="seg-control compact" id="home-sector-horizon" title="Rank &amp; color sector rotation across multiple timeframes">
+                ${SECTOR_HORIZONS.map(
+                  (h) =>
+                    `<button type="button" class="seg-item ${
+                      (state.sectorHeatmapHorizon || "1d") === h.key ? "active" : ""
+                    }" data-shorizon="${h.key}">${h.label}</button>`
+                ).join("")}
+              </div>
+            </div>
+            <div class="sector-trend-summary" id="home-sector-summary" hidden></div>
             <div class="sector-heatmap-grid" id="home-sector-heatmap">
               <div class="empty-cell" style="grid-column:1/-1">Loading live sector rotation...</div>
             </div>
@@ -244,8 +271,8 @@ export function createPageController({ navigateTo }) {
             <div class="surface-card">
               <div class="card-header">
                 <div>
-                  <h2 class="card-title">Latest Live SEC EDGAR 13F Filers</h2>
-                  <span class="card-subtitle">Recent institutional Form 13F-HR quarterly disclosures</span>
+                  <h2 class="card-title">Superstar Funds &amp; Live SEC 13F</h2>
+                  <span class="card-subtitle">Latest Form 13F-HR disclosures from legendary investors &amp; flagship funds</span>
                 </div>
                 <a href="/institutions" class="btn-outline xs" data-route="institutions">Explore All 13F</a>
               </div>
@@ -305,31 +332,106 @@ export function createPageController({ navigateTo }) {
       });
     }
 
-    const sectors = pulse.sectors || [];
+    const allSectors = pulse.sectors || [];
+    const scope = state.sectorHeatmapScope || "all";
+    const horizonKey = state.sectorHeatmapHorizon || "1d";
+    const hDef = SECTOR_HORIZONS.find((h) => h.key === horizonKey) || SECTOR_HORIZONS[0];
+    const getHorizonVal = (s) => {
+      if (hDef.key === "1d") return Number(s.ret_1d ?? s.change_pct ?? 0);
+      const v = s[hDef.field];
+      return v != null && Number.isFinite(Number(v)) ? Number(v) : null;
+    };
+
+    const filtered = allSectors.filter((s) => {
+      if (scope === "core") return (s.group || "core") === "core";
+      if (scope === "themes") return (s.group || "core") !== "core";
+      return true;
+    });
+    const sectors = [...filtered].sort((a, b) => {
+      const va = getHorizonVal(a);
+      const vb = getHorizonVal(b);
+      if (va == null && vb == null) return 0;
+      if (va == null) return 1;
+      if (vb == null) return -1;
+      return vb - va;
+    });
+
     const breadthEl = $("home-sector-breadth");
+    const summaryEl = $("home-sector-summary");
     if (sectors.length) {
-      const upCount = sectors.filter((s) => Number(s.change_pct ?? 0) > 0).length;
-      const downCount = sectors.filter((s) => Number(s.change_pct ?? 0) < 0).length;
+      const withVal = sectors.filter((s) => getHorizonVal(s) != null);
+      const upCount = withVal.filter((s) => getHorizonVal(s) > 0).length;
+      const downCount = withVal.filter((s) => getHorizonVal(s) < 0).length;
       if (breadthEl) {
-        breadthEl.textContent = `${sectors.length} Sectors · ${upCount} Up / ${downCount} Down`;
+        breadthEl.textContent = `${sectors.length} Sectors · ${upCount} Up / ${downCount} Down (${hDef.label})`;
       }
+      if (summaryEl && withVal.length >= 2) {
+        const leader = withVal[0];
+        const laggard = withVal[withVal.length - 1];
+        const rotInCount = sectors.filter((s) => s.trend_code === "rotating_in").length;
+        const leadCount = sectors.filter((s) => s.trend_code === "leading").length;
+        summaryEl.hidden = false;
+        summaryEl.innerHTML = `
+          <span>Leader (${escapeHtml(hDef.label)}): <strong class="positive mono-val">${escapeHtml(
+          leader.symbol
+        )} ${fmtPct(getHorizonVal(leader))}</strong></span>
+          <span>Laggard: <strong class="negative mono-val">${escapeHtml(
+          laggard.symbol
+        )} ${fmtPct(getHorizonVal(laggard))}</strong></span>
+          ${
+            leadCount + rotInCount > 0
+              ? `<span>Rotation Pulse: <strong class="mono-val">${leadCount} Leading · ${rotInCount} Rotating In</strong></span>`
+              : `<span style="color:var(--text-muted)">Syncing 3D–YTD rotation trends...</span>`
+          }
+        `;
+      } else if (summaryEl) {
+        summaryEl.hidden = true;
+      }
+
       sectorEl.innerHTML = sectors
         .map((s) => {
-          const chg = Number(s.change_pct ?? 0);
-          const intensity = Math.min(0.34, Math.max(0.07, Math.abs(chg) / 3.0));
+          const val = getHorizonVal(s);
+          const chg = val != null ? val : Number(s.change_pct ?? 0);
+          const intensity =
+            val == null ? 0.05 : Math.min(0.36, Math.max(0.07, Math.abs(chg) / hDef.scale));
           const bg = chg >= 0 ? posAlpha(intensity) : negAlpha(intensity);
           const cls = chg >= 0 ? "positive" : "negative";
           const rngTag =
             s.range_52w_pct != null && Number.isFinite(s.range_52w_pct)
               ? `<span class="sector-heat-rng">52W ${Math.round(s.range_52w_pct)}%</span>`
               : "";
+          const trendBadge =
+            s.trend_label && s.trend_code
+              ? `<span class="sector-trend-pill trend-${escapeHtml(s.trend_code)}">${escapeHtml(
+                  s.trend_label
+                )}</span>`
+              : "";
+          const miniParts = [];
+          if (hDef.key !== "1d" && (s.ret_1d != null || s.change_pct != null)) {
+            miniParts.push(`1D ${fmtPct(Number(s.ret_1d ?? s.change_pct))}`);
+          }
+          if (hDef.key !== "5d" && s.ret_5d != null) {
+            miniParts.push(`5D ${fmtPct(s.ret_5d)}`);
+          }
+          if (hDef.key !== "30d" && s.ret_30d != null) {
+            miniParts.push(`30D ${fmtPct(s.ret_30d)}`);
+          }
+          const miniLine = miniParts.length
+            ? `<div class="sector-heat-mini">${escapeHtml(miniParts.slice(0, 2).join(" · "))}</div>`
+            : "";
           return `
             <button type="button" class="sector-heat-tile" style="background:${bg}" data-sector-sym="${escapeHtml(
             s.symbol
           )}">
               <div class="sector-heat-sym"><span>${escapeHtml(s.symbol)} · ${fmtPrice(s.last)}</span>${rngTag}</div>
-              <div class="sector-heat-name">${escapeHtml(s.name)}</div>
-              <div class="sector-heat-chg ${cls}">${fmtPct(chg)}</div>
+              <div class="sector-heat-name-row">
+                <span class="sector-heat-name">${escapeHtml(s.name)}</span>
+                ${trendBadge}
+              </div>
+              <div class="sector-heat-chg ${val == null ? "" : cls}">${
+            val != null ? fmtPct(val) : "…"
+          }</div>
+              ${miniLine}
             </button>`;
         })
         .join("");
@@ -340,7 +442,13 @@ export function createPageController({ navigateTo }) {
       });
     } else {
       if (breadthEl) breadthEl.textContent = "Live Feed Syncing";
-      sectorEl.innerHTML = `<div class="empty-cell" style="grid-column:1/-1">Sector ETF quotes update automatically when market feed connects.</div>`;
+      if (summaryEl) summaryEl.hidden = true;
+      sectorEl.innerHTML = `<div class="empty-cell" style="grid-column:1/-1;display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;"><span>Sector ETF quotes update automatically when market feed connects.</span><button type="button" class="btn-outline xs" id="btn-home-retry-sectors">Retry Sector Feed</button></div>`;
+      sectorEl.querySelector("#btn-home-retry-sectors")?.addEventListener("click", () => refreshAll(true));
+      if (!autoRetriedSectors && !loadingPulse) {
+        autoRetriedSectors = true;
+        setTimeout(() => refreshAll(true), 2500);
+      }
     }
 
     const yc = pulse.yield_curve || [];
@@ -575,7 +683,9 @@ export function createPageController({ navigateTo }) {
         <div class="saved-wl-row" style="cursor:pointer;" data-home-cik="${escapeHtml(inst.cik)}">
           <div class="saved-wl-meta" style="min-width:0;">
             <strong style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(inst.name)}</strong>
-            <span>CIK ${escapeHtml(inst.cik)} · Filed ${escapeHtml(inst.filing_date || "Recent")}</span>
+            <span>${escapeHtml(inst.category_label || `CIK ${inst.cik}`)} · Filed ${escapeHtml(
+          inst.latest_filing_date || inst.filing_date || "Recent"
+        )}</span>
           </div>
           <span class="badge">13F-HR</span>
         </div>`
@@ -603,12 +713,15 @@ export function createPageController({ navigateTo }) {
       ).slice(0, 25);
 
       const tasks = [
-        fetchMarketPulse(force),
+        fetchMarketPulse(force).then((p) => {
+          renderPulse();
+          return fetchSectorTrends(force).catch(() => null);
+        }),
         syms.length ? fetchWatchlistQuotes(syms, true) : Promise.resolve([]),
       ];
       if (!state.discoveredInstitutions?.length) {
         tasks.push(
-          fetchDiscoveredInstitutions("", { category: "all_recent", page: 0, days: 365 })
+          fetchDiscoveredInstitutions("", { category: "superstar_funds", page: 0, days: 365 })
             .then((list) => {
               state.discoveredInstitutions = list;
             })
@@ -641,6 +754,30 @@ export function createPageController({ navigateTo }) {
         navigateTo("portfolio");
       });
       $("btn-home-refresh")?.addEventListener("click", () => refreshAll(true));
+
+      outlet.querySelectorAll("#home-sector-scope .seg-item").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.sectorHeatmapScope = btn.dataset.sscope || "all";
+          outlet
+            .querySelectorAll("#home-sector-scope .seg-item")
+            .forEach((b) => b.classList.toggle("active", b === btn));
+          renderPulse();
+        });
+      });
+
+      outlet.querySelectorAll("#home-sector-horizon .seg-item").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          state.sectorHeatmapHorizon = btn.dataset.shorizon || "1d";
+          outlet
+            .querySelectorAll("#home-sector-horizon .seg-item")
+            .forEach((b) => b.classList.toggle("active", b === btn));
+          renderPulse();
+          if (state.sectorHeatmapHorizon !== "1d" && !state.sectorTrends) {
+            await fetchSectorTrends(false);
+            renderPulse();
+          }
+        });
+      });
 
       $("home-wl-select")?.addEventListener("change", async (e) => {
         const id = e.target.value;

@@ -31,6 +31,7 @@ function formatIntelCacheLabel(rawStatus) {
 }
 
 const INSTITUTION_CATEGORIES = [
+  ["superstar_funds", "Superstar Funds & Legends"],
   ["all_recent", "All Live 13F Filers"],
   ["asset_managers", "Global Asset Managers"],
   ["hedge_funds", "Multi-Strategy & Hedge Funds"],
@@ -197,9 +198,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           <div>
             <div class="route-breadcrumb">INVESTOR HUB / LIVE SEC EDGAR FORM 13F-HR EXPLORER &amp; 10 FACTOR DISCIPLINES</div>
             <h2>Live Institutional SEC 13F Filings, QoQ Position Changes &amp; 10 Factor Disciplines</h2>
-            <p>Zero hardcoded picks or static model lists: browse <strong>10 live SEC EDGAR Form 13F-HR institutional categories</strong> across thousands of managers, parse <strong>Top-25 raw XML holdings + Quarter-over-Quarter (QoQ) share deltas</strong>, or evaluate <strong id="masters-active-sym">${escapeHtml(
-              state.symbol || "—"
-            )}</strong> across 10 mathematical factor archetypes.</p>
+            <p>Track 45+ superstar investors and flagship funds live from official SEC EDGAR Form 13F-HR filings — inspect exact quarterly buys, trims, new entries, and exited positions, or evaluate any ticker across 10 quantitative factor archetypes.</p>
           </div>
           <div class="hero-actions">
             <button type="button" class="btn-outline" id="btn-masters-pick-sym">
@@ -219,8 +218,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               <div class="route-breadcrumb">U.S. SEC EDGAR LIVE 13F-HR &amp; 13F-HR/A DIRECTORY <span class="pill-tag" id="edge-kv-cache-pill" ${
                 state.lastIntelCacheStatus ? "" : "hidden"
               }>${escapeHtml(formatIntelCacheLabel(state.lastIntelCacheStatus))}</span></div>
-              <h2 class="card-title">Live Institutional 13F Explorer (10 Institutional Categories &amp; Full EDGAR Search)</h2>
-              <span class="card-subtitle">Explore asset managers, multi-strategy hedge funds, quant desks, public pensions, university endowments, banks, family offices, and venture managers live from SEC EDGAR</span>
+              <h2 class="card-title">Superstar Funds &amp; Live Institutional 13F Explorer (11 Categories &amp; Full EDGAR Search)</h2>
+              <span class="card-subtitle">Start with legendary superstar funds (Berkshire, Duquesne, Pershing Square, Bridgewater, Citadel, Renaissance, Himalaya &amp; more) or search all 8,500+ SEC 13F managers</span>
             </div>
             <div class="sec-13f-search-bar">
               <input type="text" id="input-13f-search" class="text-input" placeholder="Search any of 8,500+ SEC 13F managers, city, or 10-digit CIK..." maxlength="80" />
@@ -894,7 +893,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     const council = state.investorDossier?.factor_disciplines || [];
     if (!council.length || !$("masters-selector-cards")) return;
 
-    $("masters-active-sym").textContent = state.symbol;
+    if ($("masters-active-sym")) $("masters-active-sym").textContent = state.symbol;
     const cardsWrap = $("masters-selector-cards");
     cardsWrap.innerHTML = "";
 
