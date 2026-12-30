@@ -547,6 +547,11 @@ export function createPageController({ navigateTo }) {
       <ol style="margin:0;padding-left:18px;font-size:12px;line-height:1.55;color:var(--text-secondary);">
         ${spec.steps.map((s) => `<li>${escapeHtml(s)}</li>`).join("")}
       </ol>
+      ${
+        spec.exportUrl
+          ? `<a href="${escapeHtml(spec.exportUrl)}" target="_blank" rel="noopener noreferrer" class="btn-outline compact" style="display:inline-flex;margin-top:10px;">Open ${escapeHtml(spec.id)} export page</a>`
+          : ""
+      }
     `;
     document.querySelectorAll("#coach-broker-grid .coach-broker-tile").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.brokerGuide === spec.id);
@@ -571,6 +576,24 @@ export function createPageController({ navigateTo }) {
       byBroker.set(k, cur);
     }
     wrap.innerHTML = "";
+    const latestAll = [...byBroker.values()].reduce(
+      (m, i) => (i.latest > m ? i.latest : m),
+      ""
+    );
+    const latestMs = latestAll ? Date.parse(latestAll) : NaN;
+    if (Number.isFinite(latestMs)) {
+      const days = Math.floor((Date.now() - latestMs) / 86_400_000);
+      if (days >= 30) {
+        const banner = document.createElement("div");
+        banner.className = "info-callout";
+        banner.style.marginBottom = "10px";
+        banner.textContent =
+          days >= 90
+            ? `Your newest trade is ${days} days old. Re-export from your broker and drop the CSV here to refresh Trade Coach — duplicates are skipped automatically.`
+            : `Last trade on file is ${days} days old. A fresh monthly export keeps your ACB and bias audits current.`;
+        wrap.appendChild(banner);
+      }
+    }
     for (const item of byBroker.values()) {
       const row = document.createElement("div");
       row.className = "saved-wl-row";

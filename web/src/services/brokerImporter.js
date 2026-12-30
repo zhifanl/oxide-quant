@@ -18,6 +18,7 @@
 export const BROKER_EXPORT_GUIDES = [
   {
     id: "Wealthsimple",
+    exportUrl: "https://my.wealthsimple.com/app/documents",
     region: "Canada",
     lotDefault: "acb",
     summary: "TFSA, RRSP, FHSA, Non-Registered & Crypto (CAD / USD / .TO)",
@@ -30,6 +31,7 @@ export const BROKER_EXPORT_GUIDES = [
   },
   {
     id: "Questrade",
+    exportUrl: "https://my.questrade.com/clients/en/my_accounts/reports/account_activity.aspx",
     region: "Canada",
     lotDefault: "acb",
     summary: "TFSA, RRSP, Margin & FHSA Activity CSV",
@@ -41,6 +43,7 @@ export const BROKER_EXPORT_GUIDES = [
   },
   {
     id: "Interactive Brokers",
+    exportUrl: "https://www.interactivebrokers.com/portal",
     region: "Global",
     lotDefault: "fifo",
     summary: "IBKR Activity Statement CSV or Trade Flex Query CSV",
@@ -52,6 +55,7 @@ export const BROKER_EXPORT_GUIDES = [
   },
   {
     id: "Fidelity",
+    exportUrl: "https://www.fidelity.com/accounts-trade/activity-orders",
     region: "US",
     lotDefault: "fifo",
     summary: "Brokerage, IRA & Roth IRA Accounts_History CSV",
@@ -62,6 +66,7 @@ export const BROKER_EXPORT_GUIDES = [
   },
   {
     id: "Charles Schwab",
+    exportUrl: "https://www.schwab.com/client-home",
     region: "US",
     lotDefault: "fifo",
     summary: "Schwab Brokerage & IRA Transactions CSV",
@@ -71,6 +76,7 @@ export const BROKER_EXPORT_GUIDES = [
   },
   {
     id: "Robinhood",
+    exportUrl: "https://robinhood.com/account/reports",
     region: "US",
     lotDefault: "fifo",
     summary: "Robinhood Account Activity CSV Report",
@@ -80,6 +86,7 @@ export const BROKER_EXPORT_GUIDES = [
   },
   {
     id: "Webull",
+    exportUrl: "https://app.webull.com/orders",
     region: "US / Canada",
     lotDefault: "fifo",
     summary: "Webull Filled Orders History CSV",
@@ -89,11 +96,48 @@ export const BROKER_EXPORT_GUIDES = [
   },
   {
     id: "Coinbase",
+    exportUrl: "https://www.coinbase.com/statements",
     region: "Global (24/7)",
     lotDefault: "fifo",
     summary: "Coinbase Spot Crypto Transaction History CSV",
     steps: [
       "Open Coinbase.com -> Taxes / Statements -> Generate Custom CSV report.",
+    ],
+  },
+  {
+    id: "TD Direct Investing",
+    exportUrl: "https://www.td.com/ca/en/investing/direct-investing",
+    region: "Canada",
+    lotDefault: "acb",
+    summary: "TD Direct Investing / Easy Trade activity CSV",
+    steps: [
+      "Sign into TD Direct Investing (WebBroker) -> Accounts -> Activity.",
+      "Pick the account and date range, then Download / Export to CSV (Excel).",
+      "Drop the CSV here — columns are auto-mapped; re-importing skips duplicates.",
+    ],
+  },
+  {
+    id: "RBC Direct Investing",
+    exportUrl: "https://www.rbcdirectinvesting.com",
+    region: "Canada",
+    lotDefault: "acb",
+    summary: "RBC Direct Investing activity CSV",
+    steps: [
+      "Sign into RBC Direct Investing -> My Portfolio -> Activity.",
+      "Choose account and period, then Export / Download CSV.",
+      "Drop the CSV here — columns are auto-mapped; re-importing skips duplicates.",
+    ],
+  },
+  {
+    id: "BMO InvestorLine",
+    exportUrl: "https://www.bmoinvestorline.com",
+    region: "Canada",
+    lotDefault: "acb",
+    summary: "BMO InvestorLine / BMO Invest activity CSV",
+    steps: [
+      "Sign into BMO InvestorLine -> Accounts -> Transaction History.",
+      "Select account and date range, then Download CSV.",
+      "Drop the CSV here — columns are auto-mapped; re-importing skips duplicates.",
     ],
   },
 ];

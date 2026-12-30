@@ -11,7 +11,9 @@ import {
 } from "../web/src/services/brokerImporter.js";
 
 test("BROKER_EXPORT_GUIDES and EMOTION_TAGS expose complete broker metadata", () => {
-  assert.equal(BROKER_EXPORT_GUIDES.length, 8);
+  assert.equal(BROKER_EXPORT_GUIDES.length, 11);
+  assert.ok(BROKER_EXPORT_GUIDES.every((g) => g.exportUrl?.startsWith("https://")));
+  assert.ok(BROKER_EXPORT_GUIDES.some((g) => g.id === "TD Direct Investing"));
   assert.ok(BROKER_EXPORT_GUIDES.some((g) => g.id === "Wealthsimple" && g.lotDefault === "acb"));
   assert.ok(BROKER_EXPORT_GUIDES.some((g) => g.id === "Interactive Brokers" && g.lotDefault === "fifo"));
   assert.ok(EMOTION_TAGS.includes("Calm / Planned"));
