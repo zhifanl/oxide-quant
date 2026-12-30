@@ -4,7 +4,8 @@ use crate::prng::DeterministicRng;
 use crate::types::{
     Candle, EquityPoint, ExecutionRiskConfig, MonteCarloFan, MonteCarloReport, MonthlyReturnRow,
     ParameterSensitivityCell, ParameterSensitivityReport, PerformanceMetrics, RollingMetricPoint,
-    StrategyId, StrategyParameters, TradeRecord, WalkForwardReport,
+    StrategyId, StrategyParameters, TradeRecord, ValidationBadge, ValidationBadgeCheck,
+    WalkForwardReport,
 };
 
 /// Standard normal CDF approximation (Abramowitz & Stegun 7.1.26, max error < 1.5e-7).
@@ -326,6 +327,262 @@ pub fn compute_parameter_sensitivity(
         cells,
         profitable_neighbors_pct: pct,
         plateau_verdict: verdict.to_string(),
+    }
+}
+
+/// Transparent anti-overfit badge shown next to every backtest result.
+/// It does not claim the strategy will work live; it grades how much
+/// evidence the backtest itself carries.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_validation_badge(
+    data_source: &str,
+    bars: usize,
+    metrics: &PerformanceMetrics,
+    walk_forward: &WalkForwardReport,
+    sensitivity: &ParameterSensitivityReport,
+    friction_bps: f64,
+) -> ValidationBadge {
+    let upper = data_source.to_uppercase();
+    let synthetic_data = upper.contains("SYNTHETIC")
+        || upper.contains("STRESS")
+        || upper.contains("OFFLINE FALLBACK");
+    let oos = &walk_forward.out_of_sample_metrics;
+    let mut checks = Vec::new();
+    let mut score = 0.0_f64;
+    let mut add = |label: &str,
+                   status: &str,
+                   detail: String,
+                   points: f64,
+                   checks: &mut Vec<ValidationBadgeCheck>| {
+        score += points;
+        checks.push(ValidationBadgeCheck {
+            label: label.to_string(),
+            status: status.to_string(),
+            detail,
+        });
+    };
+    if synthetic_data {
+        add(
+            "Data",
+            "fail",
+            format!("Synthetic/offline series ({bars} bars) — not market evidence"),
+            0.0,
+            &mut checks,
+        );
+    } else if bars >= 250 {
+        add(
+            "Data",
+            "pass",
+            format!("{bars} bars of market data"),
+            15.0,
+            &mut checks,
+        );
+    } else if bars >= 120 {
+        add(
+            "Data",
+            "warn",
+            format!("Only {bars} bars — short sample"),
+            8.0,
+            &mut checks,
+        );
+    } else {
+        add(
+            "Data",
+            "fail",
+            format!("Only {bars} bars — too short to judge"),
+            0.0,
+            &mut checks,
+        );
+    }
+    if metrics.total_trades >= 30 {
+        add(
+            "Trades",
+            "pass",
+            format!("{} round-trips", metrics.total_trades),
+            15.0,
+            &mut checks,
+        );
+    } else if metrics.total_trades >= 10 {
+        add(
+            "Trades",
+            "warn",
+            format!("{} round-trips — thin sample", metrics.total_trades),
+            8.0,
+            &mut checks,
+        );
+    } else {
+        add(
+            "Trades",
+            "fail",
+            format!("{} round-trips — not enough trades", metrics.total_trades),
+            0.0,
+            &mut checks,
+        );
+    }
+    if oos.total_trades >= 10 && oos.sharpe_ratio > 0.0 {
+        add(
+            "Out-of-sample",
+            "pass",
+            format!(
+                "{} OOS trades, Sharpe {:.2}",
+                oos.total_trades, oos.sharpe_ratio
+            ),
+            25.0,
+            &mut checks,
+        );
+    } else if oos.total_trades >= 5 {
+        add(
+            "Out-of-sample",
+            "warn",
+            format!(
+                "{} OOS trades, Sharpe {:.2}",
+                oos.total_trades, oos.sharpe_ratio
+            ),
+            12.0,
+            &mut checks,
+        );
+    } else {
+        add(
+            "Out-of-sample",
+            "fail",
+            format!(
+                "{} OOS trades, Sharpe {:.2}",
+                oos.total_trades, oos.sharpe_ratio
+            ),
+            0.0,
+            &mut checks,
+        );
+    }
+    if metrics.deflated_sharpe_pct >= 95.0 {
+        add(
+            "Deflated Sharpe",
+            "pass",
+            format!(
+                "DSR {:.0}% (K=8 trials assumed)",
+                metrics.deflated_sharpe_pct
+            ),
+            20.0,
+            &mut checks,
+        );
+    } else if metrics.deflated_sharpe_pct >= 80.0 {
+        add(
+            "Deflated Sharpe",
+            "warn",
+            format!(
+                "DSR {:.0}% (K=8 trials assumed)",
+                metrics.deflated_sharpe_pct
+            ),
+            10.0,
+            &mut checks,
+        );
+    } else {
+        add(
+            "Deflated Sharpe",
+            "fail",
+            format!(
+                "DSR {:.0}% (K=8 trials assumed)",
+                metrics.deflated_sharpe_pct
+            ),
+            0.0,
+            &mut checks,
+        );
+    }
+    if sensitivity.plateau_verdict == "SKIPPED" {
+        add(
+            "Parameter plateau",
+            "warn",
+            "Sensitivity sweep skipped".to_string(),
+            5.0,
+            &mut checks,
+        );
+    } else if sensitivity.profitable_neighbors_pct >= 60.0 {
+        add(
+            "Parameter plateau",
+            "pass",
+            format!(
+                "{:.0}% of neighboring parameters profitable",
+                sensitivity.profitable_neighbors_pct
+            ),
+            15.0,
+            &mut checks,
+        );
+    } else if sensitivity.profitable_neighbors_pct >= 40.0 {
+        add(
+            "Parameter plateau",
+            "warn",
+            format!(
+                "{:.0}% of neighboring parameters profitable",
+                sensitivity.profitable_neighbors_pct
+            ),
+            8.0,
+            &mut checks,
+        );
+    } else {
+        add(
+            "Parameter plateau",
+            "fail",
+            format!(
+                "Only {:.0}% of neighboring parameters profitable",
+                sensitivity.profitable_neighbors_pct
+            ),
+            0.0,
+            &mut checks,
+        );
+    }
+    if friction_bps > 0.0 {
+        add(
+            "Friction",
+            "pass",
+            format!("{friction_bps:.1} bps commission+spread+slippage modeled"),
+            10.0,
+            &mut checks,
+        );
+    } else {
+        add(
+            "Friction",
+            "fail",
+            "No trading friction modeled".to_string(),
+            0.0,
+            &mut checks,
+        );
+    }
+    let insufficient = synthetic_data || bars < 120 || metrics.total_trades < 10;
+    let grade = if synthetic_data {
+        "SYNTHETIC"
+    } else if insufficient {
+        "INSUFFICIENT"
+    } else if score >= 80.0 {
+        "A"
+    } else if score >= 65.0 {
+        "B"
+    } else if score >= 50.0 {
+        "C"
+    } else {
+        "D"
+    }
+    .to_string();
+    let summary = format!(
+        "Grade {grade} ({score:.0}/100): {} trades, {} OOS trades (Sharpe {:.2}), DSR {:.0}% at K=8, {:.0}% profitable neighbors, {friction_bps:.1} bps friction.",
+        metrics.total_trades,
+        oos.total_trades,
+        oos.sharpe_ratio,
+        metrics.deflated_sharpe_pct,
+        sensitivity.profitable_neighbors_pct
+    );
+    ValidationBadge {
+        grade,
+        score: round1(score),
+        summary,
+        bars,
+        total_trades: metrics.total_trades,
+        oos_trades: oos.total_trades,
+        oos_sharpe: round2(oos.sharpe_ratio),
+        deflated_sharpe_pct: metrics.deflated_sharpe_pct,
+        dsr_trials_assumed: 8,
+        profitable_neighbors_pct: sensitivity.profitable_neighbors_pct,
+        friction_bps: round1(friction_bps.max(0.0)),
+        synthetic_data,
+        checks,
     }
 }
 
@@ -754,5 +1011,40 @@ mod tests {
             compute_psr_and_dsr(0.1, 100, f64::NAN, 0.0, 10),
             (50.0, 50.0)
         );
+    }
+
+    #[test]
+    fn test_validation_badge_grades_evidence_and_flags_synthetic() {
+        let metrics = PerformanceMetrics {
+            total_trades: 40,
+            deflated_sharpe_pct: 97.0,
+            ..Default::default()
+        };
+        let wf = WalkForwardReport {
+            split_index: 280,
+            split_timestamp: 0,
+            in_sample_ratio_pct: 70.0,
+            in_sample_metrics: PerformanceMetrics::default(),
+            out_of_sample_metrics: PerformanceMetrics {
+                total_trades: 12,
+                sharpe_ratio: 1.1,
+                ..Default::default()
+            },
+            stability_score: 80.0,
+            verdict: "CONSISTENT".to_string(),
+            summary: String::new(),
+        };
+        let sens = ParameterSensitivityReport {
+            cells: Vec::new(),
+            profitable_neighbors_pct: 75.0,
+            plateau_verdict: "STABLE_PLATEAU".to_string(),
+        };
+        let badge = compute_validation_badge("Live Feed", 400, &metrics, &wf, &sens, 7.0);
+        assert_eq!(badge.grade, "A");
+        assert_eq!(badge.checks.len(), 6);
+        let synth =
+            compute_validation_badge("SYNTHETIC OFFLINE FALLBACK", 400, &metrics, &wf, &sens, 7.0);
+        assert_eq!(synth.grade, "SYNTHETIC");
+        assert!(synth.synthetic_data);
     }
 }
