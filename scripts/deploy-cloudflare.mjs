@@ -126,7 +126,8 @@ async function cfFetch(url, options = {}, token = API_TOKEN, retries = 2) {
 }
 
 async function verifyLiveDeployment(baseUrl, expectedVersion) {
-  for (let attempt = 0; attempt < 5; attempt++) {
+  let lastSnapshot = "no response";
+  for (let attempt = 0; attempt < 8; attempt++) {
     try {
       const [hResp, vResp, cResp, iResp, pResp] = await Promise.all([
         fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(12_000) }),
@@ -144,6 +145,15 @@ async function verifyLiveDeployment(baseUrl, expectedVersion) {
           pResp.json(),
         ]);
         const verOk = !expectedVersion || health.version === expectedVersion;
+        lastSnapshot = JSON.stringify({
+          version: health.version,
+          expectedVersion,
+          auditPassed: audit.all_passed,
+          auditTotal: audit.total_checks,
+          strategies: catalog?.strategies?.length,
+          inviteRequired: invite?.required,
+          sectors: pulse?.sectors?.length,
+        });
         if (
           health.status === "ok" &&
           verOk &&
@@ -157,10 +167,15 @@ async function verifyLiveDeployment(baseUrl, expectedVersion) {
         ) {
           return { health, audit, sectorsCount: pulse.sectors.length };
         }
+      } else {
+        lastSnapshot = `HTTP statuses: health=${hResp.status} validate=${vResp.status} catalog=${cResp.status} invite=${iResp.status} pulse=${pResp.status}`;
       }
-    } catch (_) {}
-    await new Promise((r) => setTimeout(r, 1800));
+    } catch (err) {
+      lastSnapshot = err?.message || String(err);
+    }
+    await new Promise((r) => setTimeout(r, 2500));
   }
+  console.error(`Post-deploy smoke check last snapshot: ${lastSnapshot}`);
   return null;
 }
 
