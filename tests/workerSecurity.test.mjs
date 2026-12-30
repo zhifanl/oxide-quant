@@ -20,6 +20,7 @@ import {
   sanitizeDeskId,
   verifyDeskAuth,
   verifySubmittedInviteCode,
+  isPublicApiPath,
 } from "../cloudflare/edgeSecurity.mjs";
 
 function makeReq(url, opts = {}) {
@@ -206,4 +207,22 @@ test("verifyDeskAuth protects user_* desks, validates HS256 JWTs, and namespaces
   const expRes = await verifyDeskAuth(expReq, env, "desk_ignored");
   assert.equal(expRes.ok, false);
   assert.equal(expRes.error, "jwt_expired");
+});
+
+test("invite gate fails closed without configured secrets", async () => {
+  assert.equal(await verifySubmittedInviteCode("anything", {}), false);
+  await assert.rejects(() => createSignedInviteCookieValue({}));
+  const req = makeReq("https://example.com/api/backtest", {
+    headers: { Cookie: `${INVITE_COOKIE_NAME}=v1.9999999999999.00` },
+  });
+  assert.equal(await isInviteCookieValid(req, {}), false);
+});
+
+test("only health/invite/turnstile API paths are public", () => {
+  for (const p of ["/api/health", "/api/invite/status", "/api/invite/verify", "/api/invite/lock", "/api/turnstile/verify"]) {
+    assert.equal(isPublicApiPath(p), true, p);
+  }
+  for (const p of ["/api/backtest", "/api/intel", "/api/ai/insight", "/api/live/control", "/api/candles"]) {
+    assert.equal(isPublicApiPath(p), false, p);
+  }
 });

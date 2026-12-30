@@ -13,6 +13,7 @@ import {
   createSignedInviteCookieValue,
   extractClientIp,
   isInviteCookieValid,
+  isPublicApiPath,
   readBoundedJson,
   recordInviteFailure,
   sanitizeDeskId,
@@ -382,6 +383,19 @@ export default {
           200,
           { "Cache-Control": "no-store", "Set-Cookie": clearCookie, "X-Oxide-Colo": colo }
         );
+      }
+
+      // 1c. Membership gate: every non-public API requires a valid invite
+      // cookie. The visual gate alone is not authorization.
+      if (path.startsWith("/api/") && !isPublicApiPath(path)) {
+        const unlocked = await isInviteCookieValid(request, env);
+        if (!unlocked) {
+          return replyJson(
+            { error: "invite_required" },
+            401,
+            { "Cache-Control": "no-store", "X-Oxide-Colo": colo }
+          );
+        }
       }
 
       // 2. 2-Tier Cloudflare Edge Cache + Workers KV SEC 13F & Universe Endpoint
