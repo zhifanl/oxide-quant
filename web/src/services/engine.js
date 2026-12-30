@@ -126,11 +126,48 @@ export function disconnectBrokerWebSocket() {
 }
 
 let browserWasmPromise = null;
+let wasmWorker = null;
+let wasmWorkerBroken = false;
+let wasmWorkerReqSeq = 0;
+const wasmWorkerPending = new Map();
+
+function getWasmWorker() {
+  if (wasmWorkerBroken || typeof Worker === "undefined") return null;
+  if (!wasmWorker) {
+    try {
+      const workerUrl = new URL("../workers/wasmWorker.js?v=6.2.0", import.meta.url);
+      wasmWorker = new Worker(workerUrl, { type: "module" });
+      wasmWorker.onmessage = (ev) => {
+        const { id, ok, result, error } = ev.data || {};
+        const entry = wasmWorkerPending.get(id);
+        if (!entry) return;
+        wasmWorkerPending.delete(id);
+        if (ok) entry.resolve(result);
+        else entry.reject(new Error(error || "WASM Worker execution error"));
+      };
+      wasmWorker.onerror = () => {
+        wasmWorkerBroken = true;
+        for (const [, entry] of wasmWorkerPending) {
+          entry.reject(new Error("WASM Worker unavailable — falling back to main thread"));
+        }
+        wasmWorkerPending.clear();
+        try {
+          wasmWorker.terminate();
+        } catch (_) {}
+        wasmWorker = null;
+      };
+    } catch (_) {
+      wasmWorkerBroken = true;
+      return null;
+    }
+  }
+  return wasmWorker;
+}
 
 async function ensureBrowserWasm() {
   if (state.wasm) return state.wasm;
   if (!browserWasmPromise) {
-    const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.1.0", import.meta.url).href;
+    const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.2.0", import.meta.url).href;
     browserWasmPromise = import(wasmEntryUrl)
       .then(async (mod) => {
         await mod.default();
@@ -143,6 +180,31 @@ async function ensureBrowserWasm() {
       });
   }
   return browserWasmPromise;
+}
+
+/**
+ * Executes heavy Rust-WASM compute inside a non-blocking Web Worker when supported,
+ * with automatic zero-config fallback to main-thread WASM.
+ */
+async function callBrowserWasmJson(fnName, payloadObj) {
+  const payloadJson = payloadObj === undefined ? undefined : JSON.stringify(payloadObj);
+  const worker = getWasmWorker();
+  if (worker) {
+    try {
+      const raw = await new Promise((resolve, reject) => {
+        const id = ++wasmWorkerReqSeq;
+        wasmWorkerPending.set(id, { resolve, reject });
+        worker.postMessage({ id, fnName, payloadJson });
+      });
+      return JSON.parse(raw);
+    } catch (_) {
+      // Fall back transparently to main-thread WASM if worker fails
+    }
+  }
+  const wasm = await ensureBrowserWasm();
+  const fn = wasm[fnName];
+  const raw = payloadJson === undefined ? fn() : fn(payloadJson);
+  return JSON.parse(raw);
 }
 
 async function fetchEdgeCandlesForOffload(symbol, timeframe, limit) {
@@ -191,7 +253,7 @@ export async function initRuntimeEngine() {
     }
   } catch (_) {}
 
-  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.0.0", import.meta.url).href;
+  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.2.0", import.meta.url).href;
   const [wasmMod, liveUni] = await Promise.all([
     import(wasmEntryUrl),
     fetchLiveMarketUniverse(),
@@ -326,7 +388,6 @@ export async function executeBacktest() {
       }),
     });
   } else {
-    const wasm = await ensureBrowserWasm();
     let candles = state.customCandles;
     let source = state.customSource || "Imported OHLCV CSV";
     if (!candles || candles.length < 30) {
@@ -336,19 +397,15 @@ export async function executeBacktest() {
       candles = ds.candles;
       source = ds.source;
     }
-    resData = JSON.parse(
-      wasm.wasm_run_backtest_json(
-        JSON.stringify({
-          symbol: state.symbol,
-          timeframe: state.timeframe,
-          data_source: source,
-          candles,
-          strategy_id: state.strategyId,
-          params,
-          risk,
-        })
-      )
-    );
+    resData = await callBrowserWasmJson("wasm_run_backtest_json", {
+      symbol: state.symbol,
+      timeframe: state.timeframe,
+      data_source: source,
+      candles,
+      strategy_id: state.strategyId,
+      params,
+      risk,
+    });
   }
 
   if (!isCurrentRequest("backtest", reqToken) || state.symbol !== reqSymbol) return null;
@@ -402,7 +459,6 @@ export async function executeArenaComparison() {
       }),
     });
   } else {
-    const wasm = await ensureBrowserWasm();
     let candles = state.customCandles;
     let source = state.customSource || "Imported OHLCV CSV";
     if (!candles || candles.length < 30) {
@@ -412,18 +468,14 @@ export async function executeArenaComparison() {
       candles = ds.candles;
       source = ds.source;
     }
-    cmp = JSON.parse(
-      wasm.wasm_compare_strategies_json(
-        JSON.stringify({
-          symbol: state.symbol,
-          timeframe: state.timeframe,
-          data_source: source,
-          candles,
-          params,
-          risk,
-        })
-      )
-    );
+    cmp = await callBrowserWasmJson("wasm_compare_strategies_json", {
+      symbol: state.symbol,
+      timeframe: state.timeframe,
+      data_source: source,
+      candles,
+      params,
+      risk,
+    });
   }
   if (!isCurrentRequest("compare", reqToken) || state.symbol !== reqSymbol) return null;
   state.arenaResult = cmp;
@@ -458,7 +510,6 @@ export async function executeOptimizer() {
       }),
     });
   } else {
-    const wasm = await ensureBrowserWasm();
     let candles = state.customCandles;
     if (!candles || candles.length < 50) {
       const optLim = Math.min(2520, Math.max(252, state.limit || 1260));
@@ -467,18 +518,14 @@ export async function executeOptimizer() {
         : await loadWasmMarketDataset(state.symbol, state.timeframe, optLim);
       candles = ds.candles;
     }
-    report = JSON.parse(
-      wasm.wasm_optimize_strategy_json(
-        JSON.stringify({
-          symbol: state.symbol,
-          candles,
-          strategy_id: state.strategyId,
-          objective: state.optimizerObjective,
-          params,
-          risk,
-        })
-      )
-    );
+    report = await callBrowserWasmJson("wasm_optimize_strategy_json", {
+      symbol: state.symbol,
+      candles,
+      strategy_id: state.strategyId,
+      objective: state.optimizerObjective,
+      params,
+      risk,
+    });
   }
   if (!isCurrentRequest("optimizer", reqToken) || state.symbol !== reqSymbol) return null;
   state.optimizerReport = report;
@@ -662,7 +709,12 @@ export async function executePortfolio() {
     state.portfolioMode === "custom_weights" ? state.portfolioCustomWeights || null : null;
   let report;
 
-  if (state.runtimeMode === "server") {
+  const offloadPortfolioToWorker =
+    state.runtimeMode === "server" &&
+    state.isCloudflareEdge &&
+    (state.limit > 1260 || state.portfolioSymbols.length >= 6);
+
+  if (state.runtimeMode === "server" && !offloadPortfolioToWorker) {
     report = await fetchJson(`${ASSET_PREFIX}api/portfolio`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -681,33 +733,33 @@ export async function executePortfolio() {
   } else {
     const [datasets, fundMap] = await Promise.all([
       Promise.all(
-        state.portfolioSymbols.map((sym) => loadWasmMarketDataset(sym, "1d", state.limit))
+        state.portfolioSymbols.map((sym) =>
+          offloadPortfolioToWorker
+            ? fetchEdgeCandlesForOffload(sym, "1d", state.limit)
+            : loadWasmMarketDataset(sym, "1d", state.limit)
+        )
       ),
       fetchWasmBatchFundamentals(state.portfolioSymbols),
     ]);
-    report = JSON.parse(
-      state.wasm.wasm_run_portfolio_json(
-        JSON.stringify({
-          assets: datasets.map((ds) => {
-            const meta = getInstrumentMeta(ds.symbol);
-            return {
-              symbol: ds.symbol,
-              name: meta.name,
-              universe: meta.universe,
-              issuer_or_industry: meta.issuer_or_industry,
-              fundamentals: fundMap.get(ds.symbol) || null,
-              candles: ds.candles,
-            };
-          }),
-          allocation_mode: state.portfolioMode,
-          rebalance_cadence: state.portfolioCadence,
-          custom_weights: customWeights,
-          strategy_id: state.strategyId,
-          params,
-          risk,
-        })
-      )
-    );
+    report = await callBrowserWasmJson("wasm_run_portfolio_json", {
+      assets: datasets.map((ds) => {
+        const meta = getInstrumentMeta(ds.symbol);
+        return {
+          symbol: ds.symbol,
+          name: meta.name,
+          universe: meta.universe,
+          issuer_or_industry: meta.issuer_or_industry,
+          fundamentals: fundMap.get(ds.symbol) || null,
+          candles: ds.candles,
+        };
+      }),
+      allocation_mode: state.portfolioMode,
+      rebalance_cadence: state.portfolioCadence,
+      custom_weights: customWeights,
+      strategy_id: state.strategyId,
+      params,
+      risk,
+    });
   }
 
   if (!isCurrentRequest("portfolio", reqToken)) return null;
@@ -918,8 +970,7 @@ export async function executeDcfValuation(payload) {
     });
   }
   try {
-    const wasm = await ensureBrowserWasm();
-    return JSON.parse(wasm.wasm_compute_dcf_json(JSON.stringify(payload)));
+    return await callBrowserWasmJson("wasm_compute_dcf_json", payload);
   } catch (_) {
     return fetchJson(`${ASSET_PREFIX}api/valuation/dcf`, {
       method: "POST",
@@ -938,8 +989,7 @@ export async function executeDripProjection(payload) {
     });
   }
   try {
-    const wasm = await ensureBrowserWasm();
-    return JSON.parse(wasm.wasm_compute_drip_json(JSON.stringify(payload)));
+    return await callBrowserWasmJson("wasm_compute_drip_json", payload);
   } catch (_) {
     return fetchJson(`${ASSET_PREFIX}api/income/drip`, {
       method: "POST",
@@ -1057,8 +1107,7 @@ export async function executeTradingPsychologyAnalysis(
 
   let report = null;
   try {
-    const wasm = await ensureBrowserWasm();
-    report = JSON.parse(wasm.wasm_analyze_trading_psychology_json(JSON.stringify(payload)));
+    report = await callBrowserWasmJson("wasm_analyze_trading_psychology_json", payload);
   } catch (_) {
     report = await fetchJson(`${ASSET_PREFIX}api/psychology/analyze`, {
       method: "POST",

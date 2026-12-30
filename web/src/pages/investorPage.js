@@ -1,6 +1,7 @@
 import { attachRubberBandDragZoom, attachTwoFingerPinchZoom } from "../charts/gestures.js";
 import {
   computeHistoricalValuationBands,
+  drawAnalystDispersionChart,
   drawFinancialBarChart,
   renderAnalystTargetConeChart,
   renderValuationBandsChart,
@@ -116,10 +117,12 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   let peerSortDir = "desc";
   let xbrlPeriodMode = "annual"; // "annual" | "quarterly"
   let xbrlChartMetric = "rev_ni";
+  let xbrlShowYoy = true;
   let xbrlHitZones = [];
   let xbrlHoverIdx = -1;
-  let valBandMetric = "pe"; // "pe" | "ps"
+  let valBandMetric = "pe"; // "pe" | "ps" | "pfcf"
   let valBandDisplay = "bands"; // "bands" | "ratio"
+  let analystEstPeriod = "annual"; // "annual" | "quarterly"
   let cmpSymbols = [];
   let cmpHorizon = 1260;
   let cmpDisplayMode = "rebased"; // "rebased" | "relative"
@@ -319,10 +322,10 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                 </div>
                 <div class="zones-list">
                   <div class="zone-row"><div><strong>Major 52W / Extension Ceiling</strong><span>Upper structural supply target</span></div><span class="mono-val zone-val" id="inv-zone-major-res">$—</span></div>
-                  <div class="zone-row"><div><strong>Immediate Resistance</strong><span>Breakout trigger ceiling</span></div><span class="mono-val zone-val" id="inv-zone-res">$—</span></div>
+                  <div class="zone-row"><div><strong>Immediate Resistance</strong><span>Breakout trigger ceiling</span></div><div style="display:flex;align-items:center;"><span class="mono-val zone-val" id="inv-zone-res">$—</span><button type="button" class="zone-quick-alert" data-qalert="resistance" title="Create 1-click breakout alert above resistance">+ Alert</button></div></div>
                   <div class="zone-row highlight-acc"><div><strong>Accumulation Zone</strong><span>Staged pullback entry band</span></div><span class="mono-val zone-val positive" id="inv-zone-acc">$— – $—</span></div>
-                  <div class="zone-row"><div><strong>Primary Support Floor</strong><span>Prior demand / flipped breakout floor</span></div><span class="mono-val zone-val" id="inv-zone-sup">$—</span></div>
-                  <div class="zone-row"><div><strong>Protective Stop</strong><span>ATR thesis invalidation guardrail</span></div><span class="mono-val zone-val negative" id="inv-zone-stop">$—</span></div>
+                  <div class="zone-row"><div><strong>Primary Support Floor</strong><span>Prior demand / flipped breakout floor</span></div><div style="display:flex;align-items:center;"><span class="mono-val zone-val" id="inv-zone-sup">$—</span><button type="button" class="zone-quick-alert" data-qalert="support" title="Create 1-click pullback alert at support floor">+ Alert</button></div></div>
+                  <div class="zone-row"><div><strong>Protective Stop</strong><span>ATR thesis invalidation guardrail</span></div><div style="display:flex;align-items:center;"><span class="mono-val zone-val negative" id="inv-zone-stop">$—</span><button type="button" class="zone-quick-alert" data-qalert="stop" title="Create 1-click alert if price breaches protective stop">+ Alert</button></div></div>
                 </div>
               </div>
 
@@ -420,9 +423,12 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             </div>
             <div style="padding:8px 16px 0;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
               <div class="legend-strip" id="inv-xbrl-chart-legend" style="margin:0;"></div>
-              <div class="seg-control compact" id="inv-xbrl-period-toggle">
-                <button type="button" class="seg-item ${xbrlPeriodMode === "annual" ? "active" : ""}" data-xperiod="annual">Annual (10-K · Full XBRL)</button>
-                <button type="button" class="seg-item ${xbrlPeriodMode === "quarterly" ? "active" : ""}" data-xperiod="quarterly">Quarterly (10-Q · 24Q)</button>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="filter-pill ${xbrlShowYoy ? "active" : ""}" id="btn-inv-xbrl-yoy" title="Toggle dashed secondary-axis YoY % growth trend line">YoY % Overlay</button>
+                <div class="seg-control compact" id="inv-xbrl-period-toggle">
+                  <button type="button" class="seg-item ${xbrlPeriodMode === "annual" ? "active" : ""}" data-xperiod="annual">Annual (10-K · Full XBRL)</button>
+                  <button type="button" class="seg-item ${xbrlPeriodMode === "quarterly" ? "active" : ""}" data-xperiod="quarterly">Quarterly (10-Q · 24Q)</button>
+                </div>
               </div>
             </div>
             <div style="padding:10px 14px 14px;">
@@ -430,18 +436,19 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             </div>
           </div>
 
-          <!-- Historical P/E & P/S Valuation Bands Chart -->
+          <!-- Historical P/E, P/S & P/FCF Valuation Bands Chart -->
           <div class="surface-card">
             <div class="card-header" style="flex-wrap:wrap;gap:10px;">
               <div>
-                <div class="route-breadcrumb">HISTORICAL P/E &amp; P/S VALUATION BANDS</div>
+                <div class="route-breadcrumb">HISTORICAL P/E, P/S &amp; P/FCF VALUATION BANDS</div>
                 <h2 class="card-title">Historical Price vs. Multi-Year Cheap / Median / Rich Valuation Bands</h2>
-                <span class="card-subtitle mono-val" id="inv-valband-summary">Computing multi-year P/E &amp; P/S percentile bands from live adjusted prices &amp; SEC GAAP EPS/Revenue...</span>
+                <span class="card-subtitle mono-val" id="inv-valband-summary">Computing multi-year P/E, P/S &amp; P/FCF percentile bands from live adjusted prices &amp; SEC GAAP fundamentals...</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <div class="seg-control compact" id="inv-valband-metric">
                   <button type="button" class="seg-item active" data-vbm="pe">P/E Multiple</button>
                   <button type="button" class="seg-item" data-vbm="ps">P/S Multiple</button>
+                  <button type="button" class="seg-item" data-vbm="pfcf">P/FCF Multiple</button>
                 </div>
                 <div class="seg-control compact" id="inv-valband-display">
                   <button type="button" class="seg-item active" data-vbd="bands">Price Bands</button>
@@ -546,7 +553,10 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           <div class="surface-card" style="padding:14px 16px;" id="inv-analyst-gauge-card">
             <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
               <strong style="font-size:13px;">12-Month Wall Street Target Spread &amp; Spot Position</strong>
-              <span class="mono-val" id="an-gauge-label" style="font-size:11.5px;color:var(--text-secondary)">Loading consensus range...</span>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="mono-val" id="an-gauge-label" style="font-size:11.5px;color:var(--text-secondary)">Loading consensus range...</span>
+                <button type="button" class="zone-quick-alert" data-qalert="analyst_avg" title="Alert when price reaches Wall Street average target">+ Alert Avg Target</button>
+              </div>
             </div>
             <div class="range-52w-track" style="height:10px;position:relative;">
               <div class="range-52w-fill" id="an-range-fill" style="width:50%;"></div>
@@ -558,6 +568,13 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               <span id="an-range-avg-lbl">Avg: —</span>
               <span id="an-range-high-lbl">High: —</span>
             </div>
+          </div>
+
+          <div class="kpi-grid four-col" id="inv-analyst-growth-strip" hidden>
+            <div class="kpi-card"><div class="kpi-label">Current FY Consensus Rev</div><div class="kpi-value" id="an-est-rev-this">—</div><div class="kpi-sub" id="an-est-rev-this-g">YoY Growth: —</div></div>
+            <div class="kpi-card"><div class="kpi-label">Next FY Consensus Rev</div><div class="kpi-value" id="an-est-rev-next">—</div><div class="kpi-sub" id="an-est-rev-next-g">YoY Growth: —</div></div>
+            <div class="kpi-card"><div class="kpi-label">Current FY Adjusted EPS</div><div class="kpi-value" id="an-est-eps-this">—</div><div class="kpi-sub" id="an-est-eps-this-g">YoY Growth: —</div></div>
+            <div class="kpi-card"><div class="kpi-label">Next FY Adjusted EPS</div><div class="kpi-value" id="an-est-eps-next">—</div><div class="kpi-sub" id="an-est-eps-next-g">YoY Growth: —</div></div>
           </div>
 
           <div class="grid-2col-balanced">
@@ -590,9 +607,12 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             <div class="card-header">
               <div>
                 <div class="route-breadcrumb">INDIVIDUAL WALL STREET DESKS &amp; HISTORICAL TARGET REVISIONS</div>
-                <h2 class="card-title">Named Analyst Price Targets, Actions &amp; Prior-to-New Target Changes</h2>
-                <span class="card-subtitle">Latest research updates across institutional firms with analyst accuracy ratings</span>
+                <h2 class="card-title">Named Analyst Price Targets, Target Dispersion &amp; Prior-to-New Changes</h2>
+                <span class="card-subtitle">Visual firm-by-firm dispersion vs. Spot (dashed amber) and Street Average (solid cyan), plus revision trail</span>
               </div>
+            </div>
+            <div style="padding:8px 14px 4px;border-bottom:1px solid var(--border-subtle);">
+              <canvas id="inv-analyst-dispersion-canvas" style="width:100%;height:220px;display:block;"></canvas>
             </div>
             <div class="table-scroll">
               <table class="quant-table">
@@ -616,11 +636,15 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           </div>
 
           <div class="surface-card">
-            <div class="card-header">
+            <div class="card-header" style="flex-wrap:wrap;gap:10px;">
               <div>
                 <div class="route-breadcrumb">WALL STREET FORWARD CONSENSUS ESTIMATES</div>
-                <h2 class="card-title">Historical &amp; Forward Annual Revenue &amp; EPS Estimates</h2>
-                <span class="card-subtitle">Consensus annual revenue and EPS projections across upcoming fiscal years</span>
+                <h2 class="card-title">Historical &amp; Forward Consensus Revenue, Adjusted EPS, Margin &amp; FCF</h2>
+                <span class="card-subtitle" id="an-est-sub">Normalized Wall Street consensus projections across fiscal years and upcoming quarters</span>
+              </div>
+              <div class="seg-control compact" id="inv-analyst-est-period">
+                <button type="button" class="seg-item active" data-aep="annual">Annual (FY)</button>
+                <button type="button" class="seg-item" data-aep="quarterly">Quarterly (FQ)</button>
               </div>
             </div>
             <div class="table-scroll">
@@ -628,14 +652,18 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                 <thead>
                   <tr>
                     <th>Fiscal Period</th>
-                    <th class="num-col">Consensus Revenue</th>
-                    <th class="num-col">Rev Growth %</th>
-                    <th class="num-col">Consensus EPS</th>
-                    <th class="num-col">EPS Growth %</th>
+                    <th>Status</th>
+                    <th class="num-col">Revenue</th>
+                    <th class="num-col">Rev YoY %</th>
+                    <th class="num-col">Adjusted EPS</th>
+                    <th class="num-col">EPS YoY %</th>
+                    <th class="num-col">Gross Margin</th>
+                    <th class="num-col">Free Cash Flow</th>
+                    <th class="num-col">Analysts</th>
                   </tr>
                 </thead>
                 <tbody id="inv-analyst-est-tbody">
-                  <tr><td colspan="5" class="empty-cell">Loading consensus annual estimates...</td></tr>
+                  <tr><td colspan="9" class="empty-cell">Loading consensus annual &amp; quarterly estimates...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -1591,14 +1619,19 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       : [];
     const spec = XBRL_CHART_GROUPS[xbrlChartMetric] || XBRL_CHART_GROUPS.rev_ni;
     if ($("inv-xbrl-chart-legend")) {
-      $("inv-xbrl-chart-legend").innerHTML = spec.series
-        .map(
+      const hasYoyOverlay =
+        xbrlShowYoy && ["rev_ni", "cashflow", "eps"].includes(xbrlChartMetric);
+      $("inv-xbrl-chart-legend").innerHTML = [
+        ...spec.series.map(
           (s) =>
             `<span class="leg-chip"><i class="dot" style="background:${s.color}"></i>${escapeHtml(s.label)}</span>`
-        )
-        .join("");
+        ),
+        ...(hasYoyOverlay
+          ? [`<span class="leg-chip"><i class="dot" style="background:#fbbf24"></i>YoY Growth % (Right Axis)</span>`]
+          : []),
+      ].join("");
     }
-    xbrlHitZones = drawFinancialBarChart(canvas, periods, xbrlChartMetric, xbrlHoverIdx);
+    xbrlHitZones = drawFinancialBarChart(canvas, periods, xbrlChartMetric, xbrlHoverIdx, xbrlShowYoy);
     const hud = $("inv-xbrl-chart-hud");
     if (hud && periods.length) {
       const idx = xbrlHoverIdx >= 0 && xbrlHoverIdx < periods.length ? xbrlHoverIdx : periods.length - 1;
@@ -1637,17 +1670,18 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     }
     const bandData = computeHistoricalValuationBands(d?.candles || [], x, valBandMetric);
     if (!bandData) {
-      chartEl.innerHTML = `<div class="empty-cell" style="padding:32px">Historical ${valBandMetric.toUpperCase()} valuation bands require at least 3 fiscal years of positive SEC GAAP ${
-        valBandMetric === "pe" ? "Diluted EPS" : "Revenue"
+      const metricName = valBandMetric === "pe" ? "P/E" : valBandMetric === "pfcf" ? "P/FCF" : "P/S";
+      chartEl.innerHTML = `<div class="empty-cell" style="padding:32px">Historical ${metricName} valuation bands require at least 3 fiscal years of positive SEC GAAP ${
+        valBandMetric === "pe" ? "Diluted EPS" : valBandMetric === "pfcf" ? "Free Cash Flow" : "Revenue"
       }.</div>`;
       if ($("inv-valband-summary")) {
-        $("inv-valband-summary").textContent = "Insufficient positive multi-year GAAP earnings/sales history for valuation bands.";
+        $("inv-valband-summary").textContent = "Insufficient positive multi-year GAAP history for this valuation band.";
       }
       return;
     }
 
     const st = bandData.stats;
-    const lbl = valBandMetric === "pe" ? "P/E" : "P/S";
+    const lbl = valBandMetric === "pe" ? "P/E" : valBandMetric === "pfcf" ? "P/FCF" : "P/S";
     if ($("vb-kpi-cur")) {
       $("vb-kpi-cur").textContent = `${st.currentMultiple.toFixed(1)}x`;
       $("vb-kpi-cur").className = `kpi-value ${
@@ -1699,10 +1733,11 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
     if (!$("inv-analyst-ratings-tbody")) return;
     if (!a || !a.available) {
+      if ($("inv-analyst-growth-strip")) $("inv-analyst-growth-strip").hidden = true;
       $("inv-analyst-ratings-tbody").innerHTML = `<tr><td colspan="8" class="empty-cell">Wall Street analyst price targets apply to covered US corporate equities (${escapeHtml(
         state.symbol
       )} currently has no institutional analyst coverage).</td></tr>`;
-      $("inv-analyst-est-tbody").innerHTML = `<tr><td colspan="5" class="empty-cell">No consensus annual estimates available for ${escapeHtml(
+      $("inv-analyst-est-tbody").innerHTML = `<tr><td colspan="9" class="empty-cell">No consensus annual or quarterly estimates available for ${escapeHtml(
         state.symbol
       )}.</td></tr>`;
       if ($("inv-analyst-recs-bars")) {
@@ -1751,6 +1786,31 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       }
     }
 
+    // 2-Year Consensus Revenue & Adjusted EPS Growth KPI Strip
+    const es = a.estimate_summary?.annual || {};
+    const gStrip = $("inv-analyst-growth-strip");
+    if (gStrip) {
+      const hasAnyStat = es.revenue_this || es.revenue_next || es.eps_this || es.eps_next;
+      gStrip.hidden = !hasAnyStat;
+      if (hasAnyStat) {
+        const setStat = (vId, gId, node, isEps) => {
+          if ($(vId)) {
+            $(vId).textContent =
+              node?.value != null ? (isEps ? `$${Number(node.value).toFixed(2)}` : fmtBillions(node.value)) : "—";
+          }
+          if ($(gId)) {
+            const g = node?.growth_pct;
+            $(gId).textContent = g != null ? `YoY Growth: ${fmtPct(g)}` : "Consensus forecast";
+            $(gId).className = `kpi-sub ${g != null ? (g >= 0 ? "positive" : "negative") : ""}`;
+          }
+        };
+        setStat("an-est-rev-this", "an-est-rev-this-g", es.revenue_this, false);
+        setStat("an-est-rev-next", "an-est-rev-next-g", es.revenue_next, false);
+        setStat("an-est-eps-this", "an-est-eps-this-g", es.eps_this, true);
+        setStat("an-est-eps-next", "an-est-eps-next-g", es.eps_next, true);
+      }
+    }
+
     // Historical Price vs. 12M Target Cone Chart
     const coneEl = $("tv-inv-analyst-chart");
     if (coneEl) {
@@ -1759,6 +1819,12 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         analystConeChart = null;
       }
       analystConeChart = renderAnalystTargetConeChart(coneEl, a, spot);
+    }
+
+    // Individual Wall Street Firm Target Dispersion Canvas
+    const dispCanvas = $("inv-analyst-dispersion-canvas");
+    if (dispCanvas) {
+      drawAnalystDispersionChart(dispCanvas, a.individual_ratings || [], spot, avg);
     }
 
     // Monthly Stacked Buy/Hold/Sell Bars
@@ -1833,27 +1899,43 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         .join("");
     }
 
-    // Forward Annual Consensus Estimates Table
+    // Forward Annual / Quarterly Consensus Estimates Table
     const eTbody = $("inv-analyst-est-tbody");
-    const ests = a.forward_estimates || [];
+    const ests =
+      analystEstPeriod === "quarterly"
+        ? a.quarterly_estimates || []
+        : a.forward_estimates || [];
+    if ($("an-est-sub")) {
+      const basis = a.estimate_summary?.eps_basis || "normalized";
+      $("an-est-sub").textContent = `${
+        analystEstPeriod === "quarterly" ? "Quarterly (FQ)" : "Annual (FY)"
+      } Wall Street consensus (${basis} EPS basis) — actuals vs. forward consensus estimates`;
+    }
     if (!ests.length) {
-      eTbody.innerHTML = `<tr><td colspan="5" class="empty-cell">No consensus revenue/EPS forecast table available.</td></tr>`;
+      eTbody.innerHTML = `<tr><td colspan="9" class="empty-cell">No consensus ${analystEstPeriod} revenue/EPS forecast table available.</td></tr>`;
     } else {
       eTbody.innerHTML = ests
-        .map(
-          (e) => `
+        .map((e) => {
+          const stBadge = e.is_estimate
+            ? `<span class="badge badge-warn">Consensus Est</span>`
+            : `<span class="badge badge-pass">Actual</span>`;
+          return `
           <tr>
-            <td class="mono-val" style="font-weight:600">${escapeHtml(e.fiscal_date || "—")}</td>
+            <td class="mono-val" style="font-weight:600">${escapeHtml(e.period_label || e.fiscal_date || "—")}<span style="display:block;font-size:10px;color:var(--text-muted)">${escapeHtml(e.fiscal_date || "")}</span></td>
+            <td>${stBadge}</td>
             <td class="num-col mono-val">${e.revenue != null ? fmtBillions(e.revenue) : "—"}</td>
-            <td class="num-col mono-val ${e.revenue_growth_pct >= 0 ? "positive" : "negative"}">${
+            <td class="num-col mono-val ${e.revenue_growth_pct != null ? (e.revenue_growth_pct >= 0 ? "positive" : "negative") : ""}">${
             e.revenue_growth_pct != null ? fmtPct(e.revenue_growth_pct) : "—"
           }</td>
-            <td class="num-col mono-val">${e.eps != null ? `$${Number(e.eps).toFixed(2)}` : "—"}</td>
-            <td class="num-col mono-val ${e.eps_growth_pct >= 0 ? "positive" : "negative"}">${
+            <td class="num-col mono-val" style="font-weight:600">${e.eps != null ? `$${Number(e.eps).toFixed(2)}` : "—"}</td>
+            <td class="num-col mono-val ${e.eps_growth_pct != null ? (e.eps_growth_pct >= 0 ? "positive" : "negative") : ""}">${
             e.eps_growth_pct != null ? fmtPct(e.eps_growth_pct) : "—"
           }</td>
-          </tr>`
-        )
+            <td class="num-col mono-val">${e.gross_margin_pct != null ? `${Number(e.gross_margin_pct).toFixed(1)}%` : "—"}</td>
+            <td class="num-col mono-val">${e.free_cash_flow != null ? fmtBillions(e.free_cash_flow) : "—"}</td>
+            <td class="num-col mono-val">${e.analyst_count != null ? Number(e.analyst_count).toFixed(0) : "—"}</td>
+          </tr>`;
+        })
         .join("");
     }
   }
@@ -2677,6 +2759,17 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         if (activeTab() === "financials" && activeXbrlPayload?.available) {
           renderXbrlBarVisual();
         }
+        if (activeTab() === "analysts" && activeAnalystPayload?.available) {
+          const dispCanvas = $("inv-analyst-dispersion-canvas");
+          if (dispCanvas) {
+            drawAnalystDispersionChart(
+              dispCanvas,
+              activeAnalystPayload.individual_ratings || [],
+              Number(state.investorDossier?.last_price || 0),
+              Number(activeAnalystPayload.price_targets?.average || 0)
+            );
+          }
+        }
       };
       window.addEventListener("resize", onResize);
 
@@ -2685,6 +2778,68 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         btn.addEventListener("click", () => switchSubtab(btn.dataset.itab));
       });
       $("inv-analyst-hero-pill")?.addEventListener("click", () => switchSubtab("analysts"));
+
+      // 1-Click Quick Alerts directly from Support, Resistance, Protective Stop & Wall St Target levels
+      outlet.querySelectorAll("[data-qalert]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const d = state.investorDossier;
+          if (!d) return;
+          const kind = btn.dataset.qalert;
+          let cond = "price_above";
+          let val = null;
+          let note = "";
+          if (kind === "resistance") {
+            cond = "price_above";
+            val = Number(d.price_zones?.resistance_level);
+            note = `Breakout above ${d.symbol} immediate resistance`;
+          } else if (kind === "support") {
+            cond = "price_below";
+            val = Number(d.price_zones?.support_level);
+            note = `Pullback to ${d.symbol} primary support floor`;
+          } else if (kind === "stop") {
+            cond = "price_below";
+            val = Number(d.price_zones?.stop_loss_level);
+            note = `Protective ATR stop guardrail triggered on ${d.symbol}`;
+          } else if (kind === "analyst_avg") {
+            const avgPt = Number(activeAnalystPayload?.price_targets?.average);
+            if (!Number.isFinite(avgPt) || avgPt <= 0) return;
+            cond = avgPt >= Number(d.last_price || 0) ? "price_above" : "price_below";
+            val = avgPt;
+            note = `Wall Street consensus average price target (${fmtPrice(avgPt)})`;
+          }
+          if (!Number.isFinite(val) || val <= 0) {
+            showToast(`Price level not available yet for ${d.symbol}`);
+            return;
+          }
+          await persistPriceAlert({
+            symbol: d.symbol,
+            condition_type: cond,
+            threshold_value: Number(val.toFixed(2)),
+            note,
+            is_active: true,
+          });
+          evaluateActivePriceAlerts();
+          showToast(`1-click alert set: ${d.symbol} ${cond === "price_above" ? "above" : "below"} ${fmtPrice(val)}`);
+        });
+      });
+
+      // XBRL YoY growth overlay toggle
+      $("btn-inv-xbrl-yoy")?.addEventListener("click", () => {
+        xbrlShowYoy = !xbrlShowYoy;
+        $("btn-inv-xbrl-yoy")?.classList.toggle("active", xbrlShowYoy);
+        renderXbrlBarVisual();
+      });
+
+      // Analyst Estimates Annual vs Quarterly toggle
+      outlet.querySelectorAll("#inv-analyst-est-period .seg-item").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          analystEstPeriod = btn.dataset.aep === "quarterly" ? "quarterly" : "annual";
+          outlet
+            .querySelectorAll("#inv-analyst-est-period .seg-item")
+            .forEach((b) => b.classList.toggle("active", b === btn));
+          if (activeAnalystPayload) renderAnalystsView();
+        });
+      });
 
       // XBRL financial bar chart metric tabs + interactive hover
       outlet.querySelectorAll("#inv-xbrl-chart-metric .seg-item").forEach((btn) => {
@@ -2714,10 +2869,11 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         }
       });
 
-      // Historical P/E & P/S Valuation Bands toggles
+      // Historical P/E, P/S & P/FCF Valuation Bands toggles
       outlet.querySelectorAll("#inv-valband-metric .seg-item").forEach((btn) => {
         btn.addEventListener("click", () => {
-          valBandMetric = btn.dataset.vbm === "ps" ? "ps" : "pe";
+          const m = btn.dataset.vbm;
+          valBandMetric = m === "ps" || m === "pfcf" ? m : "pe";
           outlet
             .querySelectorAll("#inv-valband-metric .seg-item")
             .forEach((b) => b.classList.toggle("active", b === btn));

@@ -1,3 +1,4 @@
+import { drawCoachEquityCurve, renderMonthlyPnlHeatmapHtml } from "../charts/coachVisuals.js";
 import { mountAiBriefCard } from "../components/aiBriefCard.js";
 import {
   BROKER_EXPORT_GUIDES,
@@ -48,6 +49,9 @@ export function createPageController({ navigateTo }) {
   let edgeSegmentTab = "horizon"; // horizon | dow | account | emotion | symbol | broker
   let ledgerTagFilter = "ALL";
   let analysisRunning = false;
+  let equityHitZones = [];
+  let equityHoverIdx = -1;
+  let onResize = null;
 
   function activeTab() {
     if ((state.syncedTrades || []).length === 0 && state.coachActiveSubtab === "overview") {
@@ -155,6 +159,35 @@ export function createPageController({ navigateTo }) {
               <div class="kpi-card"><div class="kpi-label">Avg MFE Capture / MAE</div><div class="kpi-value" id="ckpi-mfe">—</div><div class="kpi-sub" id="ckpi-mae">Intra-trade path efficiency</div></div>
               <div class="kpi-card"><div class="kpi-label">Active vs. Zero-Churn Hold</div><div class="kpi-value" id="ckpi-churn">—</div><div class="kpi-sub" id="ckpi-churn-sub">Counterfactual buy-and-hold</div></div>
               <div class="kpi-card"><div class="kpi-label">Fees Paid &amp; Dividends</div><div class="kpi-value" id="ckpi-fees">—</div><div class="kpi-sub" id="ckpi-divs">Dividends collected: —</div></div>
+            </div>
+
+            <!-- Behavioral Equity Curve vs. Zero-Churn Hold & Monthly P&L Calendar Heatmap -->
+            <div class="grid-2col-balanced">
+              <div class="surface-card">
+                <div class="card-header">
+                  <div>
+                    <div class="route-breadcrumb">REALIZED P&amp;L CURVE VS. ZERO-CHURN COUNTERFACTUAL</div>
+                    <h2 class="card-title">Behavioral Equity Curve &amp; Pattern Markers</h2>
+                    <span class="card-subtitle mono-val" id="coach-eq-hud">Green = Disciplined · Amber = Early Cut / FOMO · Red = Tilt / Baghold / Panic</span>
+                  </div>
+                </div>
+                <div style="padding:10px 14px 14px;">
+                  <canvas id="coach-equity-canvas" style="width:100%;height:230px;display:block;cursor:crosshair;"></canvas>
+                </div>
+              </div>
+
+              <div class="surface-card">
+                <div class="card-header">
+                  <div>
+                    <div class="route-breadcrumb">MONTHLY CONSISTENCY &amp; STREAK HEATMAP</div>
+                    <h2 class="card-title">Monthly Realized P&amp;L Calendar</h2>
+                    <span class="card-subtitle">Track consistency, win rate, and top contributor across each active trading month</span>
+                  </div>
+                </div>
+                <div id="coach-monthly-heatmap-slot">
+                  <div class="empty-cell" style="padding:18px;">Import closed trades to populate your Monthly P&amp;L Calendar.</div>
+                </div>
+              </div>
             </div>
 
             <!-- 6 Audited Psychological Bias Cards -->
@@ -494,6 +527,9 @@ export function createPageController({ navigateTo }) {
     document.querySelectorAll("[data-ctab-pane]").forEach((p) => {
       p.style.display = p.dataset.ctabPane === nextTab ? "flex" : "none";
     });
+    if (nextTab === "overview" && state.psychologyReport) {
+      requestAnimationFrame(() => renderEquityAndHeatmap(state.psychologyReport));
+    }
   }
 
   function renderBrokerGuide() {
@@ -804,7 +840,30 @@ export function createPageController({ navigateTo }) {
 
     renderEdgeTable(rep);
     renderRoundTripsTable(rep);
+    renderEquityAndHeatmap(rep);
     aiBriefCtrl?.refresh();
+  }
+
+  function renderEquityAndHeatmap(rep) {
+    const canvas = $("coach-equity-canvas");
+    if (canvas && rep) {
+      equityHitZones = drawCoachEquityCurve(canvas, rep, equityHoverIdx);
+      const hud = $("coach-eq-hud");
+      if (hud) {
+        const z = equityHitZones.find((p) => p.idx === equityHoverIdx);
+        if (z?.pt?.trade) {
+          const t = z.pt.trade;
+          const tags = (t.behavior_tags || []).map((k) => BEHAVIOR_TAG_META[k]?.label || k).join(", ");
+          hud.textContent = `${t.exit_date} · ${t.symbol} ${fmtUsd(t.net_pnl)} (${fmtPct(t.return_pct)}) · Cum ${fmtUsd(z.pt.cum)}${tags ? ` · ${tags}` : ""}`;
+        } else {
+          hud.textContent = "Hover any trade dot to inspect cumulative realized P&L & behavioral pattern";
+        }
+      }
+    }
+    const hmSlot = $("coach-monthly-heatmap-slot");
+    if (hmSlot && rep) {
+      hmSlot.innerHTML = renderMonthlyPnlHeatmapHtml(rep.round_trips || []);
+    }
   }
 
   async function runFullAnalysis({ silent = false } = {}) {
@@ -1093,6 +1152,39 @@ export function createPageController({ navigateTo }) {
         });
       });
 
+      // Behavioral equity curve hover & resize redraw
+      const eqCanvas = $("coach-equity-canvas");
+      eqCanvas?.addEventListener("mousemove", (ev) => {
+        if (!equityHitZones.length) return;
+        const rect = eqCanvas.getBoundingClientRect();
+        const x = ev.clientX - rect.left;
+        let best = -1;
+        let bestDist = Infinity;
+        for (const z of equityHitZones) {
+          const d = Math.abs(z.x - x);
+          if (d < bestDist && d < 32) {
+            bestDist = d;
+            best = z.idx;
+          }
+        }
+        if (best !== equityHoverIdx) {
+          equityHoverIdx = best;
+          if (state.psychologyReport) renderEquityAndHeatmap(state.psychologyReport);
+        }
+      });
+      eqCanvas?.addEventListener("mouseleave", () => {
+        if (equityHoverIdx !== -1) {
+          equityHoverIdx = -1;
+          if (state.psychologyReport) renderEquityAndHeatmap(state.psychologyReport);
+        }
+      });
+      onResize = () => {
+        if (activeTab() === "overview" && state.psychologyReport) {
+          renderEquityAndHeatmap(state.psychologyReport);
+        }
+      };
+      window.addEventListener("resize", onResize);
+
       // Ledger behavioral tag filter
       outlet.querySelectorAll("#coach-ledger-tag-filter .seg-item").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -1129,6 +1221,7 @@ export function createPageController({ navigateTo }) {
 
     unmount() {
       aiBriefCtrl?.destroy();
+      if (onResize) window.removeEventListener("resize", onResize);
       if (unsubStore) unsubStore();
     },
   };

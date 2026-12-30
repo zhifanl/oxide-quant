@@ -13,7 +13,7 @@
 [![Deploy WASM Terminal](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml)
 [![Cloudflare Edge](https://img.shields.io/badge/Cloudflare_Edge-Workers_%2B_Rust_WASM_%2B_SQLite_DO-f38020?style=flat&logo=cloudflare)](https://oxide-quant.zhifanli2000.workers.dev/)
 [![Live Mirror](https://img.shields.io/badge/GitHub_Pages-Static_Rust_WASM-2563eb?style=flat&logo=webassembly)](https://zhifanl.github.io/oxide-quant/)
-[![Database](https://img.shields.io/badge/Cloud_DB-Supabase_Postgres_%2B_RLS-16a34a?style=flat)](./supabase/migrations/20261229013800_user_tracked_institutions.sql)
+[![Database](https://img.shields.io/badge/Cloud_DB-Supabase_Postgres_%2B_RLS-16a34a?style=flat)](./supabase/migrations/20261229013755_user_tracked_institutions.sql)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 > ### **[Launch Live on Cloudflare Edge](https://oxide-quant.zhifanli2000.workers.dev/)** · **[GitHub Pages Static WASM Mirror](https://zhifanl.github.io/oxide-quant/)**

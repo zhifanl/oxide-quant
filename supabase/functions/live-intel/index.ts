@@ -2543,28 +2543,104 @@ async function fetchLiveAnalystTargets(rawSymbol: string): Promise<Record<string
     }))
     .filter((pt) => pt.date);
 
-  // Extract forward consensus annual Revenue & EPS estimates
-  const estAnnual = ((forecastObj.estimates as Record<string, unknown>)?.table as Record<string, unknown>)
-    ?.annual as Record<string, unknown> | undefined;
-  const forwardAnnual = [];
-  if (estAnnual && Array.isArray(estAnnual.dates)) {
-    const dates = estAnnual.dates as string[];
-    const revs = Array.isArray(estAnnual.revenue) ? (estAnnual.revenue as unknown[]) : [];
-    const revGr = Array.isArray(estAnnual.revenueGrowth)
-      ? (estAnnual.revenueGrowth as unknown[])
+  // Extract forward consensus annual & quarterly Revenue, Adjusted EPS, Gross Margin & Free Cash Flow estimates
+  const parseEstimateTable = (tbl: Record<string, unknown> | undefined) => {
+    if (!tbl || !Array.isArray(tbl.dates)) return [];
+    const dates = tbl.dates as string[];
+    const lastIdx = typeof tbl.lastDate === "number" ? tbl.lastDate : -1;
+    const fyArr = Array.isArray(tbl.fiscalYear) ? (tbl.fiscalYear as unknown[]) : [];
+    const fqArr = Array.isArray(tbl.fiscalQuarter) ? (tbl.fiscalQuarter as unknown[]) : [];
+    const revs = Array.isArray(tbl.revenue) ? (tbl.revenue as unknown[]) : [];
+    const revGr = Array.isArray(tbl.revenueGrowth) ? (tbl.revenueGrowth as unknown[]) : [];
+    const epsArr = Array.isArray(tbl.adjustedEps)
+      ? (tbl.adjustedEps as unknown[])
+      : Array.isArray(tbl.eps)
+      ? (tbl.eps as unknown[])
       : [];
-    const epsArr = Array.isArray(estAnnual.eps) ? (estAnnual.eps as unknown[]) : [];
-    const epsGr = Array.isArray(estAnnual.epsGrowth) ? (estAnnual.epsGrowth as unknown[]) : [];
+    const epsGr = Array.isArray(tbl.adjustedEpsGrowth)
+      ? (tbl.adjustedEpsGrowth as unknown[])
+      : Array.isArray(tbl.epsGrowth)
+      ? (tbl.epsGrowth as unknown[])
+      : [];
+    const niArr = Array.isArray(tbl.netIncome) ? (tbl.netIncome as unknown[]) : [];
+    const gmArr = Array.isArray(tbl.grossMargin) ? (tbl.grossMargin as unknown[]) : [];
+    const fcfArr = Array.isArray(tbl.freeCashFlow) ? (tbl.freeCashFlow as unknown[]) : [];
+    const dpsArr = Array.isArray(tbl.dps) ? (tbl.dps as unknown[]) : [];
+    const peFwdArr = Array.isArray(tbl.peForward) ? (tbl.peForward as unknown[]) : [];
+    const anArr = Array.isArray(tbl.analysts) ? (tbl.analysts as unknown[]) : [];
+
+    const out = [];
     for (let i = 0; i < dates.length; i++) {
-      forwardAnnual.push({
+      const revenue = parseNum(revs[i]);
+      const eps = parseNum(epsArr[i]);
+      const netIncome = parseNum(niArr[i]);
+      const freeCashFlow = parseNum(fcfArr[i]);
+      const dps = parseNum(dpsArr[i]);
+      // Drop gated placeholder rows where every numeric field is absent
+      if (
+        revenue == null &&
+        eps == null &&
+        netIncome == null &&
+        freeCashFlow == null &&
+        dps == null
+      ) {
+        continue;
+      }
+      const fy = fyArr[i] != null && String(fyArr[i]) !== "[PRO]" ? String(fyArr[i]) : "";
+      const fq = fqArr[i] != null && String(fqArr[i]) !== "[PRO]" ? String(fqArr[i]) : "";
+      const label = fq && fy ? `${fq} ${fy}` : fy ? `FY ${fy}` : String(dates[i] || "");
+      out.push({
         fiscal_date: String(dates[i] || ""),
-        revenue: parseNum(revs[i]),
+        period_label: label,
+        is_estimate: lastIdx >= 0 ? i > lastIdx : false,
+        revenue,
         revenue_growth_pct: parseNum(revGr[i]),
-        eps: parseNum(epsArr[i]),
+        eps,
         eps_growth_pct: parseNum(epsGr[i]),
+        net_income: netIncome,
+        gross_margin_pct: parseNum(gmArr[i]),
+        free_cash_flow: freeCashFlow,
+        dps,
+        pe_forward: parseNum(peFwdArr[i]),
+        analyst_count: parseNum(anArr[i]),
       });
     }
-  }
+    return out;
+  };
+
+  const estRoot = (forecastObj.estimates || {}) as Record<string, unknown>;
+  const estTable = (estRoot.table || {}) as Record<string, unknown>;
+  const forwardAnnual = parseEstimateTable(estTable.annual as Record<string, unknown> | undefined);
+  const forwardQuarterly = parseEstimateTable(
+    estTable.quarterly as Record<string, unknown> | undefined
+  );
+
+  const parseStatNode = (node: unknown) => {
+    const o = (node || {}) as Record<string, unknown>;
+    const current = parseNum(o.this);
+    const prior = parseNum(o.last);
+    const growth = parseNum(o.growth);
+    if (current == null && prior == null) return null;
+    return { value: current, prior, growth_pct: growth };
+  };
+  const estStats = (estRoot.stats || {}) as Record<string, unknown>;
+  const annStats = (estStats.annual || {}) as Record<string, unknown>;
+  const qtrStats = (estStats.quarterly || {}) as Record<string, unknown>;
+  const estimateSummary = {
+    eps_basis: String(estRoot.epsBasis || "normalized"),
+    annual: {
+      revenue_this: parseStatNode(annStats.revenueThis),
+      revenue_next: parseStatNode(annStats.revenueNext),
+      eps_this: parseStatNode(annStats.epsThis),
+      eps_next: parseStatNode(annStats.epsNext),
+    },
+    quarterly: {
+      revenue_this: parseStatNode(qtrStats.revenueThis),
+      revenue_next: parseStatNode(qtrStats.revenueNext),
+      eps_this: parseStatNode(qtrStats.epsThis),
+      eps_next: parseStatNode(qtrStats.epsNext),
+    },
+  };
 
   const available = avgTarget != null || individualRatings.length > 0 || monthlyRecs.length > 0;
   const payload = {
@@ -2593,7 +2669,9 @@ async function fetchLiveAnalystTargets(rawSymbol: string): Promise<Record<string
     monthly_recommendations: monthlyRecs,
     target_chart: targetChart,
     individual_ratings: individualRatings.slice(0, 25),
+    estimate_summary: estimateSummary,
     forward_estimates: forwardAnnual.slice(-8),
+    quarterly_estimates: forwardQuarterly.slice(-8),
   };
 
   analystTargetsCache.set(symbol, { ts: Date.now(), data: payload });

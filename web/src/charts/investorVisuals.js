@@ -70,7 +70,13 @@ export const XBRL_CHART_GROUPS = {
   },
 };
 
-export function drawFinancialBarChart(canvas, periods, groupKey = "rev_ni", hoverIdx = -1) {
+export function drawFinancialBarChart(
+  canvas,
+  periods,
+  groupKey = "rev_ni",
+  hoverIdx = -1,
+  showYoyLine = true
+) {
   if (!canvas) return [];
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const w = canvas.clientWidth || 720;
@@ -97,6 +103,38 @@ export function drawFinancialBarChart(canvas, periods, groupKey = "rev_ni", hove
     return [];
   }
 
+  // Primary metric key eligible for YoY % growth trend line overlay
+  const yoyKey =
+    showYoyLine && !spec.isPct
+      ? groupKey === "rev_ni"
+        ? "revenue"
+        : groupKey === "cashflow"
+        ? "free_cash_flow"
+        : groupKey === "eps"
+        ? "eps_diluted"
+        : null
+      : null;
+
+  const yoyPts = [];
+  if (yoyKey && rows.length >= 2) {
+    for (let i = 0; i < rows.length; i++) {
+      if (i === 0) {
+        yoyPts.push(null);
+        continue;
+      }
+      const cur = Number(rows[i]?.[yoyKey]);
+      const prev = Number(rows[i - 1]?.[yoyKey]);
+      if (Number.isFinite(cur) && Number.isFinite(prev) && Math.abs(prev) > 1e-6 && prev > 0) {
+        const g = Math.max(-80, Math.min(160, ((cur - prev) / prev) * 100));
+        yoyPts.push(g);
+      } else {
+        yoyPts.push(null);
+      }
+    }
+  }
+  const validYoy = yoyPts.filter((v) => v != null);
+  const hasYoy = validYoy.length >= 2;
+
   let minV = 0;
   let maxV = 0;
   for (const r of rows) {
@@ -112,7 +150,7 @@ export function drawFinancialBarChart(canvas, periods, groupKey = "rev_ni", hove
   const padTop = 18;
   const padBot = 30;
   const padLeft = 58;
-  const padRight = 14;
+  const padRight = hasYoy ? 46 : 14;
   const plotW = Math.max(60, w - padLeft - padRight);
   const plotH = Math.max(60, h - padTop - padBot);
 
@@ -188,6 +226,57 @@ export function drawFinancialBarChart(canvas, periods, groupKey = "rev_ni", hove
     ctx.stroke();
   }
 
+  // Secondary Right-Axis YoY Growth % Dashed Trend Line
+  if (hasYoy) {
+    const yoyMin = Math.min(0, ...validYoy) - 6;
+    const yoyMax = Math.max(15, ...validYoy) + 6;
+    const yoySpan = Math.max(10, yoyMax - yoyMin);
+    const yG = (g) => padTop + ((yoyMax - g) / yoySpan) * plotH;
+    const lineColor = isLight ? "#d97706" : "#fbbf24";
+
+    ctx.save();
+    ctx.font = "10px 'IBM Plex Mono', monospace";
+    ctx.fillStyle = lineColor;
+    ctx.textAlign = "left";
+    for (let i = 0; i <= 3; i++) {
+      const gv = yoyMin + (yoySpan * i) / 3;
+      ctx.fillText(`${gv >= 0 ? "+" : ""}${gv.toFixed(0)}%`, w - padRight + 5, yG(gv) + 3.5);
+    }
+
+    ctx.strokeStyle = lineColor;
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    let started = false;
+    yoyPts.forEach((g, idx) => {
+      if (g == null) {
+        started = false;
+        return;
+      }
+      const cx = padLeft + idx * slotW + slotW / 2;
+      const cy = yG(g);
+      if (!started) {
+        ctx.moveTo(cx, cy);
+        started = true;
+      } else {
+        ctx.lineTo(cx, cy);
+      }
+    });
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    yoyPts.forEach((g, idx) => {
+      if (g == null) return;
+      const cx = padLeft + idx * slotW + slotW / 2;
+      const cy = yG(g);
+      ctx.beginPath();
+      ctx.arc(cx, cy, idx === hoverIdx ? 4 : 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = lineColor;
+      ctx.fill();
+    });
+    ctx.restore();
+  }
+
   return hitZones;
 }
 
@@ -201,8 +290,8 @@ function percentile(sortedArr, p) {
 }
 
 /**
- * Computes exact Historical P/E or P/S Valuation Bands from multi-decade adjusted daily candles
- * and SEC EDGAR XBRL GAAP Diluted EPS / Revenue per Share.
+ * Computes exact Historical P/E, P/S, or P/FCF Valuation Bands from multi-decade adjusted daily
+ * candles and SEC EDGAR XBRL GAAP Diluted EPS / Revenue / Free Cash Flow per Share.
  */
 export function computeHistoricalValuationBands(candles, xbrlPayload, metric = "pe") {
   const annual = Array.isArray(xbrlPayload?.annual) ? xbrlPayload.annual : [];
@@ -226,6 +315,15 @@ export function computeHistoricalValuationBands(candles, xbrlPayload, metric = "
         Number(row.shares_diluted) > 0
       ) {
         perShare = Number(row.net_income) / Number(row.shares_diluted);
+      }
+    } else if (metric === "pfcf") {
+      if (
+        row.free_cash_flow != null &&
+        row.shares_diluted != null &&
+        Number(row.free_cash_flow) > 0 &&
+        Number(row.shares_diluted) > 0
+      ) {
+        perShare = Number(row.free_cash_flow) / Number(row.shares_diluted);
       }
     } else {
       if (
@@ -268,8 +366,8 @@ export function computeHistoricalValuationBands(candles, xbrlPayload, metric = "
     return anchors[anchors.length - 1].perShare;
   };
 
-  const maxCap = metric === "pe" ? 140 : 50;
-  const minFloor = metric === "pe" ? 2.5 : 0.15;
+  const maxCap = metric === "pe" ? 140 : metric === "pfcf" ? 160 : 50;
+  const minFloor = metric === "pe" ? 2.5 : metric === "pfcf" ? 2.0 : 0.15;
   const validMultiples = [];
   const aligned = [];
 
@@ -432,4 +530,159 @@ export function renderAnalystTargetConeChart(containerEl, analystData, spotPrice
 
   chart.timeScale().fitContent();
   return chart;
+}
+
+/**
+ * Draws a crisp Wall Street firm-by-firm target dispersion & revision chart comparing
+ * each institutional desk's prior -> new price target against Spot Price and Street Average.
+ */
+export function drawAnalystDispersionChart(canvas, ratings, spotPrice, avgTarget) {
+  if (!canvas) return;
+  const valid = (Array.isArray(ratings) ? ratings : [])
+    .filter((r) => r && r.pt_now != null && Number.isFinite(Number(r.pt_now)))
+    .slice(0, 10);
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = canvas.clientWidth || 720;
+  const rowH = 26;
+  const h = Math.max(160, Math.min(310, 44 + valid.length * rowH));
+  canvas.style.height = `${h}px`;
+  canvas.width = Math.floor(w * dpr);
+  canvas.height = Math.floor(h * dpr);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+
+  const isLight = document.documentElement.getAttribute("data-theme") === "light";
+  const textMain = isLight ? "#0f172a" : "#eef1f6";
+  const textMuted = isLight ? "#475569" : "#94a3b8";
+  const gridColor = isLight ? "rgba(15, 23, 42, 0.08)" : "rgba(148, 163, 184, 0.12)";
+
+  if (!valid.length) {
+    ctx.fillStyle = textMuted;
+    ctx.font = "12px 'Plus Jakarta Sans', sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("No individual Wall Street firm price targets reported yet.", w / 2, h / 2);
+    return;
+  }
+
+  const vals = valid.flatMap((r) => [Number(r.pt_now), r.pt_old != null ? Number(r.pt_old) : null]).filter((v) => v != null && Number.isFinite(v));
+  if (Number.isFinite(Number(spotPrice)) && Number(spotPrice) > 0) vals.push(Number(spotPrice));
+  if (Number.isFinite(Number(avgTarget)) && Number(avgTarget) > 0) vals.push(Number(avgTarget));
+  const minVal = Math.min(...vals) * 0.92;
+  const maxVal = Math.max(...vals) * 1.08;
+  const span = Math.max(1, maxVal - minVal);
+
+  const padLeft = Math.min(165, Math.max(108, w * 0.23));
+  const padRight = 56;
+  const padTop = 24;
+  const padBot = 20;
+  const plotW = Math.max(80, w - padLeft - padRight);
+  const xOf = (v) => padLeft + ((v - minVal) / span) * plotW;
+
+  // Vertical price grid ticks
+  ctx.strokeStyle = gridColor;
+  ctx.lineWidth = 1;
+  ctx.font = "10px 'IBM Plex Mono', monospace";
+  ctx.fillStyle = textMuted;
+  ctx.textAlign = "center";
+  for (let i = 0; i <= 4; i++) {
+    const pv = minVal + (span * i) / 4;
+    const x = xOf(pv);
+    ctx.beginPath();
+    ctx.moveTo(x, padTop);
+    ctx.lineTo(x, h - padBot);
+    ctx.stroke();
+    ctx.fillText(`$${pv.toFixed(0)}`, x, h - 5);
+  }
+
+  // Spot Price vertical reference line
+  if (spotPrice > 0) {
+    const sx = xOf(spotPrice);
+    ctx.save();
+    ctx.strokeStyle = "#f59e0b";
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(sx, padTop - 4);
+    ctx.lineTo(sx, h - padBot);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = "#f59e0b";
+    ctx.font = "10px 'IBM Plex Mono', monospace";
+    ctx.textAlign = "center";
+    ctx.fillText(`Spot $${Number(spotPrice).toFixed(0)}`, sx, 13);
+    ctx.restore();
+  }
+
+  // Street Avg vertical reference line
+  if (avgTarget > 0) {
+    const ax = xOf(avgTarget);
+    ctx.save();
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(ax, padTop - 4);
+    ctx.lineTo(ax, h - padBot);
+    ctx.stroke();
+    ctx.fillStyle = "#38bdf8";
+    ctx.font = "10px 'IBM Plex Mono', monospace";
+    ctx.textAlign = "center";
+    const avoidOverlap = spotPrice > 0 && Math.abs(xOf(spotPrice) - ax) < 62;
+    ctx.fillText(`Avg $${Number(avgTarget).toFixed(0)}`, ax, avoidOverlap ? 23 : 13);
+    ctx.restore();
+  }
+
+  // Draw each firm row
+  valid.forEach((r, i) => {
+    const cy = padTop + i * rowH + rowH / 2;
+    const xNow = xOf(Number(r.pt_now));
+    const isBull = /buy|outperform|overweight/i.test(r.rating_new || "");
+    const isBear = /sell|underperform|underweight/i.test(r.rating_new || "");
+    const dotCol = isBull ? posHex() : isBear ? negHex() : "#f59e0b";
+
+    // Subtle horizontal track
+    ctx.strokeStyle = gridColor;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(padLeft, cy);
+    ctx.lineTo(w - padRight, cy);
+    ctx.stroke();
+
+    // Firm label
+    ctx.fillStyle = textMain;
+    ctx.font = "11px 'Plus Jakarta Sans', sans-serif";
+    ctx.textAlign = "right";
+    const firmTxt = String(r.firm || "").length > 18 ? `${String(r.firm).slice(0, 17)}…` : String(r.firm || "");
+    ctx.fillText(firmTxt, padLeft - 10, cy + 4);
+
+    // Revision bar if pt_old exists
+    if (r.pt_old != null && Number.isFinite(Number(r.pt_old))) {
+      const xOld = xOf(Number(r.pt_old));
+      ctx.strokeStyle = Number(r.pt_now) >= Number(r.pt_old) ? posHex() : negHex();
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(xOld, cy);
+      ctx.lineTo(xNow, cy);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(xOld, cy, 3, 0, Math.PI * 2);
+      ctx.fillStyle = isLight ? "#94a3b8" : "#64748b";
+      ctx.fill();
+    }
+
+    // Current target marker
+    ctx.beginPath();
+    ctx.arc(xNow, cy, 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = dotCol;
+    ctx.fill();
+
+    // Target price label on right side
+    ctx.fillStyle = dotCol;
+    ctx.font = "10.5px 'IBM Plex Mono', monospace";
+    ctx.textAlign = "left";
+    ctx.fillText(`$${Number(r.pt_now).toFixed(0)}`, w - padRight + 8, cy + 3.5);
+  });
 }

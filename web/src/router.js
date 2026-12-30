@@ -1,7 +1,7 @@
 import { APP_BASE, notifyStore, state } from "./store.js";
 import { $ } from "./utils/format.js";
 
-const ASSET_VER = "?v=6.1.0";
+const ASSET_VER = "?v=6.2.0";
 
 const QUANT_ROUTES = new Set(["terminal", "research", "broker", "audit"]);
 

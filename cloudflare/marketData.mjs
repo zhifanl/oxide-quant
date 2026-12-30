@@ -111,6 +111,250 @@ export function dedupSortCandles(arr) {
   return Array.from(byTs.values()).sort((a, b) => a.timestamp - b.timestamp);
 }
 
+function unflattenSvelteKitData(arr, idx = 0, depth = 0) {
+  if (depth > 14 || typeof idx !== "number" || !Number.isInteger(idx) || idx < 0 || idx >= arr.length) {
+    return idx;
+  }
+  const v = arr[idx];
+  if (v && typeof v === "object") {
+    if (Array.isArray(v)) return v.map((item) => unflattenSvelteKitData(arr, item, depth + 1));
+    const out = {};
+    for (const [k, val] of Object.entries(v)) out[k] = unflattenSvelteKitData(arr, val, depth + 1);
+    return out;
+  }
+  return v;
+}
+
+function parseAnalystNum(v) {
+  if (v == null || v === "" || v === "[PRO]") return null;
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  const cleaned = String(v).replace(/[,$%\s]/g, "");
+  if (!cleaned || cleaned === "-" || cleaned === "—" || cleaned === "N/A") return null;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
+async function fetchEdgeAnalystTargets(rawSymbol) {
+  const symbol = String(rawSymbol || "").trim().toUpperCase();
+  if (!symbol || symbol.startsWith("STRESS-") || symbol.endsWith("-USD") || symbol.includes(".")) {
+    return { symbol, available: false, individual_ratings: [], monthly_recommendations: [] };
+  }
+  const slug = symbol.toLowerCase().replace(/\./g, "-");
+  const hdrs = {
+    "User-Agent":
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    Accept: "application/json,text/plain,*/*",
+  };
+  const [fResp, rResp] = await Promise.all([
+    fetch(`https://stockanalysis.com/stocks/${encodeURIComponent(slug)}/forecast/__data.json`, {
+      headers: hdrs,
+      signal: AbortSignal.timeout(7000),
+    }).catch(() => null),
+    fetch(`https://stockanalysis.com/stocks/${encodeURIComponent(slug)}/ratings/__data.json`, {
+      headers: hdrs,
+      signal: AbortSignal.timeout(7000),
+    }).catch(() => null),
+  ]);
+  if (!fResp?.ok && !rResp?.ok) {
+    throw new Error(`Analyst feed unavailable (${fResp?.status || "err"}/${rResp?.status || "err"})`);
+  }
+
+  let forecastObj = {};
+  if (fResp?.ok) {
+    try {
+      const fJson = await fResp.json();
+      const node2 = fJson?.nodes?.[2]?.data;
+      if (Array.isArray(node2)) forecastObj = unflattenSvelteKitData(node2, 0) || {};
+    } catch (_) {}
+  }
+  let ratingsObj = {};
+  if (rResp?.ok) {
+    try {
+      const rJson = await rResp.json();
+      const node2 = rJson?.nodes?.[2]?.data;
+      if (Array.isArray(node2)) ratingsObj = unflattenSvelteKitData(node2, 0) || {};
+    } catch (_) {}
+  }
+
+  const ptObj = forecastObj.priceTargets || {};
+  const targetsObj = forecastObj.targets || {};
+  const curRatings = forecastObj.currentRatings || {};
+
+  const avgTarget = parseAnalystNum(ptObj.avg) ?? parseAnalystNum(targetsObj.average);
+  const medianTarget = parseAnalystNum(ptObj.median) ?? parseAnalystNum(targetsObj.median);
+  const highTarget = parseAnalystNum(ptObj.high) ?? parseAnalystNum(targetsObj.high);
+  const lowTarget = parseAnalystNum(ptObj.low) ?? parseAnalystNum(targetsObj.low);
+  const targetCount = Number(ptObj.numPriceTargets ?? targetsObj.count ?? 0) || 0;
+
+  const rawIndividual = [
+    ...(Array.isArray(ratingsObj.ratings) ? ratingsObj.ratings : []),
+    ...(Array.isArray(forecastObj.ratings) ? forecastObj.ratings : []),
+  ];
+  const seenRat = new Set();
+  const individualRatings = [];
+  for (const r of rawIndividual) {
+    const firm = String(r.firm || "").trim();
+    const analyst = String(r.analyst || "").trim();
+    const date = String(r.date || "").trim();
+    if (!firm && !analyst) continue;
+    const key = `${firm}|${analyst}|${date}|${r.pt_now}`;
+    if (seenRat.has(key)) continue;
+    seenRat.add(key);
+    const ptNow = parseAnalystNum(r.pt_now);
+    const ptOld = parseAnalystNum(r.pt_old);
+    const scores = r.scores || {};
+    individualRatings.push({
+      firm: firm || "Wall Street Desk",
+      analyst: analyst || "Research Desk",
+      stars: parseAnalystNum(scores.stars),
+      date,
+      action: String(r.action_rt || r.action_pt || "Maintains").trim(),
+      rating_new: String(r.rating_new || "").trim(),
+      rating_old: String(r.rating_old || "").trim() || null,
+      pt_old: ptOld,
+      pt_now: ptNow,
+      pt_change_pct:
+        ptOld != null && ptNow != null && ptOld > 0
+          ? Number((((ptNow - ptOld) / ptOld) * 100).toFixed(1))
+          : null,
+      currency: String(r.curr || ptObj.currency || "USD"),
+    });
+  }
+  individualRatings.sort((a, b) => b.date.localeCompare(a.date));
+
+  const monthlyRecs = (Array.isArray(forecastObj.recommendations) ? forecastObj.recommendations : []).map(
+    (m) => ({
+      month: String(m.month || ""),
+      strong_buy: Number(m.strongBuy || 0),
+      buy: Number(m.buy || 0),
+      hold: Number(m.hold || 0),
+      sell: Number(m.sell || 0),
+      strong_sell: Number(m.strongSell || 0),
+      total: Number(m.total || 0),
+    })
+  );
+
+  const targetChart = (Array.isArray(targetsObj.chart) ? targetsObj.chart : [])
+    .map((pt) => ({ date: String(pt.t || ""), close: parseAnalystNum(pt.c) }))
+    .filter((pt) => pt.date);
+
+  const parseEstTable = (tbl) => {
+    if (!tbl || !Array.isArray(tbl.dates)) return [];
+    const lastIdx = typeof tbl.lastDate === "number" ? tbl.lastDate : -1;
+    const fyArr = Array.isArray(tbl.fiscalYear) ? tbl.fiscalYear : [];
+    const fqArr = Array.isArray(tbl.fiscalQuarter) ? tbl.fiscalQuarter : [];
+    const revs = Array.isArray(tbl.revenue) ? tbl.revenue : [];
+    const revGr = Array.isArray(tbl.revenueGrowth) ? tbl.revenueGrowth : [];
+    const epsArr = Array.isArray(tbl.adjustedEps)
+      ? tbl.adjustedEps
+      : Array.isArray(tbl.eps)
+      ? tbl.eps
+      : [];
+    const epsGr = Array.isArray(tbl.adjustedEpsGrowth)
+      ? tbl.adjustedEpsGrowth
+      : Array.isArray(tbl.epsGrowth)
+      ? tbl.epsGrowth
+      : [];
+    const niArr = Array.isArray(tbl.netIncome) ? tbl.netIncome : [];
+    const gmArr = Array.isArray(tbl.grossMargin) ? tbl.grossMargin : [];
+    const fcfArr = Array.isArray(tbl.freeCashFlow) ? tbl.freeCashFlow : [];
+    const dpsArr = Array.isArray(tbl.dps) ? tbl.dps : [];
+    const peFwdArr = Array.isArray(tbl.peForward) ? tbl.peForward : [];
+    const anArr = Array.isArray(tbl.analysts) ? tbl.analysts : [];
+    const out = [];
+    for (let i = 0; i < tbl.dates.length; i++) {
+      const revenue = parseAnalystNum(revs[i]);
+      const eps = parseAnalystNum(epsArr[i]);
+      const netIncome = parseAnalystNum(niArr[i]);
+      const freeCashFlow = parseAnalystNum(fcfArr[i]);
+      const dps = parseAnalystNum(dpsArr[i]);
+      if (revenue == null && eps == null && netIncome == null && freeCashFlow == null && dps == null) {
+        continue;
+      }
+      const fy = fyArr[i] != null && String(fyArr[i]) !== "[PRO]" ? String(fyArr[i]) : "";
+      const fq = fqArr[i] != null && String(fqArr[i]) !== "[PRO]" ? String(fqArr[i]) : "";
+      const label = fq && fy ? `${fq} ${fy}` : fy ? `FY ${fy}` : String(tbl.dates[i] || "");
+      out.push({
+        fiscal_date: String(tbl.dates[i] || ""),
+        period_label: label,
+        is_estimate: lastIdx >= 0 ? i > lastIdx : false,
+        revenue,
+        revenue_growth_pct: parseAnalystNum(revGr[i]),
+        eps,
+        eps_growth_pct: parseAnalystNum(epsGr[i]),
+        net_income: netIncome,
+        gross_margin_pct: parseAnalystNum(gmArr[i]),
+        free_cash_flow: freeCashFlow,
+        dps,
+        pe_forward: parseAnalystNum(peFwdArr[i]),
+        analyst_count: parseAnalystNum(anArr[i]),
+      });
+    }
+    return out;
+  };
+
+  const estRoot = forecastObj.estimates || {};
+  const estTable = estRoot.table || {};
+  const forwardAnnual = parseEstTable(estTable.annual);
+  const forwardQuarterly = parseEstTable(estTable.quarterly);
+  const parseStatNode = (node) => {
+    const o = node || {};
+    const current = parseAnalystNum(o.this);
+    const prior = parseAnalystNum(o.last);
+    const growth = parseAnalystNum(o.growth);
+    if (current == null && prior == null) return null;
+    return { value: current, prior, growth_pct: growth };
+  };
+  const annStats = estRoot.stats?.annual || {};
+  const qtrStats = estRoot.stats?.quarterly || {};
+  const available = avgTarget != null || individualRatings.length > 0 || monthlyRecs.length > 0;
+
+  return {
+    symbol,
+    available,
+    fetched_at: new Date().toISOString(),
+    consensus: String(curRatings.consensus || "Evaluated"),
+    consensus_score: parseAnalystNum(curRatings.score),
+    price_targets: {
+      average: avgTarget,
+      median: medianTarget,
+      high: highTarget,
+      low: lowTarget,
+      count: targetCount,
+      updated: String(targetsObj.updated || ""),
+      currency: String(ptObj.currency || targetsObj.currency || "USD"),
+    },
+    rating_breakdown: {
+      count: Number(curRatings.count || 0),
+      strong_buy: Number(curRatings.strongBuy || 0),
+      buy: Number(curRatings.buy || 0),
+      hold: Number(curRatings.hold || 0),
+      sell: Number(curRatings.sell || 0),
+      strong_sell: Number(curRatings.strongSell || 0),
+    },
+    monthly_recommendations: monthlyRecs,
+    target_chart: targetChart,
+    individual_ratings: individualRatings.slice(0, 25),
+    estimate_summary: {
+      eps_basis: String(estRoot.epsBasis || "normalized"),
+      annual: {
+        revenue_this: parseStatNode(annStats.revenueThis),
+        revenue_next: parseStatNode(annStats.revenueNext),
+        eps_this: parseStatNode(annStats.epsThis),
+        eps_next: parseStatNode(annStats.epsNext),
+      },
+      quarterly: {
+        revenue_this: parseStatNode(qtrStats.revenueThis),
+        revenue_next: parseStatNode(qtrStats.revenueNext),
+        eps_this: parseStatNode(qtrStats.epsThis),
+        eps_next: parseStatNode(qtrStats.epsNext),
+      },
+    },
+    forward_estimates: forwardAnnual.slice(-8),
+    quarterly_estimates: forwardQuarterly.slice(-8),
+  };
+}
+
 export async function fetchCachedIntel(env, ctx, action, searchParams) {
   const q = (searchParams.get("q") || "").trim();
   const cik = (searchParams.get("cik") || "").trim();
@@ -140,7 +384,7 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
     edgeMaxAge = 86400;
   } else if (action === "analyst_targets") {
     const symKey = (searchParams.get("symbol") || q || "").trim().toUpperCase();
-    kvKey = `analyst:v1:${symKey}`;
+    kvKey = `analyst:v2:${symKey}`;
     kvTtl = 21600; // 6 hours in KV
     edgeMaxAge = 3600;
   } else if (action === "insider_flow") {
@@ -201,9 +445,10 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
   let status = 200;
 
   try {
-    if (
+    if (action === "analyst_targets") {
+      data = await fetchEdgeAnalystTargets(searchParams.get("symbol") || q || "");
+    } else if (
       action === "xbrl_financials" ||
-      action === "analyst_targets" ||
       action === "insider_flow" ||
       action === "reverse_13f"
     ) {

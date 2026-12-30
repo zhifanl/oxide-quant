@@ -51,12 +51,14 @@ fn embedded_src_module(rel: &str) -> Option<&'static str> {
         "charts/theme.js" => Some(include_str!("../../../web/src/charts/theme.js")),
         "charts/gestures.js" => Some(include_str!("../../../web/src/charts/gestures.js")),
         "charts/canvases.js" => Some(include_str!("../../../web/src/charts/canvases.js")),
+        "charts/coachVisuals.js" => Some(include_str!("../../../web/src/charts/coachVisuals.js")),
         "charts/investorVisuals.js" => {
             Some(include_str!("../../../web/src/charts/investorVisuals.js"))
         }
         "charts/terminalCharts.js" => {
             Some(include_str!("../../../web/src/charts/terminalCharts.js"))
         }
+        "workers/wasmWorker.js" => Some(include_str!("../../../web/src/workers/wasmWorker.js")),
         "components/shell.js" => Some(include_str!("../../../web/src/components/shell.js")),
         "components/aiBriefCard.js" => {
             Some(include_str!("../../../web/src/components/aiBriefCard.js"))

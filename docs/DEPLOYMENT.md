@@ -27,11 +27,13 @@ This document is the version-controlled source of truth for **every function, Wo
 | **Postgres Schema & RLS Policies** | `public` schema (7 user tables, 100% RLS enabled) | [`supabase/migrations/`](../supabase/migrations/) | Stores user profiles, preferences, custom watchlists, pinned 13F institutions, saved strategy snapshots, saved multi-asset portfolios, and cloud paper-broker ledgers. Enforces `(select auth.uid()) = user_id` on `SELECT`, `INSERT`, `UPDATE` (`USING` + `WITH CHECK`), and `DELETE`. |
 | **Supabase Auth** | Publishable client key (`sb_publishable_...`) + `ES256` JWKS | [`web/src/store.js`](../web/src/store.js), [`web/src/pages/authPage.js`](../web/src/pages/authPage.js), [`web/src/services/cloudSync.js`](../web/src/services/cloudSync.js) | 1-click Google & GitHub OAuth (`signInWithOAuth` + PKCE), Password, 6-digit Email OTP, and Magic-Link authentication. Uses Supabase's publishable key only (`service_role` is never used in client or Worker code). |
 
-#### Tracked SQL Migrations (Ordered)
-1. [`20261228234500_oxidequant_v3_schema.sql`](../supabase/migrations/20261228234500_oxidequant_v3_schema.sql) — Creates `user_preferences`, `user_watchlists`, `saved_strategies`, `saved_portfolios`, `paper_broker_accounts`, triggers, indexes, and strict `(select auth.uid()) = user_id` RLS policies.
-2. [`20261229013800_user_tracked_institutions.sql`](../supabase/migrations/20261229013800_user_tracked_institutions.sql) — Creates `user_tracked_institutions` (10-digit CIK constraint + RLS policies) for cloud-synced SEC 13F pins.
-3. [`20261229022000_remove_hardcoded_symbol_defaults.sql`](../supabase/migrations/20261229022000_remove_hardcoded_symbol_defaults.sql) — Removes legacy static ticker defaults from `user_preferences` and `paper_broker_accounts`.
-4. [`20261229072500_v44_preferences_and_13f_notes.sql`](../supabase/migrations/20261229072500_v44_preferences_and_13f_notes.sql) — Adds expanded strategy/sizing `CHECK` constraints (`kama_adaptive`, `vwap_institutional`, `hurst_momentum`, `cvar_tail_parity`) and institutional category/notes columns.
+#### Tracked SQL Migrations (Ordered — Exact Match with Remote `supabase_migrations.schema_migrations`)
+1. [`20261228234541_oxidequant_v3_schema.sql`](../supabase/migrations/20261228234541_oxidequant_v3_schema.sql) — Creates `user_preferences`, `user_watchlists`, `saved_strategies`, `saved_portfolios`, `paper_broker_accounts`, triggers, indexes, and strict `(select auth.uid()) = user_id` RLS policies.
+2. [`20261229013755_user_tracked_institutions.sql`](../supabase/migrations/20261229013755_user_tracked_institutions.sql) — Creates `user_tracked_institutions` (10-digit CIK constraint + RLS policies) for cloud-synced SEC 13F pins.
+3. [`20261229021656_remove_hardcoded_symbol_defaults.sql`](../supabase/migrations/20261229021656_remove_hardcoded_symbol_defaults.sql) — Removes legacy static ticker defaults from `user_preferences` and `paper_broker_accounts`.
+4. [`20261229072236_v44_preferences_and_13f_notes.sql`](../supabase/migrations/20261229072236_v44_preferences_and_13f_notes.sql) — Adds expanded strategy/sizing `CHECK` constraints (`kama_adaptive`, `vwap_institutional`, `hurst_momentum`, `cvar_tail_parity`) and institutional category/notes columns.
+5. [`20261230013403_v6_one_stop_hub.sql`](../supabase/migrations/20261230013403_v6_one_stop_hub.sql) — Creates `portfolio_lots`, `price_alerts`, `investment_journal`, and `saved_valuations` with strict RLS.
+6. [`20261230030000_v61_synced_trades.sql`](../supabase/migrations/20261230030000_v61_synced_trades.sql) — Creates `synced_trades` with SHA-256 `dedupe_hash` uniqueness and strict RLS for multi-broker Trade Coach sync.
 
 ---
 
