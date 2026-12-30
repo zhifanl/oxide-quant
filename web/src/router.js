@@ -2,7 +2,7 @@ import { APP_BASE, notifyStore, state } from "./store.js";
 import { $ } from "./utils/format.js";
 import { applyLanguageToSubtree } from "./utils/i18n.js";
 
-const ASSET_VER = "?v=6.8.2";
+const ASSET_VER = "?v=6.8.3";
 
 const QUANT_ROUTES = new Set(["terminal", "research", "broker", "audit"]);
 
@@ -61,6 +61,11 @@ const ROUTE_TABLE = {
     title: "Quantitative Invariant Audit",
     hasSymbolParam: false,
     loader: () => import(`./pages/auditPage.js${ASSET_VER}`),
+  },
+  membership: {
+    title: "Private Membership",
+    hasSymbolParam: false,
+    loader: () => import(`./pages/membershipPage.js${ASSET_VER}`),
   },
   auth: {
     title: "Account Profile & Sign-In",
