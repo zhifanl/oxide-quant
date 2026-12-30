@@ -18,6 +18,19 @@ additional_redirect_urls = [
   "http://localhost:3030/**"
 ]
 enable_signup = true
+enable_manual_linking = true
+
+[auth.external.github]
+enabled = true
+client_id = "env(SUPABASE_AUTH_EXTERNAL_GITHUB_CLIENT_ID)"
+secret = "env(SUPABASE_AUTH_EXTERNAL_GITHUB_SECRET)"
+redirect_uri = "https://ocelzaeagahhwmreothi.supabase.co/auth/v1/callback"
+
+[auth.external.google]
+enabled = true
+client_id = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID)"
+secret = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET)"
+redirect_uri = "https://ocelzaeagahhwmreothi.supabase.co/auth/v1/callback"
 
 [functions.live-intel]
 enabled = true

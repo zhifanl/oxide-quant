@@ -780,14 +780,14 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "oxide-core"
-version = "5.0.0"
+version = "5.0.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "oxide-server"
-version = "5.0.0"
+version = "5.0.1"
 dependencies = [
  "axum",
  "chrono",
@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "oxide-wasm"
-version = "5.0.0"
+version = "5.0.1"
 dependencies = [
  "oxide-core",
  "serde",

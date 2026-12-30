@@ -124,10 +124,45 @@ export async function fetchAuthExternalProviders(force = false) {
     if (resp.ok) {
       const json = await resp.json();
       state.authExternalProviders = json?.external || {};
+      notifyStore("auth_providers");
       return state.authExternalProviders;
     }
   } catch (_) {}
   return state.authExternalProviders || {};
+}
+
+export async function unlinkOAuthProviderFlow(provider) {
+  const cleanProvider = String(provider || "").toLowerCase();
+  const label = cleanProvider === "github" ? "GitHub" : "Google";
+  if (!state.sb || !state.user || typeof state.sb.auth.getUserIdentities !== "function") {
+    return { ok: false, message: "Identity unlinking is unavailable in this session." };
+  }
+  const { data, error } = await state.sb.auth.getUserIdentities();
+  if (error) {
+    return { ok: false, message: error.message || `Could not inspect linked ${label} identity.` };
+  }
+  const list = data?.identities || [];
+  if (list.length < 2) {
+    return {
+      ok: false,
+      message: "At least two sign-in methods must remain linked before disconnecting one.",
+    };
+  }
+  const target = list.find((id) => String(id?.provider || "").toLowerCase() === cleanProvider);
+  if (!target) {
+    return { ok: false, message: `${label} is not currently linked.` };
+  }
+  const { error: unlinkErr } = await state.sb.auth.unlinkIdentity(target);
+  if (unlinkErr) {
+    return { ok: false, message: unlinkErr.message || `Could not disconnect ${label}.` };
+  }
+  try {
+    const refreshed = await state.sb.auth.refreshSession();
+    if (refreshed?.data?.user) state.user = refreshed.data.user;
+  } catch (_) {}
+  notifyStore("auth");
+  showToast(`Disconnected ${label} sign-in`);
+  return { ok: true };
 }
 
 export async function startOAuthProviderFlow(provider, linkExisting = false) {
@@ -137,28 +172,40 @@ export async function startOAuthProviderFlow(provider, linkExisting = false) {
     return { ok: false, message: "Account service is temporarily unavailable." };
   }
 
-  const external = await fetchAuthExternalProviders();
+  const external = await fetchAuthExternalProviders(true);
   if (external && external[cleanProvider] === false) {
     return {
       ok: false,
       providerDisabled: true,
-      message: `${label} 1-click sign-in is not yet activated on this deployment. Use your email password or a 1-click email code / magic link below.`,
+      message: linkExisting
+        ? `${label} OAuth credentials are not yet enabled on this deployment. Add your free ${label} OAuth Client ID & Secret (Callback URL: ${SUPABASE_URL}/auth/v1/callback) in your Auth Provider dashboard, then click "Re-check Status".`
+        : `${label} 1-click sign-in is not yet enabled on this deployment. Sign in with your email password or a 1-click email code below.`,
     };
   }
 
-  const redirectTo = `${window.location.origin}${APP_BASE}/workspace`;
   if (linkExisting && state.user && typeof state.sb.auth.linkIdentity === "function") {
+    const linkRedirect = `${window.location.origin}${APP_BASE}/auth`;
     const { data, error } = await state.sb.auth.linkIdentity({
       provider: cleanProvider,
-      options: { redirectTo },
+      options: { redirectTo: linkRedirect },
     });
     if (error) {
-      return { ok: false, message: error.message || `Could not connect ${label}.` };
+      const rawMsg = String(error.message || "");
+      if (/manual linking is disabled/i.test(rawMsg)) {
+        return {
+          ok: false,
+          message: `Enable "Allow manual linking" in your Auth settings to link ${label} while signed in (or sign in directly with ${label} if it shares your ${
+            state.user.email || "verified"
+          } email — same-email accounts link automatically).`,
+        };
+      }
+      return { ok: false, message: rawMsg || `Could not connect ${label}.` };
     }
     if (data?.url) window.location.assign(data.url);
     return { ok: true };
   }
 
+  const redirectTo = `${window.location.origin}${APP_BASE}/workspace`;
   const { data, error } = await state.sb.auth.signInWithOAuth({
     provider: cleanProvider,
     options: {

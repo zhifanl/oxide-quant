@@ -8,7 +8,7 @@ members = [
 default-members = ["crates/oxide-core", "crates/oxide-server"]
 
 [workspace.package]
-version = "5.0.0"
+version = "5.0.1"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/zhifanl/oxide-quant"

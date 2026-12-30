@@ -1,15 +1,24 @@
 import {
   deriveUserProfileSummary,
   exportWorkspaceBackupJson,
+  fetchAuthExternalProviders,
   importWorkspaceBackupJson,
   INVESTOR_MANDATE_PRESETS,
   saveUserPreferences,
   signOutCloud,
   startOAuthProviderFlow,
   syncFromSupabaseCloud,
+  unlinkOAuthProviderFlow,
   updateAccountPassword,
 } from "../services/cloudSync.js";
-import { APP_BASE, ASSET_PREFIX, SIZING_LABELS, state, subscribeStore } from "../store.js";
+import {
+  APP_BASE,
+  ASSET_PREFIX,
+  SIZING_LABELS,
+  state,
+  subscribeStore,
+  SUPABASE_URL,
+} from "../store.js";
 import { $, escapeHtml, fmtPct, fmtUsd, showToast } from "../utils/format.js";
 
 const GOOGLE_SVG = `<svg class="oauth-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -48,6 +57,26 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   let onFocus = null;
   let onVisChange = null;
   let turnstileWidgetId = null;
+  let showOauthGuide = false;
+
+  function syncSignedOutOauthButtons() {
+    const grid = $("auth-oauth-grid");
+    const div = $("auth-oauth-divider");
+    const gBtn = $("btn-oauth-google");
+    const ghBtn = $("btn-oauth-github");
+    if (!grid || !div || !gBtn || !ghBtn) return;
+
+    const ext = state.authExternalProviders;
+    const googleOn = ext ? Boolean(ext.google) : false;
+    const githubOn = ext ? Boolean(ext.github) : false;
+
+    gBtn.hidden = !googleOn;
+    ghBtn.hidden = !githubOn;
+    const activeCount = (googleOn ? 1 : 0) + (githubOn ? 1 : 0);
+    grid.hidden = activeCount === 0;
+    div.hidden = activeCount === 0;
+    grid.style.gridTemplateColumns = activeCount === 1 ? "1fr" : "";
+  }
 
   function loadTurnstileScriptOnce() {
     if (!state.turnstileSitekey) return Promise.resolve(false);
@@ -176,6 +205,11 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     const hasGoogle = profile.providers.includes("google");
     const hasGithub = profile.providers.includes("github");
     const hasEmail = profile.providers.includes("email") || Boolean(profile.email);
+    const canUnlink = profile.providers.length >= 2;
+    const ext = state.authExternalProviders;
+    const googleConfigured = ext ? Boolean(ext.google) : true;
+    const githubConfigured = ext ? Boolean(ext.github) : true;
+    const oauthCallbackUrl = `${SUPABASE_URL}/auth/v1/callback`;
 
     hubEl.innerHTML = `
       <div class="surface-card profile-hero-card">
@@ -384,11 +418,15 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
         <div class="profile-right-stack">
           <div class="surface-card">
-            <div class="card-header">
+            <div class="card-header" style="flex-wrap:wrap;gap:8px;">
               <div>
                 <h2 class="card-title">Connected Sign-In Methods &amp; Security</h2>
                 <span class="card-subtitle">Manage linked 1-click social accounts, password login, and active sessions</span>
               </div>
+              <button type="button" class="btn-outline xs" id="btn-recheck-oauth-providers" title="Refresh OAuth provider status from live Auth settings">
+                <svg class="icon-13"><use href="#ic-refresh"></use></svg>
+                <span>Re-check Status</span>
+              </button>
             </div>
             <div class="form-grid-pad">
               <div class="identity-list">
@@ -397,14 +435,28 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                     ${GOOGLE_SVG}
                     <div>
                       <strong>Google</strong>
-                      <span>1-click Google account sign-in</span>
+                      <span>${
+                        hasGoogle
+                          ? "Linked 1-click Google identity"
+                          : googleConfigured
+                          ? "1-click Google account sign-in ready"
+                          : "Requires free Google OAuth Client ID & Secret"
+                      }</span>
                     </div>
                   </div>
-                  ${
-                    hasGoogle
-                      ? `<span class="badge badge-pass">CONNECTED</span>`
-                      : `<button type="button" class="btn-outline xs" id="btn-link-google">Connect</button>`
-                  }
+                  <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                    ${
+                      hasGoogle
+                        ? `<span class="badge badge-pass">CONNECTED</span>${
+                            canUnlink
+                              ? `<button type="button" class="btn-outline xs" id="btn-unlink-google">Unlink</button>`
+                              : ""
+                          }`
+                        : googleConfigured
+                        ? `<button type="button" class="btn-tonal xs" id="btn-link-google">Connect</button>`
+                        : `<span class="pill-tag mono-val">NOT ENABLED</span><button type="button" class="btn-outline xs" data-oauth-setup="google">Enable ($0)</button>`
+                    }
+                  </div>
                 </div>
 
                 <div class="identity-row">
@@ -412,14 +464,28 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                     ${GITHUB_SVG}
                     <div>
                       <strong>GitHub</strong>
-                      <span>1-click GitHub developer sign-in</span>
+                      <span>${
+                        hasGithub
+                          ? "Linked 1-click GitHub identity"
+                          : githubConfigured
+                          ? "1-click GitHub developer sign-in ready"
+                          : "Requires free GitHub OAuth App Client ID & Secret"
+                      }</span>
                     </div>
                   </div>
-                  ${
-                    hasGithub
-                      ? `<span class="badge badge-pass">CONNECTED</span>`
-                      : `<button type="button" class="btn-outline xs" id="btn-link-github">Connect</button>`
-                  }
+                  <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                    ${
+                      hasGithub
+                        ? `<span class="badge badge-pass">CONNECTED</span>${
+                            canUnlink
+                              ? `<button type="button" class="btn-outline xs" id="btn-unlink-github">Unlink</button>`
+                              : ""
+                          }`
+                        : githubConfigured
+                        ? `<button type="button" class="btn-tonal xs" id="btn-link-github">Connect</button>`
+                        : `<span class="pill-tag mono-val">NOT ENABLED</span><button type="button" class="btn-outline xs" data-oauth-setup="github">Enable ($0)</button>`
+                    }
+                  </div>
                 </div>
 
                 <div class="identity-row">
@@ -433,6 +499,22 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                   <span class="badge ${hasEmail ? "badge-pass" : ""}">${
       hasEmail ? "VERIFIED" : "OPTIONAL"
     }</span>
+                </div>
+              </div>
+
+              <div id="prof-oauth-setup-drawer" class="info-callout mt-10" ${
+                showOauthGuide && (!googleConfigured || !githubConfigured) ? "" : "hidden"
+              } style="font-size:12px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+                  <strong>Activate Free 1-Click GitHub &amp; Google OAuth ($0.00)</strong>
+                  <button type="button" class="btn-tonal xs" id="btn-copy-oauth-callback">Copy Callback URL</button>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:5px;color:var(--text-secondary);line-height:1.5;">
+                  <div>1. Callback URL: <code style="user-select:all;color:var(--text-primary);">${escapeHtml(
+                    oauthCallbackUrl
+                  )}</code></div>
+                  <div>2. Create a free OAuth App on <a href="https://github.com/settings/applications/new" target="_blank" rel="noopener noreferrer" class="text-action">GitHub Developer Settings</a> or <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer" class="text-action">Google Cloud Console</a> using the Callback URL above.</div>
+                  <div>3. Paste the Client ID &amp; Secret into your project's Auth Providers settings, enable <strong>Allow manual linking</strong>, and click <strong>Re-check Status</strong> above — <strong>Connect</strong> activates immediately with zero redeploy.</div>
                 </div>
               </div>
 
@@ -554,6 +636,58 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       });
     }
 
+    for (const [btnId, prov] of [
+      ["btn-unlink-google", "google"],
+      ["btn-unlink-github", "github"],
+    ]) {
+      $(btnId)?.addEventListener("click", async () => {
+        setFeedback("", "info", "prof-security-feedback");
+        const res = await unlinkOAuthProviderFlow(prov);
+        if (!res.ok) {
+          setFeedback(res.message, "error", "prof-security-feedback");
+        } else {
+          renderSignedInHub();
+        }
+      });
+    }
+
+    hubEl.querySelectorAll("[data-oauth-setup]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        showOauthGuide = !showOauthGuide;
+        const dr = $("prof-oauth-setup-drawer");
+        if (dr) dr.hidden = !showOauthGuide;
+      });
+    });
+
+    $("btn-copy-oauth-callback")?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(oauthCallbackUrl);
+        showToast("Copied OAuth Callback URL to clipboard");
+      } catch (_) {
+        showToast(oauthCallbackUrl);
+      }
+    });
+
+    $("btn-recheck-oauth-providers")?.addEventListener("click", async () => {
+      const btn = $("btn-recheck-oauth-providers");
+      if (btn) btn.disabled = true;
+      try {
+        const extNow = await fetchAuthExternalProviders(true);
+        renderSignedInHub();
+        const activeNames = [
+          extNow?.google ? "Google" : null,
+          extNow?.github ? "GitHub" : null,
+        ].filter(Boolean);
+        showToast(
+          activeNames.length
+            ? `Active 1-click OAuth providers: ${activeNames.join(" & ")}`
+            : "GitHub & Google OAuth are still off in project Auth settings"
+        );
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
     $("prof-password-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       const pw = $("prof-new-password")?.value || "";
@@ -619,6 +753,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     } else {
       signedPanel.hidden = true;
       formsCard.hidden = false;
+      syncSignedOutOauthButtons();
       mountTurnstileWidget();
     }
   }
@@ -702,18 +837,18 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                 Sync your watchlists, pinned SEC 13F institutions, saved portfolios, strategy snapshots, risk mandate, and paper trading ledger across devices.
               </p>
 
-              <div class="oauth-btn-grid">
-                <button type="button" class="oauth-btn" id="btn-oauth-google">
+              <div class="oauth-btn-grid" id="auth-oauth-grid" hidden>
+                <button type="button" class="oauth-btn" id="btn-oauth-google" hidden>
                   ${GOOGLE_SVG}
                   <span>Continue with Google</span>
                 </button>
-                <button type="button" class="oauth-btn" id="btn-oauth-github">
+                <button type="button" class="oauth-btn" id="btn-oauth-github" hidden>
                   ${GITHUB_SVG}
                   <span>Continue with GitHub</span>
                 </button>
               </div>
 
-              <div class="auth-divider"><span>OR CONTINUE WITH EMAIL</span></div>
+              <div class="auth-divider" id="auth-oauth-divider" hidden><span>OR CONTINUE WITH EMAIL</span></div>
 
               <div id="auth-forms-panel">
                 <div class="seg-control mb-12" id="auth-mode-tabs">
@@ -773,6 +908,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         </section>
       `;
 
+      fetchAuthExternalProviders(true).catch(() => {});
       renderAuthState();
       if (state.authUrlNotice) {
         setFeedback(state.authUrlNotice.message, state.authUrlNotice.kind);
@@ -1018,6 +1154,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       unsubStore = subscribeStore((topic) => {
         if (
           topic === "auth" ||
+          topic === "auth_providers" ||
           topic === "cloud_synced" ||
           topic === "workspace" ||
           topic === "preferences" ||
