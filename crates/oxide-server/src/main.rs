@@ -376,13 +376,13 @@ pub fn build_app_router(app_state: AppState) -> Router {
         // Multi-Page SPA Routes
         .route("/", get(serve_index))
         .route("/investor", get(serve_index))
-        .route("/investor/:symbol", get(serve_index))
+        .route("/investor/{symbol}", get(serve_index))
         .route("/masters", get(serve_index))
         .route("/institutions", get(serve_index))
         .route("/ideas", get(serve_index))
         .route("/screener", get(serve_index))
         .route("/terminal", get(serve_index))
-        .route("/terminal/:symbol", get(serve_index))
+        .route("/terminal/{symbol}", get(serve_index))
         .route("/portfolio", get(serve_index))
         .route("/coach", get(serve_index))
         .route("/research", get(serve_index))
@@ -392,8 +392,8 @@ pub fn build_app_router(app_state: AppState) -> Router {
         .route("/auth", get(serve_index))
         // Static Assets, Modular ES Sources, Local WASM Pkg & Vendored Bundles
         .route("/styles.css", get(serve_css))
-        .route("/src/*path", get(serve_src_module))
-        .route("/pkg/*path", get(serve_pkg_asset))
+        .route("/src/{*path}", get(serve_src_module))
+        .route("/pkg/{*path}", get(serve_pkg_asset))
         .route("/favicon.png", get(serve_favicon_png))
         .route("/favicon.ico", get(serve_favicon_png))
         .route("/apple-touch-icon.png", get(serve_apple_icon_png))
@@ -439,7 +439,7 @@ pub fn build_app_router(app_state: AppState) -> Router {
         .route("/api/live/ws", get(api_live_ws))
         .route("/api/live/status", get(api_live_status))
         .route("/api/live/control", post(api_live_control))
-        .route("/api/*path", axum::routing::any(api_not_found))
+        .route("/api/{*path}", axum::routing::any(api_not_found))
         .fallback(get(serve_index))
         .layer(axum_mw::from_fn_with_state(
             app_state.clone(),

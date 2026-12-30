@@ -276,7 +276,7 @@ async fn handle_desk_socket(
         "snapshot": desk.enriched_snapshot().await,
         "server_ts": Utc::now().to_rfc3339(),
     })) {
-        let _ = socket.send(Message::Text(initial_msg)).await;
+        let _ = socket.send(Message::Text(initial_msg.into())).await;
     }
 
     loop {
@@ -284,7 +284,7 @@ async fn handle_desk_socket(
             bcast = rx.recv() => {
                 match bcast {
                     Ok(payload) => {
-                        if socket.send(Message::Text(payload)).await.is_err() {
+                        if socket.send(Message::Text(payload.into())).await.is_err() {
                             break;
                         }
                     }
@@ -301,7 +301,7 @@ async fn handle_desk_socket(
                                     "type": "pong",
                                     "server_ts": Utc::now().to_rfc3339(),
                                 }).to_string();
-                                if socket.send(Message::Text(pong)).await.is_err() {
+                                if socket.send(Message::Text(pong.into())).await.is_err() {
                                     break;
                                 }
                                 continue;

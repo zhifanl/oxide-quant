@@ -25,6 +25,11 @@ jobs:
           node-version: "22"
 
       - name: Probe Cloudflare Edge, GitHub Pages WASM & Supabase Live Intel
+        env:
+          # Optional. A signed invite token (same value the app stores after unlock) lets the
+          # canary run deep data checks behind the fail-closed invite gate. Without it, the
+          # canary still verifies that gated endpoints reject anonymous callers with 401.
+          CANARY_INVITE_TOKEN: ${{ secrets.CANARY_INVITE_TOKEN }}
         run: |
           node --input-type=module -e '
           import fs from "node:fs";
@@ -52,29 +57,44 @@ jobs:
             return `v${j.version} (${j.edge_colo}) · rate limits ${j.rate_limits?.read_per_min}/${j.rate_limits?.compute_per_min}/${j.rate_limits?.ai_per_min}`;
           });
 
-          await check("Cloudflare /api/validate (20/20 invariants)", async () => {
-            const r = await fetch(`${CF}/api/validate`, { signal: AbortSignal.timeout(12000) });
-            if (!r.ok) throw new Error(`HTTP ${r.status}`);
-            const j = await r.json();
-            if (!j.all_passed || j.total_checks < 20) throw new Error(`${j.passed_count}/${j.total_checks}`);
-            return `${j.passed_count}/${j.total_checks} passed`;
-          });
+          const TOKEN = (process.env.CANARY_INVITE_TOKEN || "").trim();
+          const gated = [
+            ["/api/validate", "Cloudflare /api/validate (20/20 invariants)", (j) => {
+              if (!j.all_passed || j.total_checks < 20) throw new Error(`${j.passed_count}/${j.total_checks}`);
+              return `${j.passed_count}/${j.total_checks} passed`;
+            }],
+            ["/api/market-pulse", "Cloudflare /api/market-pulse (32-sector heatmap)", (j) => {
+              if (!Array.isArray(j.sectors) || j.sectors.length < 20) throw new Error(`sectors=${j.sectors?.length}`);
+              return `${j.sectors.length} sectors · ${j.benchmarks?.length || 0} macro benchmarks`;
+            }],
+            ["/api/intel?action=discover_institutions&category=superstar_funds", "Cloudflare /api/intel superstar_funds 13F", (j) => {
+              if (!Array.isArray(j.institutions) || j.institutions.length < 20) throw new Error(`filers=${j.institutions?.length}`);
+              return `${j.institutions.length} superstar 13F funds live`;
+            }],
+          ];
 
-          await check("Cloudflare /api/market-pulse (32-sector heatmap)", async () => {
-            const r = await fetch(`${CF}/api/market-pulse`, { signal: AbortSignal.timeout(15000) });
-            if (!r.ok) throw new Error(`HTTP ${r.status}`);
-            const j = await r.json();
-            if (!Array.isArray(j.sectors) || j.sectors.length < 20) throw new Error(`sectors=${j.sectors?.length}`);
-            return `${j.sectors.length} sectors · ${j.benchmarks?.length || 0} macro benchmarks`;
-          });
+          for (const [path, name] of gated) {
+            await check(`${name} rejects anonymous callers`, async () => {
+              const r = await fetch(`${CF}${path}`, { signal: AbortSignal.timeout(12000) });
+              if (r.status !== 401) throw new Error(`expected 401 without invite, got HTTP ${r.status}`);
+              return "401 invite_required (fail-closed gate holds)";
+            });
+          }
 
-          await check("Cloudflare /api/intel superstar_funds 13F", async () => {
-            const r = await fetch(`${CF}/api/intel?action=discover_institutions&category=superstar_funds`, { signal: AbortSignal.timeout(15000) });
-            if (!r.ok) throw new Error(`HTTP ${r.status}`);
-            const j = await r.json();
-            if (!Array.isArray(j.institutions) || j.institutions.length < 20) throw new Error(`filers=${j.institutions?.length}`);
-            return `${j.institutions.length} superstar 13F funds live`;
-          });
+          if (TOKEN) {
+            for (const [path, name, verify] of gated) {
+              await check(name, async () => {
+                const r = await fetch(`${CF}${path}`, {
+                  headers: { "X-Oxide-Invite-Token": TOKEN },
+                  signal: AbortSignal.timeout(15000),
+                });
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                return verify(await r.json());
+              });
+            }
+          } else {
+            checks.push({ name: "Deep data checks behind invite gate", ok: true, detail: "skipped (CANARY_INVITE_TOKEN secret not set)" });
+          }
 
           await check("Cloudflare /api/invite/status gate active", async () => {
             const r = await fetch(`${CF}/api/invite/status`, { signal: AbortSignal.timeout(10000) });
