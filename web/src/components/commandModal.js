@@ -275,8 +275,14 @@ export function renderCommandResults() {
     row.addEventListener("click", async (ev) => {
       closeCommandModal();
       if (ev.shiftKey || state.commandTarget === "portfolio") {
-        addSymbolToPortfolio(inst.symbol);
-        showToast(`${inst.symbol} added to Portfolio Studio basket`);
+        const res = addSymbolToPortfolio(inst.symbol);
+        showToast(
+          res.status === "duplicate"
+            ? `${inst.symbol} is already in your Portfolio basket`
+            : res.status === "evicted"
+            ? `Added ${inst.symbol} to Portfolio basket (replaced ${res.evicted} at 10-asset cap)`
+            : `${inst.symbol} added to Portfolio Studio basket`
+        );
       } else {
         await selectPrimarySymbol(inst.symbol);
       }
@@ -337,12 +343,24 @@ export function initCommandModal() {
       e.preventDefault();
       const highlighted = lastFilteredItems[kbIndex]?.symbol;
       const typed = state.cmdSearchQuery.trim().toUpperCase();
-      const chosen = highlighted || typed;
+      const looksLikeTicker = /^[A-Z0-9.\-]{1,12}$/.test(typed);
+      const exactMatch = lastFilteredItems.find((item) => item.symbol === typed)?.symbol;
+      const chosen =
+        exactMatch ||
+        (state.remoteSearchLoading && looksLikeTicker ? typed : null) ||
+        highlighted ||
+        typed;
       if (!chosen) return;
       closeCommandModal();
       if (e.shiftKey || state.commandTarget === "portfolio") {
-        addSymbolToPortfolio(chosen);
-        showToast(`${chosen} added to Portfolio Studio basket`);
+        const res = addSymbolToPortfolio(chosen);
+        showToast(
+          res.status === "duplicate"
+            ? `${chosen} is already in your Portfolio basket`
+            : res.status === "evicted"
+            ? `Added ${chosen} to Portfolio basket (replaced ${res.evicted})`
+            : `${chosen} added to Portfolio Studio basket`
+        );
       } else {
         await selectPrimarySymbol(chosen);
       }

@@ -127,9 +127,24 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
     edgeMaxAge = 3600;
   } else if (action === "company_filings") {
     const symKey = (searchParams.get("symbol") || cik || q || "").trim().toUpperCase();
-    kvKey = `co_filings:v1:${symKey}`;
+    kvKey = `co_filings:v2:${symKey}`;
     kvTtl = 3600;
     edgeMaxAge = 900;
+  } else if (action === "xbrl_financials") {
+    const symKey = (searchParams.get("symbol") || cik || q || "").trim().toUpperCase();
+    kvKey = `xbrl:v1:${symKey}`;
+    kvTtl = 604800; // 7 days in KV (quarterly SEC GAAP facts)
+    edgeMaxAge = 86400;
+  } else if (action === "insider_flow") {
+    const symKey = (searchParams.get("symbol") || cik || q || "").trim().toUpperCase();
+    kvKey = `insider:v1:${symKey}`;
+    kvTtl = 43200; // 12 hours in KV
+    edgeMaxAge = 3600;
+  } else if (action === "reverse_13f") {
+    const symKey = (searchParams.get("symbol") || cik || q || "").trim().toUpperCase();
+    kvKey = `rev13f:v1:${symKey}`;
+    kvTtl = 86400;
+    edgeMaxAge = 3600;
   } else if (action === "discover_institutions") {
     kvKey = `13f_disc:v2:${category.toLowerCase()}:${q.toLowerCase() || "recent"}:p${page}:d${days}`;
     kvTtl = 1800;
@@ -178,7 +193,26 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
   let status = 200;
 
   try {
-    if (action === "discover_institutions") {
+    if (
+      action === "xbrl_financials" ||
+      action === "insider_flow" ||
+      action === "reverse_13f"
+    ) {
+      // Heavy 5-25MB SEC XBRL parsing & multi-XML Form 4 distillation run on Supabase Edge Function
+      // (2,000ms Free CPU) and are cached for 12h-7d in Cloudflare Edge Cache + KV (<1ms CF CPU).
+      const upstreamUrl = new URL(UPSTREAM_LIVE_INTEL_URL);
+      upstreamUrl.searchParams.set("action", action);
+      const sym = (searchParams.get("symbol") || "").trim();
+      if (sym) upstreamUrl.searchParams.set("symbol", sym);
+      if (q) upstreamUrl.searchParams.set("q", q);
+      if (cik) upstreamUrl.searchParams.set("cik", cik);
+      const resp = await fetch(upstreamUrl.toString(), {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(18_000),
+      });
+      status = resp.status;
+      data = await resp.json();
+    } else if (action === "discover_institutions") {
       data = await discoverEdge13fInstitutions(env, searchParams);
     } else if (action === "institution_13f") {
       data = await fetchEdgeInstitution13F(env, cik, limit);
@@ -196,6 +230,8 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
     try {
       const upstreamUrl = new URL(UPSTREAM_LIVE_INTEL_URL);
       upstreamUrl.searchParams.set("action", action);
+      const sym = (searchParams.get("symbol") || "").trim();
+      if (sym) upstreamUrl.searchParams.set("symbol", sym);
       if (q) upstreamUrl.searchParams.set("q", q);
       if (cik) upstreamUrl.searchParams.set("cik", cik);
       if (category) upstreamUrl.searchParams.set("category", category);
@@ -222,10 +258,13 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
       },
     });
     const writes = [caches.default.put(cacheReq, toCache).catch(() => {})];
-    // Free-tier KV write budget (1,000/day): persist canonical universe, 13F filings, and company filings in KV;
-    // free-text search/discovery queries use per-colo Edge Cache only.
+    // Free-tier KV write budget (1,000/day): persist canonical universe, 13F filings, company filings, XBRL, and insider summaries in KV
     const shouldPersistKv =
-      action === "universe" || action === "institution_13f" || action === "company_filings";
+      action === "universe" ||
+      action === "institution_13f" ||
+      action === "company_filings" ||
+      action === "xbrl_financials" ||
+      action === "insider_flow";
     if (shouldPersistKv && env.OXIDE_INTEL_KV && String(env.OXIDE_ENV || "") !== "preview") {
       writes.push(
         env.OXIDE_INTEL_KV.put(kvKey, JSON.stringify(data), {
@@ -722,6 +761,7 @@ export async function fetchLiveSpotQuote(symbol) {
 
 function mapCnbcQuoteToFundamental(symbol, q) {
   const ev = q?.EventData || {};
+  const ext = q?.ExtendedMktQuote || {};
   return {
     symbol,
     name: parseCleanString(q?.name),
@@ -745,6 +785,15 @@ function mapCnbcQuoteToFundamental(symbol, q) {
     low_52w: parseCleanFloat(q?.yrloprice),
     next_earnings_date: parseCleanString(ev.next_earnings_date),
     div_ex_date: parseCleanString(ev.div_ex_date),
+    market_status: parseCleanString(q?.curmktstatus),
+    extended_last: parseCleanFloat(ext?.last),
+    extended_change_pct: parseCleanFloat(ext?.change_pct),
+    extended_type: parseCleanString(ext?.type),
+    price_to_book: parseCleanFloat(q?.pricetobook),
+    roa_pct: parseCleanFloat(q?.ROATTM || q?.ROA),
+    current_ratio: parseCleanFloat(q?.curratio),
+    dividend_per_share: parseCleanFloat(q?.dividend),
+    ebitda_ttm: parseCleanString(q?.ebitda),
   };
 }
 
@@ -866,6 +915,34 @@ export async function fetchEdgeNews(symbol, companyName = "", ctx = null) {
     }
   } catch (_) {}
 
+  if (articles.length < 2) {
+    try {
+      const ySym = upper.replace(/\./g, "-");
+      const rssTarget = encodeURIComponent(
+        `https://feeds.finance.yahoo.com/rss/2.0/headline?s=${ySym}&region=US&lang=en-US`
+      );
+      const r2 = await fetch(`https://api.rss2json.com/v1/api.json?rss_url=${rssTarget}`, {
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (r2.ok) {
+        const j2 = await r2.json();
+        for (const item of (j2.items || []).slice(0, 6)) {
+          const title = stripHtml(item.title);
+          if (!title || articles.some((a) => a.title.toLowerCase() === title.toLowerCase())) {
+            continue;
+          }
+          articles.push({
+            title,
+            summary: stripHtml(item.description),
+            source: "Yahoo Finance",
+            published_at: String(item.pubDate || "").slice(0, 16),
+            url: item.link || "https://finance.yahoo.com",
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
   const finalNews = articles.slice(0, 6);
   const cachePut = caches.default
     .put(
@@ -881,4 +958,315 @@ export async function fetchEdgeNews(symbol, companyName = "", ctx = null) {
   if (ctx) ctx.waitUntil(cachePut);
   else await cachePut;
   return finalNews;
+}
+
+const MACRO_BENCHMARK_SYMBOLS = [
+  { cnbc: ".SPX", display: "S&P 500", inspect: "SPY", kind: "index" },
+  { cnbc: ".IXIC", display: "Nasdaq Composite", inspect: "QQQ", kind: "index" },
+  { cnbc: ".RUT", display: "Russell 2000", inspect: "IWM", kind: "index" },
+  { cnbc: ".VIX", display: "CBOE VIX", inspect: "VIXY", kind: "vol" },
+  { cnbc: ".DXY", display: "US Dollar Index", inspect: "UUP", kind: "fx" },
+  { cnbc: "@GC.1", display: "Gold Futures", inspect: "GLD", kind: "commodity" },
+  { cnbc: "@CL.1", display: "WTI Crude Oil", inspect: "USO", kind: "commodity" },
+  { cnbc: "BTC.CM=", display: "Bitcoin Spot", inspect: "BTC-USD", kind: "crypto" },
+  { cnbc: "ETH.CM=", display: "Ethereum Spot", inspect: "ETH-USD", kind: "crypto" },
+];
+
+const TREASURY_TENORS = [
+  { cnbc: "US1M", tenor: "1M" },
+  { cnbc: "US3M", tenor: "3M" },
+  { cnbc: "US6M", tenor: "6M" },
+  { cnbc: "US1Y", tenor: "1Y" },
+  { cnbc: "US2Y", tenor: "2Y" },
+  { cnbc: "US5Y", tenor: "5Y" },
+  { cnbc: "US10Y", tenor: "10Y" },
+  { cnbc: "US30Y", tenor: "30Y" },
+];
+
+async function discoverLiveSectorEtfs(ctx = null) {
+  const cacheReq = new Request("https://edge-cache.oxidequant.internal/sector-etfs/v1");
+  try {
+    const hit = await caches.default.match(cacheReq);
+    if (hit) return await hit.json();
+  } catch (_) {}
+
+  const discovered = new Map();
+  const prefixes = ["Select Sector SPDR", "Select Sector"];
+  for (const pref of prefixes) {
+    try {
+      const resp = await fetch(
+        `https://symlookup.cnbc.com/symservice/symlookup.do?prefix=${encodeURIComponent(pref)}&maxresults=25`,
+        {
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            Accept: "application/json",
+          },
+          signal: AbortSignal.timeout(5_000),
+        }
+      );
+      if (!resp.ok) continue;
+      const arr = await resp.json();
+      for (const item of Array.isArray(arr) && arr.length > 1 ? arr.slice(1) : []) {
+        const sym = String(item?.symbolName || "").trim().toUpperCase();
+        const name = String(item?.companyName || "").trim();
+        if (!sym || sym.includes("-") || sym.includes(".") || sym.length > 5) continue;
+        if (!/select sector/i.test(name)) continue;
+        const shortName = name
+          .replace(/^Select Sector SPDR Trust\s*-\s*/i, "")
+          .replace(/^State Street\s*/i, "")
+          .replace(/\s*Select Sector SPDR.*$/i, "")
+          .trim();
+        if (!discovered.has(sym)) {
+          discovered.set(sym, { symbol: sym, name: shortName || name });
+        }
+      }
+    } catch (_) {}
+  }
+
+  const list = Array.from(discovered.values()).slice(0, 12);
+  if (list.length > 0) {
+    const putP = caches.default
+      .put(
+        cacheReq,
+        new Response(JSON.stringify(list), {
+          headers: {
+            "Content-Type": "application/json",
+            "Cache-Control": "public, max-age=86400",
+          },
+        })
+      )
+      .catch(() => {});
+    if (ctx) ctx.waitUntil(putP);
+    else await putP;
+  }
+  return list;
+}
+
+export async function fetchEdgeMarketPulse(ctx = null) {
+  const cacheReq = new Request("https://edge-cache.oxidequant.internal/market-pulse/v1");
+  try {
+    const hit = await caches.default.match(cacheReq);
+    if (hit) return await hit.json();
+  } catch (_) {}
+
+  const sectorEtfs = await discoverLiveSectorEtfs(ctx);
+  const allSyms = [
+    ...MACRO_BENCHMARK_SYMBOLS.map((b) => b.cnbc),
+    ...TREASURY_TENORS.map((t) => t.cnbc),
+    ...sectorEtfs.map((s) => s.symbol),
+  ];
+
+  const bySym = new Map();
+  for (let i = 0; i < allSyms.length; i += 25) {
+    const chunk = allSyms.slice(i, i + 25);
+    try {
+      const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
+        chunk.join("|")
+      )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json`;
+      const resp = await fetch(url, {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+          Accept: "application/json",
+        },
+        signal: AbortSignal.timeout(7_000),
+      });
+      if (!resp.ok) continue;
+      const json = await resp.json();
+      const rawFq = json?.FormattedQuoteResult?.FormattedQuote;
+      const list = Array.isArray(rawFq) ? rawFq : rawFq ? [rawFq] : [];
+      for (const q of list) {
+        const s = String(q?.symbol || "").trim().toUpperCase();
+        if (s) bySym.set(s, q);
+      }
+    } catch (_) {}
+  }
+
+  let marketStatus = "CLOSED";
+  const spxQuote = bySym.get(".SPX");
+  if (spxQuote?.curmktstatus) marketStatus = String(spxQuote.curmktstatus).trim().toUpperCase();
+
+  const benchmarks = MACRO_BENCHMARK_SYMBOLS.map((b) => {
+    const q = bySym.get(b.cnbc.toUpperCase());
+    return {
+      symbol: b.cnbc,
+      inspect_symbol: b.inspect,
+      label: b.display,
+      kind: b.kind,
+      last: parseCleanFloat(q?.last),
+      change_pct: parseCleanFloat(q?.change_pct),
+      market_status: parseCleanString(q?.curmktstatus) || marketStatus,
+    };
+  }).filter((b) => b.last != null);
+
+  const yieldCurve = TREASURY_TENORS.map((t) => {
+    const q = bySym.get(t.cnbc.toUpperCase());
+    return {
+      tenor: t.tenor,
+      symbol: t.cnbc,
+      yield_pct: parseCleanFloat(q?.last),
+      change_pct: parseCleanFloat(q?.change_pct),
+    };
+  }).filter((t) => t.yield_pct != null);
+
+  const y2 = yieldCurve.find((t) => t.tenor === "2Y")?.yield_pct ?? null;
+  const y10 = yieldCurve.find((t) => t.tenor === "10Y")?.yield_pct ?? null;
+  const y3m = yieldCurve.find((t) => t.tenor === "3M")?.yield_pct ?? null;
+  const spread10y2yBps =
+    y10 != null && y2 != null ? Math.round((y10 - y2) * 100) : null;
+
+  const sectors = sectorEtfs
+    .map((s) => {
+      const q = bySym.get(s.symbol);
+      const last = parseCleanFloat(q?.last);
+      const hi52 = parseCleanFloat(q?.yrhiprice);
+      const lo52 = parseCleanFloat(q?.yrloprice);
+      return {
+        symbol: s.symbol,
+        name: s.name,
+        last,
+        change_pct: parseCleanFloat(q?.change_pct) ?? 0,
+        range_52w_pct:
+          last != null && hi52 != null && lo52 != null && hi52 > lo52
+            ? Number((((last - lo52) / (hi52 - lo52)) * 100).toFixed(1))
+            : null,
+      };
+    })
+    .filter((s) => s.last != null)
+    .sort((a, b) => (b.change_pct || 0) - (a.change_pct || 0));
+
+  const payload = {
+    fetched_at: new Date().toISOString(),
+    market_status: marketStatus,
+    risk_free_rate_pct: y3m ?? y10 ?? 4.25,
+    spread_10y_2y_bps: spread10y2yBps,
+    yield_curve: yieldCurve,
+    benchmarks,
+    sectors,
+  };
+
+  if (benchmarks.length > 0 || yieldCurve.length > 0) {
+    const putP = caches.default
+      .put(
+        cacheReq,
+        new Response(JSON.stringify(payload), {
+          headers: {
+            "Content-Type": "application/json",
+            "Cache-Control": "public, max-age=90",
+          },
+        })
+      )
+      .catch(() => {});
+    if (ctx) ctx.waitUntil(putP);
+    else await putP;
+  }
+
+  return payload;
+}
+
+export async function fetchEdgeWatchlistQuotes(wasm, symbols, includeSparklines = false, ctx = null) {
+  const unique = Array.from(
+    new Set(
+      (symbols || [])
+        .map((s) => String(s || "").trim().toUpperCase())
+        .filter((s) => s && !s.startsWith("STRESS-"))
+    )
+  ).slice(0, 25);
+  if (!unique.length) return { fetched_at: new Date().toISOString(), quotes: [] };
+
+  const aliasToOrig = new Map();
+  const cnbcSyms = [];
+  for (const sym of unique) {
+    const cSym = isCryptoSymbol(sym)
+      ? toCoinMetricsCnbcSymbol(sym)
+      : normalizeCnbcEquitySymbol(sym);
+    if (!aliasToOrig.has(cSym)) {
+      aliasToOrig.set(cSym, []);
+      cnbcSyms.push(cSym);
+    }
+    aliasToOrig.get(cSym).push(sym);
+  }
+
+  const rawByOrig = new Map();
+  for (let i = 0; i < cnbcSyms.length; i += 25) {
+    const chunk = cnbcSyms.slice(i, i + 25);
+    try {
+      const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
+        chunk.join("|")
+      )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1`;
+      const resp = await fetch(url, {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+          Accept: "application/json",
+        },
+        signal: AbortSignal.timeout(7_000),
+      });
+      if (!resp.ok) continue;
+      const json = await resp.json();
+      const rawFq = json?.FormattedQuoteResult?.FormattedQuote;
+      const list = Array.isArray(rawFq) ? rawFq : rawFq ? [rawFq] : [];
+      for (const q of list) {
+        const qSym = String(q?.symbol || "").trim().toUpperCase();
+        for (const orig of aliasToOrig.get(qSym) || []) {
+          rawByOrig.set(orig, q);
+        }
+      }
+    } catch (_) {}
+  }
+
+  const sparkMap = new Map();
+  if (includeSparklines && wasm) {
+    const sparkSyms = unique.slice(0, 12);
+    await Promise.all(
+      sparkSyms.map(async (sym) => {
+        try {
+          const ds = await loadEdgeMarketCandles(wasm, sym, "1d", 40, 0, ctx, "", false);
+          if (Array.isArray(ds?.candles) && ds.candles.length >= 5) {
+            sparkMap.set(
+              sym,
+              ds.candles.slice(-20).map((c) => Number(c.close.toFixed(4)))
+            );
+          }
+        } catch (_) {}
+      })
+    );
+  }
+
+  const quotes = unique.map((sym) => {
+    const q = rawByOrig.get(sym);
+    const ev = q?.EventData || {};
+    const ext = q?.ExtendedMktQuote || {};
+    const last = parseCleanFloat(q?.last);
+    const hi52 = parseCleanFloat(q?.yrhiprice);
+    const lo52 = parseCleanFloat(q?.yrloprice);
+    return {
+      symbol: sym,
+      name: parseCleanString(q?.name) || parseCleanString(q?.shortName) || sym,
+      last,
+      change_pct: parseCleanFloat(q?.change_pct),
+      market_status: parseCleanString(q?.curmktstatus),
+      extended_last: parseCleanFloat(ext?.last),
+      extended_change_pct: parseCleanFloat(ext?.change_pct),
+      extended_type: parseCleanString(ext?.type),
+      forward_pe: parseCleanFloat(q?.fpe) ?? parseCleanFloat(q?.pe),
+      dividend_yield_pct: parseCleanFloat(q?.dividendyield),
+      dividend_per_share: parseCleanFloat(q?.dividend),
+      market_cap_view: parseCleanString(q?.mktcapView) || parseCleanString(q?.mktcap),
+      next_earnings_date: parseCleanString(ev?.next_earnings_date),
+      div_ex_date: parseCleanString(ev?.div_ex_date),
+      range_52w_pct:
+        last != null && hi52 != null && lo52 != null && hi52 > lo52
+          ? Number((((last - lo52) / (hi52 - lo52)) * 100).toFixed(1))
+          : null,
+      sparkline: sparkMap.get(sym) || null,
+    };
+  });
+
+  return {
+    fetched_at: new Date().toISOString(),
+    market_status: quotes.find((q) => q.market_status)?.market_status || null,
+    quotes,
+  };
 }

@@ -32,14 +32,50 @@ function topDisciplineBadge(r) {
   return `${DISC_SHORT_LABELS[bestId] || bestId} ${bestVal.toFixed(0)}`;
 }
 
+const IDEA_CATEGORIES = [
+  { id: "all", label: "All Categories" },
+  { id: "tech", label: "Tech & Semis" },
+  { id: "compound", label: "Healthcare & Financials" },
+  { id: "real", label: "Industrials, Energy & Real Assets" },
+  { id: "etfs", label: "Equity ETFs" },
+  { id: "funds", label: "Bonds, Commodities & Funds" },
+  { id: "crypto", label: "24/7 Digital Assets" },
+];
+
 export function createPageController({ navigateTo }) {
   let unsubStore = null;
+  let activeCat = "all";
+  let searchFilter = "";
+
+  function renderSkeletons() {
+    for (const id of [
+      "ideas-tech-list",
+      "ideas-compound-list",
+      "ideas-real-list",
+      "ideas-etfs-list",
+      "ideas-funds-list",
+      "ideas-crypto-list",
+    ]) {
+      const wrap = $(id);
+      if (!wrap) continue;
+      wrap.innerHTML = Array.from({ length: 4 })
+        .map(
+          () =>
+            `<div class="idea-item-card" style="pointer-events:none"><div style="flex:1;display:flex;flex-direction:column;gap:6px;"><span class="skeleton-bar" style="width:42%"></span><span class="skeleton-bar" style="width:78%"></span></div><span class="skeleton-bar" style="width:60px;height:22px"></span></div>`
+        )
+        .join("");
+    }
+  }
 
   function renderCards(containerId, rows) {
     const wrap = $(containerId);
     if (!wrap) return;
     if (!rows?.length) {
-      wrap.innerHTML = `<div class="empty-cell">Discovering live category leaders...</div>`;
+      wrap.innerHTML = `<div class="empty-cell">${
+        searchFilter
+          ? `No live leaders match "${escapeHtml(searchFilter)}" in this sleeve.`
+          : "Discovering live category leaders..."
+      }</div>`;
       return;
     }
     wrap.innerHTML = "";
@@ -76,8 +112,14 @@ export function createPageController({ navigateTo }) {
       });
       card.querySelector(".btn-idea-basket").addEventListener("click", (ev) => {
         ev.stopPropagation();
-        addSymbolToPortfolio(r.symbol);
-        showToast(`Added ${r.symbol} to Portfolio Studio`);
+        const res = addSymbolToPortfolio(r.symbol);
+        if (res.status === "duplicate") {
+          showToast(`${r.symbol} is already in Portfolio Studio`);
+        } else if (res.status === "evicted") {
+          showToast(`Added ${r.symbol} to Portfolio Studio (replaced ${res.evicted})`);
+        } else if (res.status === "added") {
+          showToast(`Added ${r.symbol} to Portfolio Studio`);
+        }
       });
       card.addEventListener("click", () => navigateTo("investor", { symbol: r.symbol }));
       wrap.appendChild(card);
@@ -85,7 +127,16 @@ export function createPageController({ navigateTo }) {
   }
 
   function renderAll() {
-    const rows = state.screenerReport?.rows || [];
+    const q = searchFilter.trim().toLowerCase();
+    const rows = (state.screenerReport?.rows || []).filter((r) => {
+      if (!q) return true;
+      return (
+        String(r.symbol || "").toLowerCase().includes(q) ||
+        String(r.name || "").toLowerCase().includes(q) ||
+        String(r.issuer_or_industry || "").toLowerCase().includes(q) ||
+        String(r.universe || "").toLowerCase().includes(q)
+      );
+    });
     const withSector = rows.map((r) => ({
       ...r,
       sector: getInstrumentMeta(r.symbol).sector || "listed_equity",
@@ -112,29 +163,50 @@ export function createPageController({ navigateTo }) {
         r.universe !== "Crypto Spot"
     );
 
+    const isRealAssetOrCyclical = (r) => {
+      const sec = r.sector || "";
+      const txt = `${r.issuer_or_industry || ""} ${r.name || ""}`;
+      return (
+        sec === "industrials_energy" ||
+        sec === "real_estate_materials" ||
+        sec === "communication_utilities" ||
+        sec === "consumer" ||
+        /energy|oil|gas|industrial|aerospace|defense|rail|utility|reit|realty|material|mining|chemical|retail|airline|auto|telecom/i.test(
+          txt
+        )
+      );
+    };
+
+    const perCardLimit = activeCat === "all" ? 6 : 12;
     const techGrowth = takeUnique(
       equityRows.filter(
         (r) =>
           r.sector === "information_technology" ||
           r.sector === "technology_semis" ||
-          r.return_60d_pct >= 6
+          /semiconductor|software|cloud|technology|micro|cyber|network/i.test(
+            `${r.issuer_or_industry || ""} ${r.name || ""}`
+          )
       ),
-      6
+      perCardLimit
     );
     const qualityCompounders = takeUnique(
       equityRows.filter(
         (r) =>
           r.sector === "healthcare" ||
           r.sector === "financials" ||
-          r.sector === "consumer" ||
-          r.annualized_volatility_pct <= 28
+          /pharma|biotech|health|medical|bank|financial|insurance|capital|credit/i.test(
+            `${r.issuer_or_industry || ""} ${r.name || ""}`
+          )
       ),
-      6
+      perCardLimit
     );
-    const cyclicalReal = takeUnique(equityRows, 6);
+    const cyclicalReal = takeUnique(
+      equityRows.filter(isRealAssetOrCyclical),
+      perCardLimit
+    );
     const equityEtfs = takeUnique(
       withSector.filter((r) => r.universe === "Passive ETFs" || r.sector === "passive_etf"),
-      6
+      perCardLimit
     );
     const bondCmdAndFunds = takeUnique(
       withSector.filter(
@@ -144,11 +216,11 @@ export function createPageController({ navigateTo }) {
           r.universe === "Mutual Funds" ||
           r.sector === "mutual_fund"
       ),
-      6
+      perCardLimit
     );
     const cryptoAndAlt = takeUnique(
       withSector.filter((r) => r.universe === "Crypto Spot" || r.sector === "crypto_spot"),
-      6
+      perCardLimit
     );
 
     renderCards("ideas-tech-list", techGrowth);
@@ -157,6 +229,14 @@ export function createPageController({ navigateTo }) {
     renderCards("ideas-etfs-list", equityEtfs);
     renderCards("ideas-funds-list", bondCmdAndFunds);
     renderCards("ideas-crypto-list", cryptoAndAlt);
+
+    document.querySelectorAll("[data-idea-card-cat]").forEach((el) => {
+      el.hidden = activeCat !== "all" && el.dataset.ideaCardCat !== activeCat;
+    });
+    const grid = $("ideas-columns-grid");
+    if (grid) {
+      grid.classList.toggle("single-focus", activeCat !== "all");
+    }
   }
 
   return {
@@ -165,7 +245,7 @@ export function createPageController({ navigateTo }) {
         <section class="route-view active">
           <div class="section-hero">
             <div>
-              <div class="route-breadcrumb">INVESTOR HUB / 12-SECTOR LIVE MARKET IDEAS</div>
+              <div class="route-breadcrumb">DISCOVER / 12-SECTOR LIVE MARKET IDEAS</div>
               <h2>Live Multi-Asset &amp; Cross-Sector Opportunity Radar</h2>
               <p>Dynamically discovered and ranked in real time across <strong>12 live asset &amp; industry categories</strong>—Technology &amp; Semiconductors, Healthcare &amp; Financials, Industrials/Energy/REITs, Broad Equity ETFs, Treasury &amp; Commodity ETFs, Open-End Mutual Funds, and 24/7 Spot Digital Assets.</p>
             </div>
@@ -177,28 +257,42 @@ export function createPageController({ navigateTo }) {
             </div>
           </div>
 
-          <div class="ideas-columns-grid">
-            <div class="surface-card">
+          <div class="surface-card" style="padding:10px 14px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+            <div class="cmd-filter-bar" id="ideas-cat-tabs" style="padding:0;border:none;background:transparent;flex-wrap:wrap;overflow:visible;">
+              ${IDEA_CATEGORIES.map(
+                (c) =>
+                  `<button type="button" class="filter-pill ${
+                    activeCat === c.id ? "active" : ""
+                  }" data-icat="${c.id}">${escapeHtml(c.label)}</button>`
+              ).join("")}
+            </div>
+            <input type="search" id="input-ideas-search" class="text-input" placeholder="Filter ticker, company, or sector..." style="max-width:250px;" value="${escapeHtml(
+              searchFilter
+            )}" />
+          </div>
+
+          <div class="ideas-columns-grid" id="ideas-columns-grid">
+            <div class="surface-card" data-idea-card-cat="tech">
               <div class="card-header"><div><h2 class="card-title">Tech, Semis &amp; Momentum Leaders</h2><span class="card-subtitle">Software, AI hardware &amp; high-velocity SEC equities</span></div></div>
               <div class="ideas-card-list" id="ideas-tech-list"></div>
             </div>
-            <div class="surface-card">
+            <div class="surface-card" data-idea-card-cat="compound">
               <div class="card-header"><div><h2 class="card-title">Healthcare, Financials &amp; Quality</h2><span class="card-subtitle">Defensive compounders &amp; capital-markets leaders</span></div></div>
               <div class="ideas-card-list" id="ideas-compound-list"></div>
             </div>
-            <div class="surface-card">
+            <div class="surface-card" data-idea-card-cat="real">
               <div class="card-header"><div><h2 class="card-title">Industrials, Energy &amp; Real Assets</h2><span class="card-subtitle">Aerospace, energy, consumer, utilities &amp; REIT sleeves</span></div></div>
               <div class="ideas-card-list" id="ideas-real-list"></div>
             </div>
-            <div class="surface-card">
+            <div class="surface-card" data-idea-card-cat="etfs">
               <div class="card-header"><div><h2 class="card-title">Broad &amp; Thematic Equity ETFs</h2><span class="card-subtitle">High-liquidity index, factor &amp; international ETFs</span></div></div>
               <div class="ideas-card-list" id="ideas-etfs-list"></div>
             </div>
-            <div class="surface-card">
+            <div class="surface-card" data-idea-card-cat="funds">
               <div class="card-header"><div><h2 class="card-title">Mutual Funds, Bonds &amp; Commodities</h2><span class="card-subtitle">Single-sponsor open-end mutual funds, Treasuries &amp; gold</span></div></div>
               <div class="ideas-card-list" id="ideas-funds-list"></div>
             </div>
-            <div class="surface-card">
+            <div class="surface-card" data-idea-card-cat="crypto">
               <div class="card-header"><div><h2 class="card-title">24/7 Spot Digital Assets</h2><span class="card-subtitle">Top global liquidity USD spot digital assets</span></div></div>
               <div class="ideas-card-list" id="ideas-crypto-list"></div>
             </div>
@@ -206,20 +300,46 @@ export function createPageController({ navigateTo }) {
         </section>
       `;
 
+      outlet.querySelectorAll("#ideas-cat-tabs .filter-pill").forEach((pill) => {
+        pill.addEventListener("click", () => {
+          activeCat = pill.dataset.icat || "all";
+          outlet
+            .querySelectorAll("#ideas-cat-tabs .filter-pill")
+            .forEach((p) => p.classList.toggle("active", p === pill));
+          renderAll();
+        });
+      });
+
+      $("input-ideas-search")?.addEventListener("input", (e) => {
+        searchFilter = e.target.value || "";
+        renderAll();
+      });
+
       $("btn-refresh-ideas").addEventListener("click", async () => {
         $("btn-refresh-ideas").disabled = true;
+        renderSkeletons();
         try {
           await executeScreener({ cohort: "broad_multi_cap" });
+          showToast("Refreshed 12-sector live market radar");
+        } catch (err) {
+          showToast(`Radar scan error: ${err?.message || err}`);
         } finally {
           if ($("btn-refresh-ideas")) $("btn-refresh-ideas").disabled = false;
         }
       });
 
       unsubStore = subscribeStore((topic) => {
-        if (topic === "screener") renderAll();
+        if (topic === "screener" || topic === "watchlist") renderAll();
       });
 
-      if (!state.screenerReport || state.screenerReport.cohort !== "broad_multi_cap") await executeScreener({ cohort: "broad_multi_cap" });
+      if (!state.screenerReport || state.screenerReport.cohort !== "broad_multi_cap") {
+        renderSkeletons();
+        try {
+          await executeScreener({ cohort: "broad_multi_cap" });
+        } catch (err) {
+          showToast(`Radar load error: ${err?.message || err}`);
+        }
+      }
       renderAll();
     },
 

@@ -1,17 +1,21 @@
-import { renderWatchlistBar } from "../components/shell.js";
+import { evaluateActivePriceAlerts, renderWatchlistBar } from "../components/shell.js";
 import {
   discoverLiveGeminiModelsClient,
   getStoredFreeAiKey,
   setStoredFreeAiKey,
 } from "../services/aiInsights.js";
 import {
+  deleteJournalEntry,
+  deletePriceAlert,
   deriveUserProfileSummary,
   exportWorkspaceBackupJson,
   importWorkspaceBackupJson,
+  persistJournalEntry,
+  persistPriceAlert,
   saveUserPreferences,
   signOutCloud,
 } from "../services/cloudSync.js";
-import { getInstrumentMeta, searchLiveSymbols } from "../services/liveIntel.js";
+import { fetchWatchlistQuotes, getInstrumentMeta, searchLiveSymbols } from "../services/liveIntel.js";
 import {
   ALLOC_LABELS,
   saveJsonStorage,
@@ -19,7 +23,7 @@ import {
   state,
   subscribeStore,
 } from "../store.js";
-import { $, escapeHtml, fmtPct, showToast } from "../utils/format.js";
+import { $, escapeHtml, fmtPct, fmtPrice, showToast } from "../utils/format.js";
 
 export function createPageController({ navigateTo, setExperienceMode }) {
   let unsubStore = null;
@@ -195,6 +199,84 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
               <div class="saved-list mt-12" id="saved-watchlists-container"></div>
             </div>
+          </div>
+        </div>
+
+        <div class="grid-2col-balanced">
+          <div class="surface-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Price &amp; Technical Alerts</h2>
+                <span class="card-subtitle">Evaluated automatically against live watchlist &amp; dossier telemetry</span>
+              </div>
+              <span class="pill-tag mono-val" id="ws-alerts-count">0 Active</span>
+            </div>
+            <div class="form-grid-pad">
+              <form id="ws-alert-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-bottom:12px;">
+                <input type="text" id="ws-alert-sym" class="text-input mono-val" placeholder="Symbol (e.g. NVDA)" style="width:110px;" required maxlength="16" />
+                <select id="ws-alert-cond" class="select-input">
+                  <option value="price_below">Price Below ($)</option>
+                  <option value="price_above">Price Above ($)</option>
+                  <option value="pe_below">Fwd P/E Below (x)</option>
+                  <option value="rsi_below">RSI(14) Below</option>
+                  <option value="rsi_above">RSI(14) Above</option>
+                  <option value="resistance_break">20D Resistance Break</option>
+                  <option value="support_break">20D Support Break</option>
+                </select>
+                <input type="number" step="0.01" id="ws-alert-val" class="text-input mono-val" placeholder="Threshold" style="width:105px;" />
+                <button type="submit" class="btn-primary compact">Add Alert</button>
+              </form>
+              <div class="saved-list" id="ws-alerts-list"></div>
+            </div>
+          </div>
+
+          <div class="surface-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Investment Thesis &amp; Decision Journal</h2>
+                <span class="card-subtitle">Snapshots entry price, P/E &amp; rating to audit your decision hit-rate over time</span>
+              </div>
+              <span class="pill-tag mono-val" id="ws-journal-count">0 Notes</span>
+            </div>
+            <div class="form-grid-pad">
+              <form id="ws-journal-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-bottom:12px;">
+                <input type="text" id="ws-j-sym" class="text-input mono-val" placeholder="Symbol" style="width:92px;" required maxlength="16" />
+                <select id="ws-j-stance" class="select-input">
+                  <option value="buy_thesis">Buy Thesis</option>
+                  <option value="hold_review">Hold Review</option>
+                  <option value="trim_sell">Trim / Exit</option>
+                  <option value="watchlist_idea">Watchlist Note</option>
+                </select>
+                <input type="text" id="ws-j-title" class="text-input" placeholder="Core investment thesis..." style="flex:1;min-width:160px;" required maxlength="140" />
+                <button type="submit" class="btn-primary compact">Log Note</button>
+              </form>
+              <div class="saved-list" id="ws-journal-list" style="max-height:290px;overflow-y:auto;"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="surface-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Saved DCF Valuation Snapshots</h2>
+              <span class="card-subtitle">Saved intrinsic value &amp; Reverse-DCF models from the Ticker Research Lab</span>
+            </div>
+          </div>
+          <div class="table-scroll compact">
+            <table class="quant-table interactive-rows">
+              <thead>
+                <tr>
+                  <th>Symbol</th>
+                  <th class="num-col">Intrinsic Fair Value</th>
+                  <th class="num-col">Spot at Save</th>
+                  <th class="num-col">Upside / MoS</th>
+                  <th class="num-col">Implied CAGR</th>
+                  <th class="num-col">WACC / Growth / g</th>
+                  <th>Date</th>
+                </tr>
+              </thead>
+              <tbody id="ws-valuations-tbody"></tbody>
+            </table>
           </div>
         </div>
 
@@ -591,6 +673,10 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             state.portfolioSymbols = [...(p.symbols || state.liveUniverse?.default_portfolio || [])];
             state.portfolioMode = p.allocation_mode || "inverse_volatility";
             state.portfolioCadence = p.rebalance_cadence || "monthly";
+            if (p.custom_weights && typeof p.custom_weights === "object" && Object.keys(p.custom_weights).length > 0) {
+              state.portfolioCustomWeights = { ...p.custom_weights };
+              saveJsonStorage("oxide_custom_weights_v1", state.portfolioCustomWeights);
+            }
             state.portfolioReport = null;
             await navigateTo("portfolio");
           });
@@ -608,6 +694,120 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           });
           portTbody.appendChild(tr);
         }
+      }
+    }
+
+    const alertsList = $("ws-alerts-list");
+    if (alertsList) {
+      const alerts = state.priceAlerts || [];
+      const activeCnt = alerts.filter((a) => a.is_active !== false).length;
+      if ($("ws-alerts-count")) $("ws-alerts-count").textContent = `${activeCnt} Active`;
+      if (!alerts.length) {
+        alertsList.innerHTML = `<div class="empty-cell">No price or technical alerts configured yet. Add one above or click "+ Alert" on any Ticker Research Dossier.</div>`;
+      } else {
+        alertsList.innerHTML = "";
+        for (const a of alerts) {
+          const row = document.createElement("div");
+          row.className = "saved-wl-row";
+          const q = state.watchlistQuotes.get(a.symbol);
+          const condTxt = String(a.condition_type || "").replace(/_/g, " ");
+          row.innerHTML = `
+            <div class="saved-wl-meta">
+              <strong>${escapeHtml(a.symbol)} · ${escapeHtml(condTxt)}${a.threshold_value != null ? ` ${a.threshold_value}` : ""}</strong>
+              <span>${q?.last != null ? `Spot ${fmtPrice(q.last)} · ` : ""}${a.is_active !== false ? "ACTIVE" : "TRIGGERED / DISMISSED"}${a.note ? ` · ${escapeHtml(a.note)}` : ""}</span>
+            </div>
+            <div class="saved-wl-actions">
+              <button type="button" class="btn-outline xs btn-al-open">Inspect</button>
+              <button type="button" class="icon-btn xs btn-al-del" title="Delete alert"><svg class="icon-13"><use href="#ic-trash"></use></svg></button>
+            </div>
+          `;
+          row.querySelector(".btn-al-open").addEventListener("click", () => navigateTo("investor", { symbol: a.symbol }));
+          row.querySelector(".btn-al-del").addEventListener("click", async () => {
+            await deletePriceAlert(a.id);
+            evaluateActivePriceAlerts();
+            renderTables();
+          });
+          alertsList.appendChild(row);
+        }
+      }
+    }
+
+    const jList = $("ws-journal-list");
+    if (jList) {
+      const notes = state.investmentJournal || [];
+      if ($("ws-journal-count")) $("ws-journal-count").textContent = `${notes.length} Notes`;
+      if (!notes.length) {
+        jList.innerHTML = `<div class="empty-cell">No investment thesis entries recorded yet. Log why you bought or passed on a stock to audit your decision hit-rate later.</div>`;
+      } else {
+        jList.innerHTML = "";
+        for (const n of notes) {
+          const liveQ = state.watchlistQuotes.get(n.symbol);
+          const curPx = liveQ?.last ?? null;
+          const retSince =
+            curPx != null && n.snapshot_price > 0
+              ? ((curPx - n.snapshot_price) / n.snapshot_price) * 100
+              : null;
+          const card = document.createElement("div");
+          card.className = "journal-entry-card";
+          card.innerHTML = `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:7px;">
+                <strong class="mono-val">${escapeHtml(n.symbol)}</strong>
+                <span class="badge">${escapeHtml(String(n.stance || "thesis").replace(/_/g, " ").toUpperCase())}</span>
+                ${
+                  retSince != null
+                    ? `<span class="mono-val ${retSince >= 0 ? "positive" : "negative"}" style="font-size:11.5px;font-weight:600;">Since Note: ${fmtPct(retSince)}</span>`
+                    : ""
+                }
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span class="mono-val" style="font-size:10.5px;color:var(--text-muted)">${escapeHtml((n.created_at || "").slice(0, 10))}</span>
+                <button type="button" class="icon-btn xs btn-j-del" title="Delete note"><svg class="icon-13"><use href="#ic-trash"></use></svg></button>
+              </div>
+            </div>
+            <div style="font-weight:600;font-size:13px;">${escapeHtml(n.title)}</div>
+            ${n.thesis_notes ? `<div style="font-size:12px;color:var(--text-secondary);">${escapeHtml(n.thesis_notes)}</div>` : ""}
+            <div class="mono-val" style="font-size:11px;color:var(--text-muted);">
+              Snapshot: ${n.snapshot_price != null ? fmtPrice(n.snapshot_price) : "—"}${
+            n.snapshot_pe != null ? ` · P/E ${Number(n.snapshot_pe).toFixed(1)}x` : ""
+          }${n.target_price != null ? ` · Target ${fmtPrice(n.target_price)}` : ""}
+            </div>
+          `;
+          card.querySelector(".btn-j-del").addEventListener("click", async () => {
+            await deleteJournalEntry(n.id);
+            renderTables();
+          });
+          jList.appendChild(card);
+        }
+      }
+    }
+
+    const valTbody = $("ws-valuations-tbody");
+    if (valTbody) {
+      const vals = state.savedValuations || [];
+      if (!vals.length) {
+        valTbody.innerHTML = `<tr><td colspan="7" class="empty-cell">No saved DCF models yet. Open any stock's "10Y SEC Financials &amp; DCF Lab" tab and click "Save Valuation".</td></tr>`;
+      } else {
+        valTbody.innerHTML = vals
+          .map(
+            (v) => `
+            <tr data-val-sym="${escapeHtml(v.symbol)}">
+              <td class="mono-val" style="font-weight:700">${escapeHtml(v.symbol)}</td>
+              <td class="num-col mono-val" style="font-weight:600">${fmtPrice(Number(v.fair_value))}</td>
+              <td class="num-col mono-val">${fmtPrice(Number(v.spot_price))}</td>
+              <td class="num-col mono-val ${Number(v.upside_pct) >= 0 ? "positive" : "negative"}">${fmtPct(Number(v.upside_pct || 0))}</td>
+              <td class="num-col mono-val">${v.implied_cagr_pct != null ? `${Number(v.implied_cagr_pct).toFixed(1)}%` : "—"}</td>
+              <td class="num-col mono-val">${Number(v.wacc_pct || 9).toFixed(1)}% / ${Number(v.fcf_growth_pct || 10).toFixed(1)}% / ${Number(v.terminal_growth_pct || 2.75).toFixed(2)}%</td>
+              <td class="mono-val">${escapeHtml((v.created_at || "").slice(0, 10))}</td>
+            </tr>`
+          )
+          .join("");
+        valTbody.querySelectorAll("tr[data-val-sym]").forEach((tr) => {
+          tr.addEventListener("click", () => {
+            state.investorActiveSubtab = "financials";
+            navigateTo("investor", { symbol: tr.dataset.valSym });
+          });
+        });
       }
     }
 
@@ -757,12 +957,51 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         showToast("Cancelled watchlist edit");
       });
 
+      $("ws-alert-form")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const sym = ($("ws-alert-sym")?.value || "").trim().toUpperCase();
+        const cond = $("ws-alert-cond")?.value || "price_below";
+        const val = $("ws-alert-val")?.value !== "" ? Number($("ws-alert-val").value) : null;
+        if (!sym) return;
+        await persistPriceAlert({ symbol: sym, condition_type: cond, threshold_value: val });
+        $("ws-alert-sym").value = "";
+        $("ws-alert-val").value = "";
+        await fetchWatchlistQuotes([sym], false).catch(() => {});
+        evaluateActivePriceAlerts();
+        renderTables();
+        showToast(`Saved alert for ${sym}`);
+      });
+
+      $("ws-journal-form")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const sym = ($("ws-j-sym")?.value || "").trim().toUpperCase();
+        const stance = $("ws-j-stance")?.value || "buy_thesis";
+        const title = ($("ws-j-title")?.value || "").trim();
+        if (!sym || !title) return;
+        const quotes = await fetchWatchlistQuotes([sym], false).catch(() => []);
+        const q = quotes[0] || state.watchlistQuotes.get(sym);
+        await persistJournalEntry({
+          symbol: sym,
+          stance,
+          title,
+          snapshot_price: q?.last ?? null,
+          snapshot_pe: q?.forward_pe ?? null,
+        });
+        $("ws-j-sym").value = "";
+        $("ws-j-title").value = "";
+        renderTables();
+        showToast(`Logged decision journal note for ${sym}`);
+      });
+
       unsubStore = subscribeStore((topic) => {
         if (
           topic === "auth" ||
           topic === "workspace" ||
           topic === "cloud_synced" ||
-          topic === "preferences"
+          topic === "preferences" ||
+          topic === "alerts" ||
+          topic === "journal" ||
+          topic === "valuations"
         ) {
           renderTables();
         }

@@ -1,13 +1,29 @@
 import { attachRubberBandDragZoom, attachTwoFingerPinchZoom } from "../charts/gestures.js";
 import { getLwc, tvThemeOptions } from "../charts/theme.js";
 import { mountAiBriefCard } from "../components/aiBriefCard.js";
-import { addSymbolToPortfolio, toggleWatchlistPin } from "../components/shell.js";
-import { executeInvestorDossier } from "../services/engine.js";
-import { fetchCompanyFilings, fetchLiveSectorPeers } from "../services/liveIntel.js";
-import { saveJsonStorage, state, subscribeStore } from "../store.js";
+import { addSymbolToPortfolio, evaluateActivePriceAlerts, toggleWatchlistPin } from "../components/shell.js";
+import {
+  persistJournalEntry,
+  persistPriceAlert,
+  persistSavedValuation,
+} from "../services/cloudSync.js";
+import {
+  executeDcfValuation,
+  executeInvestorDossier,
+  executeRelativeComparator,
+} from "../services/engine.js";
+import {
+  fetchCompanyFilings,
+  fetchInsiderFlow,
+  fetchLiveSectorPeers,
+  fetchReverse13fHolders,
+  fetchXbrlFinancials,
+} from "../services/liveIntel.js";
+import { notifyStore, saveJsonStorage, state, subscribeStore } from "../store.js";
 import {
   $,
   escapeHtml,
+  fmtCompactUsd,
   fmtIsoDate,
   fmtPct,
   fmtPrice,
@@ -21,6 +37,8 @@ import {
   safeHttpUrl,
   showToast,
 } from "../utils/format.js";
+
+const COMPARE_COLORS = ["#7aa7f7", "#22c55e", "#f59e0b", "#a78bfa", "#ec4899"];
 
 function toneToBadgeClass(tone) {
   if (tone === "bullish") return "badge-pass";
@@ -38,6 +56,17 @@ function formatCalendarCountdown(rawDateStr) {
     return `${rawDateStr} (${diffDays === 0 ? "Today" : `in ${diffDays}d`})`;
   }
   return rawDateStr;
+}
+
+function fmtBillions(val) {
+  if (val == null || !Number.isFinite(Number(val))) return "—";
+  const n = Number(val);
+  const abs = Math.abs(n);
+  const sign = n < 0 ? "-" : "";
+  if (abs >= 1e12) return `${sign}$${(abs / 1e12).toFixed(2)}T`;
+  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(1)}M`;
+  return `${sign}$${abs.toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
 }
 
 export function createPageController({ navigateTo, setExperienceMode }) {
@@ -59,10 +88,24 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   let rsiGuideLines = [];
   let detachPinch = null;
   let detachDragZoom = null;
+
+  let cmpChart = null;
+  let cmpSeriesList = [];
   let unsubStore = null;
   let onResize = null;
+  let onDocClick = null;
   let contextReqSeq = 0;
   let activeFilingsPayload = null;
+  let activeXbrlPayload = null;
+  let activeInsiderPayload = null;
+  let activeRev13fPayload = null;
+  let activeDcfReport = null;
+  let activePeerRows = [];
+  let peerSortCol = "isTarget";
+  let peerSortDir = "desc";
+  let xbrlPeriodMode = "annual"; // "annual" | "quarterly"
+  let cmpSymbols = [];
+  let cmpHorizon = 1260;
   let aiBriefCtrl = null;
 
   const candleByTs = new Map();
@@ -70,9 +113,16 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   const rsiByTs = new Map();
   const macdByTs = new Map();
 
+  function activeTab() {
+    return state.investorActiveSubtab || "overview";
+  }
+
   function template() {
-    const isAdv = state.experienceMode !== "investor";
     const panes = state.investorPanes || {};
+    const tab = activeTab();
+    const defaultWacc = Number(
+      Math.max(7.0, Math.min(13.0, (state.liveRiskFreeRatePct || 4.25) + 4.75)).toFixed(1)
+    );
     return `
       <section class="route-view active">
         <div class="dossier-hero surface-card">
@@ -81,6 +131,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               <span class="pill-tag" id="inv-kind-badge">Live Security</span>
               <span class="pill-tag" id="inv-universe-badge">Live Exchange</span>
               <span class="pill-tag" id="inv-issuer-badge">Category</span>
+              <span class="pill-tag mono-val" id="inv-mkt-status-badge" hidden>US Session</span>
               <span class="pill-tag" id="inv-earnings-badge" hidden>Next Earnings: —</span>
               <span class="pill-tag" id="inv-div-badge" hidden>Ex-Div: —</span>
             </div>
@@ -90,6 +141,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             <div class="dossier-quote-row">
               <span class="dossier-price" id="inv-last-price">$—</span>
               <span class="dossier-chg" id="inv-day-chg">—</span>
+              <span class="pill-tag mono-val" id="inv-ext-hours-pill" hidden>Ext —</span>
               <div class="dossier-perf-pills">
                 <span class="perf-chip">20D <strong id="inv-ret-20d">—</strong></span>
                 <span class="perf-chip">60D <strong id="inv-ret-60d">—</strong></span>
@@ -120,267 +172,508 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             <div class="verdict-actions">
               <button type="button" class="btn-tonal compact" id="btn-inv-pin-watch">
                 <svg class="icon-13"><use href="#ic-pin"></use></svg>
-                <span id="inv-pin-label">Pin to Watchlist</span>
+                <span id="inv-pin-label">Pin Watchlist</span>
               </button>
               <button type="button" class="btn-outline compact" id="btn-inv-add-portfolio">
                 <svg class="icon-13"><use href="#ic-plus"></use></svg>
-                <span>Add to Portfolio</span>
+                <span>+ Portfolio</span>
               </button>
-              <button type="button" class="btn-outline compact" id="btn-inv-open-masters">
-                <svg class="icon-13"><use href="#ic-award"></use></svg>
-                <span>SEC 13F &amp; Factors</span>
+              <button type="button" class="btn-outline compact" id="btn-inv-quick-alert" title="Create a price or RSI alert for this ticker">
+                <svg class="icon-13"><use href="#ic-bell"></use></svg>
+                <span>+ Alert</span>
               </button>
-              <button type="button" class="btn-outline compact" id="btn-inv-open-quant" ${isAdv ? "" : "hidden"}>
+              <button type="button" class="btn-outline compact" id="btn-inv-quick-journal" title="Record an investment thesis note with current price &amp; P/E snapshot">
+                <svg class="icon-13"><use href="#ic-book"></use></svg>
+                <span>+ Thesis</span>
+              </button>
+              <button type="button" class="btn-outline compact" id="btn-inv-print" title="Print clean executive dossier or Save as PDF">
+                <svg class="icon-13"><use href="#ic-printer"></use></svg>
+                <span>Print</span>
+              </button>
+              <button type="button" class="btn-outline compact" id="btn-inv-open-quant">
                 <svg class="icon-13"><use href="#ic-terminal"></use></svg>
-                <span>Quant Backtest</span>
+                <span>Backtest</span>
               </button>
             </div>
           </div>
         </div>
 
-        <div class="factor-grades-grid" id="inv-factor-grades"></div>
+        <!-- Inline Quick Alert / Thesis Drawer (hidden until clicked) -->
+        <div class="surface-card" id="inv-quick-action-drawer" hidden style="padding:12px 16px;"></div>
 
-        <div id="inv-ai-brief-slot"></div>
+        <!-- 4 Clean Sub-Tabs (No 3,000px Single-Page Wall) -->
+        <div class="page-subtabs" id="inv-subtabs" role="tablist">
+          <button type="button" class="subtab-btn ${tab === "overview" ? "active" : ""}" data-itab="overview">Overview &amp; Technical Chart</button>
+          <button type="button" class="subtab-btn ${tab === "financials" ? "active" : ""}" data-itab="financials">10Y SEC Financials &amp; DCF Lab</button>
+          <button type="button" class="subtab-btn ${tab === "compare" ? "active" : ""}" data-itab="compare">Sector Peers &amp; Comparator</button>
+          <button type="button" class="subtab-btn ${tab === "filings" ? "active" : ""}" data-itab="filings">13F, Insiders &amp; SEC Filings</button>
+        </div>
 
-        <div class="investor-main-grid">
+        <!-- ==================== SUB-TAB 1: OVERVIEW & CHART ==================== -->
+        <div data-itab-pane="overview" style="display:${tab === "overview" ? "flex" : "none"};flex-direction:column;gap:14px;">
+          <div class="factor-grades-grid" id="inv-factor-grades"></div>
+          <div id="inv-ai-brief-slot"></div>
+
+          <div class="investor-main-grid">
+            <div class="surface-card">
+              <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+                <div>
+                  <h2 class="card-title" id="inv-chart-title">Price Action, Support/Resistance &amp; Multi-Indicator Panes</h2>
+                  <span class="card-subtitle mono-val" id="inv-history-span">Loading full multi-decade historical series...</span>
+                  <div class="legend-strip" style="margin-top:4px;">
+                    <span class="leg-chip"><i class="dot" style="background:#22d3ee"></i>20D EMA</span>
+                    <span class="leg-chip"><i class="dot" style="background:#38bdf8"></i>50D SMA</span>
+                    <span class="leg-chip"><i class="dot" style="background:#f59e0b"></i>120D Macro</span>
+                    <span class="leg-chip"><i class="dot" style="background:#7aa7f7"></i>Resistance</span>
+                    <span class="leg-chip"><i class="dot dot-primary"></i>Support</span>
+                    <span class="leg-chip"><i class="dot dot-neg"></i>Stop</span>
+                  </div>
+                </div>
+                <div class="chart-toolbar" style="flex-wrap:wrap;gap:7px;">
+                  <div class="popover-anchor">
+                    <button type="button" class="btn-outline compact" id="btn-inv-ind-popover" aria-expanded="false">
+                      <svg class="icon-13"><use href="#ic-layers"></use></svg>
+                      <span>Indicators</span>
+                    </button>
+                    <div class="popover-panel right-aligned" id="inv-ind-popover" hidden>
+                      <div class="popover-head">
+                        <div><strong>Chart Overlays &amp; Panes</strong><span>Toggle technical layers cleanly</span></div>
+                      </div>
+                      <div class="switch-list" id="inv-pane-toggles">
+                        <label class="switch-row"><span>Moving Averages (20 / 50 / 120)</span><input type="checkbox" data-ipane="trends" ${state.investorShowTrends ? "checked" : ""} /><span class="switch-ui"></span></label>
+                        <label class="switch-row"><span>Bollinger Bands (20, 2σ)</span><input type="checkbox" data-ipane="bollinger" ${panes.bollinger ? "checked" : ""} /><span class="switch-ui"></span></label>
+                        <label class="switch-row"><span>Volume + 20D Average</span><input type="checkbox" data-ipane="volume" ${panes.volume ? "checked" : ""} /><span class="switch-ui"></span></label>
+                        <label class="switch-row"><span>Wilder RSI (14) Pane</span><input type="checkbox" data-ipane="rsi" ${panes.rsi ? "checked" : ""} /><span class="switch-ui"></span></label>
+                        <label class="switch-row"><span>MACD (12, 26, 9) Pane</span><input type="checkbox" data-ipane="macd" ${panes.macd ? "checked" : ""} /><span class="switch-ui"></span></label>
+                      </div>
+                      <div class="popover-divider"></div>
+                      <div class="popover-group-label">MOUSE DRAG GESTURE</div>
+                      <div class="seg-control compact" id="inv-drag-mode-group" style="width:100%;">
+                        <button type="button" class="seg-item ${(state.investorDragMode || "zoom") === "zoom" ? "active" : ""}" data-idrag="zoom">Drag: Zoom</button>
+                        <button type="button" class="seg-item ${state.investorDragMode === "pan" ? "active" : ""}" data-idrag="pan">Drag: Pan</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="tool-cluster" role="group" aria-label="Historical Pan and Zoom">
+                    <button type="button" class="tool-icon-btn" id="btn-inv-pan-left" title="Pan Earlier"><svg class="icon-15"><use href="#ic-chevron-left"></use></svg></button>
+                    <button type="button" class="tool-icon-btn" id="btn-inv-zoom-in" title="Zoom In"><svg class="icon-15"><use href="#ic-zoom-in"></use></svg></button>
+                    <button type="button" class="tool-icon-btn" id="btn-inv-zoom-out" title="Zoom Out"><svg class="icon-15"><use href="#ic-zoom-out"></use></svg></button>
+                    <button type="button" class="tool-icon-btn" id="btn-inv-pan-right" title="Pan Forward"><svg class="icon-15"><use href="#ic-chevron-right"></use></svg></button>
+                  </div>
+                  <div class="seg-control compact" id="inv-chart-range">
+                    ${["1M", "3M", "6M", "YTD", "1Y", "3Y", "5Y", "10Y", "MAX"]
+                      .map((r) => {
+                        const cur = state.investorChartRange === "ALL" ? "MAX" : state.investorChartRange;
+                        return `<button type="button" class="seg-item ${cur === r ? "active" : ""}" data-irange="${r}">${r}</button>`;
+                      })
+                      .join("")}
+                  </div>
+                </div>
+              </div>
+
+              <div class="inspector-bar" id="inv-chart-hud">
+                Hover any candle to inspect OHLC, Volume vs. 20D Average, Wilder RSI (14), and MACD (12, 26, 9).
+              </div>
+
+              <div class="tv-chart-wrap investor-chart-height" id="inv-chart-wrap" data-drag-mode="${state.investorDragMode || "zoom"}">
+                <div id="tv-investor-chart" class="tv-container"></div>
+                <button type="button" class="chart-reset-zoom-fab" id="btn-inv-reset-zoom" hidden>
+                  <svg class="icon-13"><use href="#ic-fit"></use></svg>
+                  <span>Reset Zoom</span>
+                </button>
+                <div class="zoom-marquee-box" id="inv-zoom-marquee" hidden>
+                  <span class="zoom-marquee-badge" id="inv-zoom-badge"></span>
+                </div>
+                <div class="chart-gesture-hint">Full IPO-to-present history preloaded · Drag to zoom · Shift+drag to pan · Double-click for MAX</div>
+              </div>
+            </div>
+
+            <div class="investor-side-stack">
+              <div class="surface-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="card-title">Support, Resistance &amp; Action Zones</h2>
+                    <span class="card-subtitle">Swing-pivot ceilings, demand floors &amp; ATR R-multiple math</span>
+                  </div>
+                  <span class="badge mono-val" id="inv-rr-pill">R:R —</span>
+                </div>
+                <div class="zones-list">
+                  <div class="zone-row"><div><strong>Major 52W / Extension Ceiling</strong><span>Upper structural supply target</span></div><span class="mono-val zone-val" id="inv-zone-major-res">$—</span></div>
+                  <div class="zone-row"><div><strong>Immediate Resistance</strong><span>Breakout trigger ceiling</span></div><span class="mono-val zone-val" id="inv-zone-res">$—</span></div>
+                  <div class="zone-row highlight-acc"><div><strong>Accumulation Zone</strong><span>Staged pullback entry band</span></div><span class="mono-val zone-val positive" id="inv-zone-acc">$— – $—</span></div>
+                  <div class="zone-row"><div><strong>Primary Support Floor</strong><span>Prior demand / flipped breakout floor</span></div><span class="mono-val zone-val" id="inv-zone-sup">$—</span></div>
+                  <div class="zone-row"><div><strong>Protective Stop</strong><span>ATR thesis invalidation guardrail</span></div><span class="mono-val zone-val negative" id="inv-zone-stop">$—</span></div>
+                </div>
+              </div>
+
+              <div class="surface-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="card-title">Fundamentals &amp; Key Ratios</h2>
+                    <span class="card-subtitle" id="inv-fund-subtitle">Live valuation, revenue, EPS, profitability &amp; balance sheet</span>
+                  </div>
+                </div>
+                <div class="fund-metrics-grid" id="inv-fundamentals-grid"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="surface-card" id="inv-technical-guide-card">
+            <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+              <div>
+                <div class="route-breadcrumb">TECHNICAL TREND, VOLUME &amp; SUPPORT / RESISTANCE GUIDE</div>
+                <h2 class="card-title">What Volume, MACD, RSI &amp; Price Levels Signal Right Now</h2>
+                <span class="card-subtitle" id="inv-tg-overall-summary">Evaluating multi-indicator trend direction and prior support/resistance breakouts...</span>
+              </div>
+              <span class="badge" id="inv-tg-overall-badge" style="font-size:12px;padding:5px 11px;">EVALUATING TREND</span>
+            </div>
+
+            <div style="padding:14px 16px;display:flex;flex-direction:column;gap:14px;">
+              <div class="info-callout" id="inv-sr-callout" style="display:flex;flex-direction:column;gap:6px;">
+                <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span class="badge" id="inv-sr-badge">STRUCTURE CHECK</span>
+                    <strong id="inv-sr-headline" style="font-size:13.5px;">Checking prior 20-day &amp; 60-day support and resistance pivots...</strong>
+                  </div>
+                  <span class="mono-val" id="inv-sr-pivots" style="font-size:11.5px;color:var(--text-secondary)">Prior Sup: $— · Prior Res: $—</span>
+                </div>
+                <div id="inv-sr-instruction" style="font-size:12.5px;line-height:1.55;color:var(--text-primary)">—</div>
+              </div>
+              <div class="portfolio-council-grid" id="inv-indicator-guide-grid"></div>
+            </div>
+          </div>
+
+          <div class="grid-2col-balanced">
+            <div class="surface-card">
+              <div class="card-header"><div><h2 class="card-title">Bull Case &amp; Positive Drivers</h2><span class="card-subtitle">Why fundamentals and price structure support ownership</span></div></div>
+              <ul class="thesis-list bull" id="inv-bull-list"></ul>
+            </div>
+            <div class="surface-card">
+              <div class="card-header"><div><h2 class="card-title">Key Risks &amp; Watchpoints</h2><span class="card-subtitle">Valuation, trend, or volatility risks to monitor</span></div></div>
+              <ul class="thesis-list bear" id="inv-bear-list"></ul>
+            </div>
+          </div>
+
+          <div class="surface-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Live News &amp; Catalyst Sentiment</h2>
+                <span class="card-subtitle">Real-time headlines scored for earnings, growth, upgrade, and regulatory catalysts</span>
+              </div>
+              <span class="badge badge-pass" id="inv-news-tape-badge">Balanced Tape</span>
+            </div>
+            <div class="news-feed-grid" id="inv-news-list"></div>
+          </div>
+        </div>
+
+        <!-- ==================== SUB-TAB 2: 10Y SEC XBRL FINANCIALS & DCF LAB ==================== -->
+        <div data-itab-pane="financials" style="display:${tab === "financials" ? "flex" : "none"};flex-direction:column;gap:14px;">
+          <div class="kpi-grid" id="inv-xbrl-summary-kpis">
+            <div class="kpi-card"><div class="kpi-label">Revenue 5Y CAGR</div><div class="kpi-value" id="xbrl-kpi-rev-cagr">—</div><div class="kpi-sub">GAAP SEC 10-K filings</div></div>
+            <div class="kpi-card"><div class="kpi-label">Free Cash Flow (Latest FY)</div><div class="kpi-value" id="xbrl-kpi-fcf">—</div><div class="kpi-sub" id="xbrl-kpi-fcf-cagr">5Y FCF CAGR: —</div></div>
+            <div class="kpi-card"><div class="kpi-label">Diluted EPS 5Y CAGR</div><div class="kpi-value" id="xbrl-kpi-eps-cagr">—</div><div class="kpi-sub">Compounded GAAP EPS</div></div>
+            <div class="kpi-card"><div class="kpi-label">Balance Sheet Cash / Debt</div><div class="kpi-value" id="xbrl-kpi-cash-debt">—</div><div class="kpi-sub">Latest SEC 10-K balance</div></div>
+            <div class="kpi-card"><div class="kpi-label">SBC % of Free Cash Flow</div><div class="kpi-value" id="xbrl-kpi-sbc">—</div><div class="kpi-sub">Real dilution burden</div></div>
+            <div class="kpi-card"><div class="kpi-label">FCF Dividend Payout</div><div class="kpi-value" id="xbrl-kpi-payout">—</div><div class="kpi-sub">Cash dividend safety</div></div>
+          </div>
+
+          <div class="surface-card">
+            <div class="card-header">
+              <div>
+                <div class="route-breadcrumb">PRIMARY SEC EDGAR XBRL COMPANYFACTS</div>
+                <h2 class="card-title">10-Year GAAP Income Statement, Cash Flow &amp; Balance Sheet</h2>
+                <span class="card-subtitle" id="inv-xbrl-subtitle">Direct from SEC EDGAR XBRL primary filings — zero imputed numbers</span>
+              </div>
+              <div class="seg-control compact" id="inv-xbrl-period-toggle">
+                <button type="button" class="seg-item ${xbrlPeriodMode === "annual" ? "active" : ""}" data-xperiod="annual">Annual (10-K · 10Y)</button>
+                <button type="button" class="seg-item ${xbrlPeriodMode === "quarterly" ? "active" : ""}" data-xperiod="quarterly">Quarterly (10-Q · 12Q)</button>
+              </div>
+            </div>
+            <div class="table-scroll">
+              <table class="quant-table">
+                <thead id="inv-xbrl-thead"></thead>
+                <tbody id="inv-xbrl-tbody">
+                  <tr><td colspan="10" class="empty-cell">Select this tab on any SEC corporate equity to load 10-year XBRL financials...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="surface-card" id="inv-dcf-card">
+            <div class="card-header">
+              <div>
+                <div class="route-breadcrumb">INTRINSIC VALUATION &amp; REVERSE-DCF LAB</div>
+                <h2 class="card-title">2-Stage Discounted Cash Flow &amp; Market-Implied Growth Solver</h2>
+                <span class="card-subtitle">Auto-seeded from live SEC XBRL Free Cash Flow, Net Debt, Diluted Shares &amp; Live Treasury Rf (${Number(
+                  state.liveRiskFreeRatePct || 4.25
+                ).toFixed(2)}%)</span>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <span class="badge mono-val" id="dcf-verdict-badge">EVALUATING</span>
+                <button type="button" class="btn-tonal compact" id="btn-dcf-save">Save Valuation</button>
+              </div>
+            </div>
+
+            <div class="dcf-layout-grid">
+              <div style="display:flex;flex-direction:column;gap:12px;">
+                <div class="param-control">
+                  <div class="param-row"><span>Discount Rate (WACC %)</span><output id="out-dcf-wacc">${defaultWacc.toFixed(1)}%</output></div>
+                  <input type="range" id="in-dcf-wacc" min="5.5" max="16.0" step="0.25" value="${defaultWacc}" />
+                </div>
+                <div class="param-control">
+                  <div class="param-row"><span>Stage-1 Annual FCF Growth (Y1–Y5)</span><output id="out-dcf-growth">10.0%</output></div>
+                  <input type="range" id="in-dcf-growth" min="-10.0" max="35.0" step="0.5" value="10.0" />
+                </div>
+                <div class="param-control">
+                  <div class="param-row"><span>Terminal Perpetuity Growth (g %)</span><output id="out-dcf-term">2.75%</output></div>
+                  <input type="range" id="in-dcf-term" min="1.0" max="4.5" step="0.25" value="2.75" />
+                </div>
+                <div class="param-control">
+                  <div class="param-row"><span>Margin of Safety Hurdle (%)</span><output id="out-dcf-mos">20%</output></div>
+                  <input type="range" id="in-dcf-mos" min="0" max="40" step="5" value="20" />
+                </div>
+                <div class="info-callout" id="dcf-reverse-callout" style="font-size:12px;">
+                  Adjust assumptions to solve fair value &amp; Reverse-DCF implied growth rate.
+                </div>
+              </div>
+
+              <div style="display:flex;flex-direction:column;gap:12px;">
+                <div class="kpi-grid four-col" id="dcf-kpi-strip">
+                  <div class="kpi-card"><div class="kpi-label">Intrinsic Fair Value</div><div class="kpi-value" id="dcf-kpi-fair">—</div><div class="kpi-sub" id="dcf-kpi-upside">vs. Spot: —</div></div>
+                  <div class="kpi-card"><div class="kpi-label">Margin-of-Safety Buy Below</div><div class="kpi-value positive" id="dcf-kpi-buy">—</div><div class="kpi-sub">Discounted entry guardrail</div></div>
+                  <div class="kpi-card"><div class="kpi-label">Reverse-DCF Implied Growth</div><div class="kpi-value" id="dcf-kpi-implied">—</div><div class="kpi-sub">10Y FCF CAGR baked into price</div></div>
+                  <div class="kpi-card"><div class="kpi-label">Terminal Value Share</div><div class="kpi-value" id="dcf-kpi-tv-share">—</div><div class="kpi-sub" id="dcf-kpi-ev">EV: —</div></div>
+                </div>
+
+                <div>
+                  <span class="field-label">5×5 VALUATION SENSITIVITY MATRIX (WACC ROWS × TERMINAL GROWTH COLUMNS)</span>
+                  <div class="table-scroll" id="dcf-matrix-wrap"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ==================== SUB-TAB 3: PEERS & MULTI-TICKER COMPARATOR ==================== -->
+        <div data-itab-pane="compare" style="display:${tab === "compare" ? "flex" : "none"};flex-direction:column;gap:14px;">
           <div class="surface-card">
             <div class="card-header" style="flex-wrap:wrap;gap:10px;">
               <div>
-                <h2 class="card-title" id="inv-chart-title">Price Action, Support/Resistance &amp; Multi-Indicator Panes</h2>
-                <span class="card-subtitle mono-val" id="inv-history-span">Loading full multi-year historical series...</span>
-                <div class="legend-strip" style="margin-top:4px;">
-                  <span class="leg-chip"><i class="dot" style="background:#22d3ee"></i>20D EMA</span>
-                  <span class="leg-chip"><i class="dot" style="background:#38bdf8"></i>50D Trend</span>
-                  <span class="leg-chip"><i class="dot" style="background:#f59e0b"></i>120D Macro</span>
-                  <span class="leg-chip"><i class="dot" style="background:#7aa7f7"></i>Resistance</span>
-                  <span class="leg-chip"><i class="dot dot-primary"></i>Support</span>
-                  <span class="leg-chip"><i class="dot dot-neg"></i>Protective Stop</span>
-                </div>
+                <div class="route-breadcrumb">SIDE-BY-SIDE MULTI-TICKER COMPARATOR (2 TO 5 ASSETS)</div>
+                <h2 class="card-title">Rebased-to-100 Total Return, Rolling 60D Correlation &amp; Pairs Z-Score</h2>
+                <span class="card-subtitle">Compare the active security against any stocks, ETFs, mutual funds, or crypto over an identical overlapping date window</span>
               </div>
-              <div class="chart-toolbar" style="flex-wrap:wrap;gap:8px;">
-                <div class="seg-control compact" id="inv-drag-mode-group" title="Switch mouse drag behavior between marquee zoom and smooth historical panning">
-                  <button type="button" class="seg-item ${(state.investorDragMode || "zoom") === "zoom" ? "active" : ""}" data-idrag="zoom">Drag: Zoom</button>
-                  <button type="button" class="seg-item ${state.investorDragMode === "pan" ? "active" : ""}" data-idrag="pan">Drag: Pan</button>
-                </div>
-                <div class="tool-cluster" role="group" aria-label="Historical Pan and Zoom">
-                  <button type="button" class="tool-icon-btn" id="btn-inv-pan-left" title="Pan Earlier in History"><svg class="icon-15"><use href="#ic-chevron-left"></use></svg></button>
-                  <button type="button" class="tool-icon-btn" id="btn-inv-zoom-in" title="Zoom In"><svg class="icon-15"><use href="#ic-zoom-in"></use></svg></button>
-                  <button type="button" class="tool-icon-btn" id="btn-inv-zoom-out" title="Zoom Out"><svg class="icon-15"><use href="#ic-zoom-out"></use></svg></button>
-                  <button type="button" class="tool-icon-btn" id="btn-inv-pan-right" title="Pan Forward"><svg class="icon-15"><use href="#ic-chevron-right"></use></svg></button>
-                </div>
-                <div class="seg-control compact" id="inv-pane-toggles" title="Toggle Technical Overlays &amp; Lower Indicator Sub-Panes">
-                  <button type="button" class="seg-item ${state.investorShowTrends ? "active" : ""}" data-ipane="trends">MAs</button>
-                  <button type="button" class="seg-item ${panes.bollinger ? "active" : ""}" data-ipane="bollinger">Bollinger</button>
-                  <button type="button" class="seg-item ${panes.volume ? "active" : ""}" data-ipane="volume">Volume + 20D Avg</button>
-                  <button type="button" class="seg-item ${panes.rsi ? "active" : ""}" data-ipane="rsi">RSI (14)</button>
-                  <button type="button" class="seg-item ${panes.macd ? "active" : ""}" data-ipane="macd">MACD</button>
-                </div>
-                <div class="seg-control compact" id="inv-chart-range">
-                  ${["1M", "3M", "6M", "YTD", "1Y", "3Y", "5Y", "10Y", "MAX"]
-                    .map((r) => {
-                      const cur = state.investorChartRange === "ALL" ? "MAX" : state.investorChartRange;
-                      return `<button type="button" class="seg-item ${
-                        cur === r ? "active" : ""
-                      }" data-irange="${r}">${r}</button>`;
-                    })
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <input type="text" id="input-cmp-add" class="text-input" placeholder="Add tickers (e.g. SPY, MSFT, QQQ)..." style="width:220px;" />
+                <button type="button" class="btn-tonal compact" id="btn-cmp-run">Compare</button>
+                <div class="seg-control compact" id="inv-cmp-horizon">
+                  ${[
+                    [252, "1Y"],
+                    [756, "3Y"],
+                    [1260, "5Y"],
+                    [2520, "10Y"],
+                  ]
+                    .map(
+                      ([lim, lbl]) =>
+                        `<button type="button" class="seg-item ${cmpHorizon === lim ? "active" : ""}" data-chz="${lim}">${lbl}</button>`
+                    )
                     .join("")}
                 </div>
               </div>
             </div>
 
-            <div class="inspector-bar" id="inv-chart-hud">
-              Hover any candle to inspect OHLC, Volume vs. 20D Average, Wilder RSI (14), and MACD (12, 26, 9) momentum.
+            <div style="padding:10px 16px;border-bottom:1px solid var(--border-subtle);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+              <div class="legend-strip" id="inv-cmp-legend" style="margin:0;"></div>
+              <span class="mono-val" id="inv-cmp-pair-stats" style="font-size:11.5px;color:var(--text-secondary)">—</span>
             </div>
 
-            <div class="tv-chart-wrap investor-chart-height" id="inv-chart-wrap" data-drag-mode="${state.investorDragMode || "zoom"}">
-              <div id="tv-investor-chart" class="tv-container"></div>
-              <button type="button" class="chart-reset-zoom-fab" id="btn-inv-reset-zoom" hidden>
-                <svg class="icon-13"><use href="#ic-fit"></use></svg>
-                <span>Reset Zoom</span>
-              </button>
-              <div class="zoom-marquee-box" id="inv-zoom-marquee" hidden>
-                <span class="zoom-marquee-badge" id="inv-zoom-badge"></span>
-              </div>
-              <div class="chart-gesture-hint">Full multi-decade history preloaded · Pan left (wheel, Shift+drag, or Drag: Pan) · Drag to zoom · Pinch on mobile · Double-click for MAX</div>
+            <div class="tv-chart-wrap medium-height">
+              <div id="tv-inv-compare-chart" class="tv-container"></div>
+            </div>
+
+            <div class="table-scroll">
+              <table class="quant-table">
+                <thead>
+                  <tr>
+                    <th>Symbol</th>
+                    <th>Security</th>
+                    <th class="num-col">Aligned Return</th>
+                    <th class="num-col">CAGR</th>
+                    <th class="num-col">Ann. Vol</th>
+                    <th class="num-col">Sharpe</th>
+                    <th class="num-col">Max DD</th>
+                    <th class="num-col">Corr vs Primary</th>
+                    <th class="num-col">Beta vs Primary</th>
+                  </tr>
+                </thead>
+                <tbody id="inv-cmp-tbody">
+                  <tr><td colspan="9" class="empty-cell">Click "Compare" or switch to this tab to align multi-ticker total return curves...</td></tr>
+                </tbody>
+              </table>
             </div>
           </div>
 
-          <div class="investor-side-stack">
-            <div class="surface-card">
+          <div class="surface-card" id="inv-peers-card">
+            <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+              <div>
+                <div class="route-breadcrumb">LIVE RELATIVE VALUATION &amp; OPERATING BENCHMARK</div>
+                <h2 class="card-title">Sector Peer Comparison — <span id="inv-peers-sector-label">Live Peers</span></h2>
+                <span class="card-subtitle">Dynamically discovered same-sector securities — click headers to sort, click any row to inspect</span>
+              </div>
+            </div>
+            <div class="table-scroll">
+              <table class="quant-table interactive-rows">
+                <thead>
+                  <tr>
+                    <th>Symbol</th>
+                    <th>Security</th>
+                    <th class="num-col sortable-col" data-pcol="lastPrice" data-label="Live Price">Live Price</th>
+                    <th class="num-col sortable-col" data-pcol="dayChangePct" data-label="1D %">1D %</th>
+                    <th class="num-col">Market Cap</th>
+                    <th class="num-col sortable-col" data-pcol="forwardPe" data-label="Fwd P/E">Fwd P/E</th>
+                    <th class="num-col sortable-col" data-pcol="roePct" data-label="ROE %">ROE %</th>
+                    <th class="num-col sortable-col" data-pcol="netMarginPct" data-label="Net Margin">Net Margin</th>
+                    <th class="num-col sortable-col" data-pcol="dividendYieldPct" data-label="Div Yield">Div Yield</th>
+                    <th class="num-col sortable-col" data-pcol="range52wPct" data-label="52W Pos">52W Pos</th>
+                  </tr>
+                </thead>
+                <tbody id="inv-peers-tbody">
+                  <tr><td colspan="10" class="empty-cell">Discovering live sector peers...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- ==================== SUB-TAB 4: 13F, INSIDERS & SEC FILINGS ==================== -->
+        <div data-itab-pane="filings" style="display:${tab === "filings" ? "flex" : "none"};flex-direction:column;gap:14px;">
+          <div class="surface-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">10 Quantitative Factor Disciplines on <span id="inv-guru-sym">—</span></h2>
+                <span class="card-subtitle">Evaluated across 10 pure mathematical factor frameworks</span>
+              </div>
+              <a href="/institutions" class="btn-tonal compact" data-route="institutions">Open Live SEC 13F &amp; Factor Hub</a>
+            </div>
+            <div class="guru-mini-grid" id="inv-guru-mini-grid"></div>
+          </div>
+
+          <div class="grid-2col-balanced">
+            <div class="surface-card" id="inv-insider-card">
+              <div class="card-header" style="flex-wrap:wrap;gap:8px;">
+                <div>
+                  <div class="route-breadcrumb">SEC FORM 4 EXECUTIVE &amp; DIRECTOR TRANSACTIONS</div>
+                  <h2 class="card-title">90-Day Open-Market Insider Flow</h2>
+                  <span class="card-subtitle" id="inv-insider-sub">Parsing latest SEC Form 4 XML filings...</span>
+                </div>
+                <span class="badge" id="inv-insider-badge">SCANNING</span>
+              </div>
+              <div class="table-scroll compact">
+                <table class="quant-table">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Insider &amp; Role</th>
+                      <th>Action</th>
+                      <th class="num-col">Shares</th>
+                      <th class="num-col">Value</th>
+                    </tr>
+                  </thead>
+                  <tbody id="inv-insider-tbody">
+                    <tr><td colspan="5" class="empty-cell">Loading Form 4 insider flow...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="surface-card" id="inv-rev13f-card">
               <div class="card-header">
                 <div>
-                  <h2 class="card-title">Support, Resistance &amp; Action Zones</h2>
-                  <span class="card-subtitle">Swing-pivot ceilings, demand floors &amp; ATR R-multiple math</span>
-                </div>
-                <span class="badge mono-val" id="inv-rr-pill" title="Reward-to-Risk Ratio from current price to immediate/major resistance vs. protective stop">R:R —</span>
-              </div>
-              <div class="zones-list">
-                <div class="zone-row"><div><strong>Major 52W / Extension Ceiling</strong><span>Upper structural supply target</span></div><span class="mono-val zone-val" id="inv-zone-major-res">$—</span></div>
-                <div class="zone-row"><div><strong>Immediate Resistance</strong><span>Breakout trigger ceiling</span></div><span class="mono-val zone-val" id="inv-zone-res">$—</span></div>
-                <div class="zone-row highlight-acc"><div><strong>Accumulation Zone</strong><span>Staged pullback entry band</span></div><span class="mono-val zone-val positive" id="inv-zone-acc">$— – $—</span></div>
-                <div class="zone-row"><div><strong>Primary Support Floor</strong><span>Prior demand / flipped breakout floor</span></div><span class="mono-val zone-val" id="inv-zone-sup">$—</span></div>
-                <div class="zone-row"><div><strong>Protective Stop</strong><span>ATR thesis invalidation guardrail</span></div><span class="mono-val zone-val negative" id="inv-zone-stop">$—</span></div>
-              </div>
-            </div>
-
-            <div class="surface-card">
-              <div class="card-header">
-                <div>
-                  <h2 class="card-title">Fundamentals &amp; Key Ratios</h2>
-                  <span class="card-subtitle" id="inv-fund-subtitle">Live valuation, revenue, EPS, profitability &amp; balance sheet</span>
+                  <div class="route-breadcrumb">REVERSE SEC FORM 13F-HR INSTITUTIONAL HOLDERS</div>
+                  <h2 class="card-title">Recent Institutional 13F Filers Reporting <span id="inv-rev13f-sym">—</span></h2>
+                  <span class="card-subtitle" id="inv-rev13f-sub">Click any institution to open its full live SEC 13F-HR portfolio</span>
                 </div>
               </div>
-              <div class="fund-metrics-grid" id="inv-fundamentals-grid"></div>
-            </div>
-          </div>
-        </div>
-
-        <div class="surface-card" id="inv-technical-guide-card">
-          <div class="card-header" style="flex-wrap:wrap;gap:10px;">
-            <div>
-              <div class="route-breadcrumb">TECHNICAL TREND, VOLUME &amp; SUPPORT / RESISTANCE GUIDE</div>
-              <h2 class="card-title">What Volume, MACD, RSI &amp; Price Levels Signal Right Now</h2>
-              <span class="card-subtitle" id="inv-tg-overall-summary">Evaluating multi-indicator trend direction and prior support/resistance breakouts...</span>
-            </div>
-            <span class="badge" id="inv-tg-overall-badge" style="font-size:12px;padding:5px 11px;">EVALUATING TREND</span>
-          </div>
-
-          <div style="padding:14px 16px;display:flex;flex-direction:column;gap:14px;">
-            <div class="info-callout" id="inv-sr-callout" style="display:flex;flex-direction:column;gap:6px;">
-              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <span class="badge" id="inv-sr-badge">STRUCTURE CHECK</span>
-                  <strong id="inv-sr-headline" style="font-size:13.5px;">Checking prior 20-day &amp; 60-day support and resistance pivots...</strong>
-                </div>
-                <span class="mono-val" id="inv-sr-pivots" style="font-size:11.5px;color:var(--text-secondary)">Prior Sup: $— · Prior Res: $—</span>
+              <div class="table-scroll compact">
+                <table class="quant-table interactive-rows">
+                  <thead>
+                    <tr>
+                      <th>Institutional Manager</th>
+                      <th>Category</th>
+                      <th>Filed</th>
+                    </tr>
+                  </thead>
+                  <tbody id="inv-rev13f-tbody">
+                    <tr><td colspan="3" class="empty-cell">Querying SEC EDGAR 13F full-text index...</td></tr>
+                  </tbody>
+                </table>
               </div>
-              <div id="inv-sr-instruction" style="font-size:12.5px;line-height:1.55;color:var(--text-primary)">—</div>
-            </div>
-
-            <div class="portfolio-council-grid" id="inv-indicator-guide-grid"></div>
-          </div>
-        </div>
-
-        <div class="surface-card" id="inv-advanced-strip" ${isAdv ? "" : "hidden"}>
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">Advanced Mode — Technical Telemetry &amp; Extended Multiples</h2>
-              <span class="card-subtitle">Point-in-time momentum oscillators, volatility regime, and revenue multiples</span>
-            </div>
-            <button type="button" class="btn-tonal compact" id="btn-inv-adv-to-quant">
-              <svg class="icon-13"><use href="#ic-terminal"></use></svg>
-              <span>Open Full T+1 Backtest in Pure Quant Lab</span>
-            </button>
-          </div>
-          <div class="kpi-grid" id="inv-adv-metrics-row" style="padding:12px 15px;"></div>
-        </div>
-
-        <div class="grid-2col-balanced">
-          <div class="surface-card">
-            <div class="card-header"><div><h2 class="card-title">Bull Case &amp; Positive Drivers</h2><span class="card-subtitle">Why fundamentals and price structure support ownership</span></div></div>
-            <ul class="thesis-list bull" id="inv-bull-list"></ul>
-          </div>
-          <div class="surface-card">
-            <div class="card-header"><div><h2 class="card-title">Key Risks &amp; Watchpoints</h2><span class="card-subtitle">Valuation, trend, or volatility risks to monitor</span></div></div>
-            <ul class="thesis-list bear" id="inv-bear-list"></ul>
-          </div>
-        </div>
-
-        <div class="surface-card" id="inv-peers-card">
-          <div class="card-header" style="flex-wrap:wrap;gap:10px;">
-            <div>
-              <div class="route-breadcrumb">LIVE RELATIVE VALUATION &amp; OPERATING BENCHMARK</div>
-              <h2 class="card-title">Sector Peer Comparison — <span id="inv-peers-sector-label">Live Peers</span></h2>
-              <span class="card-subtitle">Dynamically discovered same-sector securities compared on live multiples, profitability, yield &amp; 52W range — click any row to inspect</span>
             </div>
           </div>
-          <div class="table-scroll">
-            <table class="quant-table">
-              <thead>
-                <tr>
-                  <th>Symbol</th>
-                  <th>Security</th>
-                  <th class="num">Live Price</th>
-                  <th class="num">1D %</th>
-                  <th class="num">Market Cap</th>
-                  <th class="num">Fwd P/E</th>
-                  <th class="num">ROE %</th>
-                  <th class="num">Net Margin</th>
-                  <th class="num">Div Yield</th>
-                  <th class="num">52W Pos</th>
-                </tr>
-              </thead>
-              <tbody id="inv-peers-tbody">
-                <tr><td colspan="10" class="empty-cell">Discovering live sector peers...</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
 
-        <div class="surface-card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">10 Quantitative Factor Disciplines on <span id="inv-guru-sym">—</span></h2>
-              <span class="card-subtitle">Evaluated across 10 pure mathematical factor frameworks (Quality Moat, Deep Value, GARP, Macro Trend, ROC Inflection, Margin Scale, Dividend Yield, Min-Variance, OU Mean-Reversion &amp; All-Weather)</span>
+          <div class="surface-card" id="inv-sec-filings-card">
+            <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+              <div>
+                <div class="route-breadcrumb">PRIMARY REGULATORY DISCLOSURES &amp; DECODED 8-K ITEMS</div>
+                <h2 class="card-title">Live SEC EDGAR Filings (<span id="inv-filings-sym">—</span>)</h2>
+                <span class="card-subtitle" id="inv-filings-meta">Fetching live 10-K, 10-Q, 8-K, Form 4, and Schedule 13D/13G filings from SEC EDGAR...</span>
+              </div>
+              <div class="seg-control compact" id="inv-filings-filter">
+                ${[
+                  ["ALL", "All Filings"],
+                  ["PERIODIC", "10-K / 10-Q"],
+                  ["EVENTS", "8-K Events"],
+                  ["INSIDER", "Form 4 / 13D"],
+                ]
+                  .map(
+                    ([code, label]) =>
+                      `<button type="button" class="seg-item ${
+                        (state.investorFilingsFilter || "ALL") === code ? "active" : ""
+                      }" data-ffilter="${code}">${label}</button>`
+                  )
+                  .join("")}
+              </div>
             </div>
-            <a href="/institutions" class="btn-tonal compact" data-route="institutions">Open Live SEC 13F &amp; Factor Hub</a>
-          </div>
-          <div class="guru-mini-grid" id="inv-guru-mini-grid"></div>
-        </div>
-
-        <div class="surface-card" id="inv-sec-filings-card">
-          <div class="card-header" style="flex-wrap:wrap;gap:10px;">
-            <div>
-              <div class="route-breadcrumb">PRIMARY REGULATORY DISCLOSURES &amp; INSIDER OWNERSHIP</div>
-              <h2 class="card-title">Live SEC EDGAR Filings (<span id="inv-filings-sym">—</span>)</h2>
-              <span class="card-subtitle" id="inv-filings-meta">Fetching live 10-K, 10-Q, 8-K, Form 4, and Schedule 13D/13G filings from SEC EDGAR...</span>
-            </div>
-            <div class="seg-control compact" id="inv-filings-filter">
-              ${[
-                ["ALL", "All Filings"],
-                ["PERIODIC", "10-K / 10-Q"],
-                ["EVENTS", "8-K Events"],
-                ["INSIDER", "Form 4 / 13D"],
-              ]
-                .map(
-                  ([code, label]) =>
-                    `<button type="button" class="seg-item ${
-                      (state.investorFilingsFilter || "ALL") === code ? "active" : ""
-                    }" data-ffilter="${code}">${label}</button>`
-                )
-                .join("")}
+            <div class="table-scroll">
+              <table class="quant-table">
+                <thead>
+                  <tr>
+                    <th>Form</th>
+                    <th>Filing Date</th>
+                    <th>Report Period</th>
+                    <th>Decoded Disclosure Category &amp; 8-K Items</th>
+                    <th>EDGAR Document</th>
+                  </tr>
+                </thead>
+                <tbody id="inv-filings-tbody">
+                  <tr><td colspan="5" class="empty-cell">Querying live SEC EDGAR submissions...</td></tr>
+                </tbody>
+              </table>
             </div>
           </div>
-          <div class="table-scroll">
-            <table class="quant-table">
-              <thead>
-                <tr>
-                  <th>Form</th>
-                  <th>Filing Date</th>
-                  <th>Report Period</th>
-                  <th>Disclosure Category &amp; Items</th>
-                  <th>EDGAR Document</th>
-                </tr>
-              </thead>
-              <tbody id="inv-filings-tbody">
-                <tr><td colspan="5" class="empty-cell">Querying live SEC EDGAR submissions...</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="surface-card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">Live News &amp; Catalyst Sentiment</h2>
-              <span class="card-subtitle">Real-time headlines scored for earnings, growth, upgrade, and regulatory catalysts</span>
-            </div>
-            <span class="badge badge-pass" id="inv-news-tape-badge">Balanced Tape</span>
-          </div>
-          <div class="news-feed-grid" id="inv-news-list"></div>
         </div>
       </section>
     `;
+  }
+
+  function switchSubtab(nextTab) {
+    state.investorActiveSubtab = nextTab;
+    document.querySelectorAll("#inv-subtabs .subtab-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.itab === nextTab);
+    });
+    document.querySelectorAll("[data-itab-pane]").forEach((pane) => {
+      pane.style.display = pane.dataset.itabPane === nextTab ? "flex" : "none";
+    });
+    if (nextTab === "overview") {
+      requestAnimationFrame(() => onResize?.());
+    } else if (nextTab === "financials") {
+      ensureXbrlLoaded();
+    } else if (nextTab === "compare") {
+      ensureCompareLoaded();
+      requestAnimationFrame(() => onResize?.());
+    } else if (nextTab === "filings") {
+      ensureInsidersAnd13fLoaded();
+    }
   }
 
   function renderHudForTimestamp(ts) {
@@ -527,11 +820,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     if (panes.volume) {
       volumeSeries = chart.addSeries(
         LWC.HistogramSeries,
-        {
-          priceFormat: { type: "volume" },
-          priceLineVisible: false,
-          lastValueVisible: false,
-        },
+        { priceFormat: { type: "volume" }, priceLineVisible: false, lastValueVisible: false },
         paneIdx
       );
       volMaSeries = chart.addSeries(
@@ -555,11 +844,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     if (panes.rsi) {
       rsiSeries = chart.addSeries(
         LWC.LineSeries,
-        {
-          color: "#f59e0b",
-          lineWidth: 1.6,
-          priceLineVisible: false,
-        },
+        { color: "#f59e0b", lineWidth: 1.6, priceLineVisible: false },
         paneIdx
       );
       rsiGuideLines = [
@@ -649,6 +934,12 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       });
     }
 
+    detachPinch = attachTwoFingerPinchZoom(
+      chartEl,
+      () => chart,
+      () => state.investorDossier?.candles?.length || 0
+    );
+
     detachDragZoom = attachRubberBandDragZoom({
       wrapEl,
       marqueeEl: $("inv-zoom-marquee"),
@@ -686,9 +977,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       nextTo = candles.length + 2;
       nextFrom = nextTo - span;
     }
-    document
-      .querySelectorAll("#inv-chart-range .seg-item")
-      .forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll("#inv-chart-range .seg-item").forEach((b) => b.classList.remove("active"));
     if ($("btn-inv-reset-zoom")) $("btn-inv-reset-zoom").hidden = false;
     ts.setVisibleLogicalRange({ from: nextFrom, to: nextTo });
   }
@@ -701,9 +990,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     const span = Math.min(candles.length * 1.1, Math.max(8, (cur.to - cur.from) * scaleFactor));
     const center = (cur.from + cur.to) / 2;
     const nextFrom = Math.max(-2, center - span / 2);
-    document
-      .querySelectorAll("#inv-chart-range .seg-item")
-      .forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll("#inv-chart-range .seg-item").forEach((b) => b.classList.remove("active"));
     if ($("btn-inv-reset-zoom")) $("btn-inv-reset-zoom").hidden = false;
     ts.setVisibleLogicalRange({ from: nextFrom, to: Math.min(candles.length + 3, nextFrom + span) });
   }
@@ -718,7 +1005,6 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
     const candles = state.investorDossier?.candles;
     if (!chart || !candles || candles.length === 0) return;
-
     if (code === "MAX") {
       chart.timeScale().fitContent();
       return;
@@ -771,11 +1057,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     const mLineMap = new Map(d.macd_line_series || []);
     const mSigMap = new Map(d.macd_signal_series || []);
     for (const [t, h] of d.macd_hist_series || []) {
-      macdByTs.set(t, {
-        line: mLineMap.get(t) ?? 0,
-        sig: mSigMap.get(t) ?? 0,
-        hist: h,
-      });
+      macdByTs.set(t, { line: mLineMap.get(t) ?? 0, sig: mSigMap.get(t) ?? 0, hist: h });
     }
 
     const tg = d.technical_guide || {};
@@ -796,24 +1078,14 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       wickDownColor: negHex(),
     });
     candleSeries.setData(
-      d.candles.map((c) => ({
-        time: c.timestamp,
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-      }))
+      d.candles.map((c) => ({ time: c.timestamp, open: c.open, high: c.high, low: c.low, close: c.close }))
     );
 
     ema20Series?.setData((d.ema_20_series || []).map(([time, value]) => ({ time, value })));
     sma50?.setData((d.sma_50_series || []).map(([time, value]) => ({ time, value })));
     sma120?.setData((d.sma_120_series || []).map(([time, value]) => ({ time, value })));
-    bbUpperSeries?.setData(
-      (d.bollinger_upper_series || []).map(([time, value]) => ({ time, value }))
-    );
-    bbLowerSeries?.setData(
-      (d.bollinger_lower_series || []).map(([time, value]) => ({ time, value }))
-    );
+    bbUpperSeries?.setData((d.bollinger_upper_series || []).map(([time, value]) => ({ time, value })));
+    bbLowerSeries?.setData((d.bollinger_lower_series || []).map(([time, value]) => ({ time, value })));
 
     ema20Series?.applyOptions({ visible: state.investorShowTrends });
     sma50?.applyOptions({ visible: state.investorShowTrends });
@@ -843,9 +1115,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         }))
       );
       macdLineSeries?.setData((d.macd_line_series || []).map(([time, value]) => ({ time, value })));
-      macdSigSeries?.setData(
-        (d.macd_signal_series || []).map(([time, value]) => ({ time, value }))
-      );
+      macdSigSeries?.setData((d.macd_signal_series || []).map(([time, value]) => ({ time, value })));
     }
 
     if (markersPlugin) {
@@ -869,15 +1139,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       } catch (_) {}
     }
 
-    const supTitle =
-      tg.sr_status_code === "PRIOR_RESISTANCE_BROKEN"
-        ? "BROKEN RES -> SUP"
-        : "SUPPORT";
-    const resTitle =
-      tg.sr_status_code === "PRIOR_SUPPORT_BROKEN"
-        ? "BROKEN SUP -> RES"
-        : "RESISTANCE";
-
+    const supTitle = tg.sr_status_code === "PRIOR_RESISTANCE_BROKEN" ? "BROKEN RES -> SUP" : "SUPPORT";
+    const resTitle = tg.sr_status_code === "PRIOR_SUPPORT_BROKEN" ? "BROKEN SUP -> RES" : "RESISTANCE";
     priceLines = [
       candleSeries.createPriceLine({
         price: d.price_zones.resistance_level,
@@ -917,23 +1180,15 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       $("inv-tg-overall-badge").textContent = tg.overall_direction || "EVALUATED";
       $("inv-tg-overall-badge").className = `badge ${toneToBadgeClass(tg.overall_tone)}`;
     }
-    if ($("inv-tg-overall-summary")) {
-      $("inv-tg-overall-summary").textContent = tg.overall_summary || "";
-    }
+    if ($("inv-tg-overall-summary")) $("inv-tg-overall-summary").textContent = tg.overall_summary || "";
     if ($("inv-sr-badge")) {
       $("inv-sr-badge").textContent = tg.sr_status_badge || "PRICE STRUCTURE";
       $("inv-sr-badge").className = `badge ${toneToBadgeClass(tg.sr_tone)}`;
     }
-    if ($("inv-sr-headline")) {
-      $("inv-sr-headline").textContent = tg.sr_headline || "";
-    }
-    if ($("inv-sr-instruction")) {
-      $("inv-sr-instruction").textContent = tg.sr_instruction || "";
-    }
+    if ($("inv-sr-headline")) $("inv-sr-headline").textContent = tg.sr_headline || "";
+    if ($("inv-sr-instruction")) $("inv-sr-instruction").textContent = tg.sr_instruction || "";
     if ($("inv-sr-pivots")) {
-      $("inv-sr-pivots").textContent = `Prior 20D Support: ${fmtPrice(
-        tg.prior_support
-      )} · Prior 20D Resistance: ${fmtPrice(tg.prior_resistance)}`;
+      $("inv-sr-pivots").textContent = `Prior 20D Support: ${fmtPrice(tg.prior_support)} · Prior 20D Resistance: ${fmtPrice(tg.prior_resistance)}`;
     }
 
     const grid = $("inv-indicator-guide-grid");
@@ -946,9 +1201,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               <strong>${escapeHtml(sig.indicator)}</strong>
               <span class="badge ${toneToBadgeClass(sig.tone)}">${escapeHtml(sig.direction_badge)}</span>
             </div>
-            <div class="mono-val" style="font-size:11px;color:var(--accent-primary);margin-top:2px;">${escapeHtml(
-              sig.reading
-            )}</div>
+            <div class="mono-val" style="font-size:11px;color:var(--accent-primary);margin-top:2px;">${escapeHtml(sig.reading)}</div>
             <div class="pc-feedback" style="margin-top:6px;">${escapeHtml(sig.guidance)}</div>
           </div>`
         )
@@ -956,31 +1209,609 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     }
   }
 
+  function renderPeerTable() {
+    const tbody = $("inv-peers-tbody");
+    if (!tbody) return;
+    if (!activePeerRows.length) {
+      tbody.innerHTML = `<tr><td colspan="10" class="empty-cell">No live sector peers available right now.</td></tr>`;
+      return;
+    }
+
+    document.querySelectorAll("th.sortable-col[data-pcol]").forEach((th) => {
+      const col = th.dataset.pcol;
+      const base = th.dataset.label || th.textContent;
+      const isCur = col === peerSortCol;
+      th.classList.toggle("is-sorted", isCur);
+      th.textContent = isCur ? `${base} ${peerSortDir === "asc" ? "↑" : "↓"}` : base;
+    });
+
+    const sorted = [...activePeerRows].sort((a, b) => {
+      if (peerSortCol === "isTarget") return (b.isTarget ? 1 : 0) - (a.isTarget ? 1 : 0);
+      const va = a[peerSortCol];
+      const vb = b[peerSortCol];
+      if (va == null && vb == null) return 0;
+      if (va == null) return 1;
+      if (vb == null) return -1;
+      return peerSortDir === "asc" ? va - vb : vb - va;
+    });
+
+    const d = state.investorDossier;
+    tbody.innerHTML = sorted
+      .map((r) => {
+        const px = r.isTarget && r.lastPrice == null ? d?.last_price : r.lastPrice;
+        const chg = r.isTarget && r.dayChangePct == null ? d?.day_change_pct : r.dayChangePct;
+        const chgCls = (chg ?? 0) >= 0 ? "positive" : "negative";
+        const rowStyle = r.isTarget ? 'style="background:var(--bg-tonal);"' : "";
+        return `
+          <tr data-peer-sym="${escapeHtml(r.symbol)}" ${rowStyle}>
+            <td class="mono-val"><strong>${escapeHtml(r.symbol)}</strong>${
+          r.isTarget ? ' <span class="badge badge-pass" style="margin-left:4px;">ACTIVE</span>' : ""
+        }</td>
+            <td>${escapeHtml(r.name || r.symbol)}</td>
+            <td class="num-col mono-val">${px != null ? fmtPrice(px) : "—"}</td>
+            <td class="num-col mono-val ${chg != null ? chgCls : ""}">${chg != null ? fmtPct(chg) : "—"}</td>
+            <td class="num-col mono-val">${escapeHtml(r.marketCap || "—")}</td>
+            <td class="num-col mono-val">${r.forwardPe != null ? `${r.forwardPe.toFixed(1)}x` : "—"}</td>
+            <td class="num-col mono-val">${r.roePct != null ? `${r.roePct.toFixed(1)}%` : "—"}</td>
+            <td class="num-col mono-val">${r.netMarginPct != null ? `${r.netMarginPct.toFixed(1)}%` : "—"}</td>
+            <td class="num-col mono-val">${r.dividendYieldPct != null ? `${r.dividendYieldPct.toFixed(2)}%` : "—"}</td>
+            <td class="num-col mono-val">${r.range52wPct != null ? `${r.range52wPct.toFixed(0)}%` : "—"}</td>
+          </tr>`;
+      })
+      .join("");
+
+    tbody.querySelectorAll("tr[data-peer-sym]").forEach((tr) => {
+      tr.addEventListener("click", async () => {
+        const peerSym = tr.dataset.peerSym;
+        if (peerSym && peerSym !== state.symbol) {
+          await navigateTo("investor", { symbol: peerSym });
+        }
+      });
+    });
+  }
+
+  function renderXbrlTable() {
+    const thead = $("inv-xbrl-thead");
+    const tbody = $("inv-xbrl-tbody");
+    if (!thead || !tbody) return;
+    const x = activeXbrlPayload;
+    if (!x || !x.available) {
+      thead.innerHTML = "";
+      tbody.innerHTML = `<tr><td colspan="10" class="empty-cell">${
+        x?.cik === null
+          ? `10-year SEC XBRL GAAP statements apply to SEC-registered corporate equities (${escapeHtml(
+              state.symbol
+            )} is an ETF, fund, or digital asset).`
+          : "Loading 10-year SEC EDGAR XBRL financial statements..."
+      }</td></tr>`;
+      return;
+    }
+
+    const s = x.summary || {};
+    if ($("inv-xbrl-subtitle")) {
+      $("inv-xbrl-subtitle").textContent = `${x.company_name || x.symbol} · SEC CIK ${x.cik} · ${
+        s.years_available || 0
+      } Fiscal Years from primary 10-K/10-Q XBRL filings`;
+    }
+    if ($("xbrl-kpi-rev-cagr")) {
+      $("xbrl-kpi-rev-cagr").textContent =
+        s.revenue_cagr_5y_pct != null
+          ? fmtPct(s.revenue_cagr_5y_pct)
+          : s.revenue_cagr_3y_pct != null
+          ? `${fmtPct(s.revenue_cagr_3y_pct)} (3Y)`
+          : "—";
+    }
+    if ($("xbrl-kpi-fcf")) $("xbrl-kpi-fcf").textContent = fmtBillions(s.latest_fcf);
+    if ($("xbrl-kpi-fcf-cagr")) {
+      $("xbrl-kpi-fcf-cagr").textContent = `5Y FCF CAGR: ${
+        s.fcf_cagr_5y_pct != null ? fmtPct(s.fcf_cagr_5y_pct) : "—"
+      }`;
+    }
+    if ($("xbrl-kpi-eps-cagr")) {
+      $("xbrl-kpi-eps-cagr").textContent =
+        s.eps_cagr_5y_pct != null ? fmtPct(s.eps_cagr_5y_pct) : "—";
+    }
+    if ($("xbrl-kpi-cash-debt")) {
+      $("xbrl-kpi-cash-debt").textContent = `${fmtBillions(s.latest_cash)} / ${fmtBillions(s.latest_debt)}`;
+    }
+    if ($("xbrl-kpi-sbc")) {
+      $("xbrl-kpi-sbc").textContent = s.sbc_pct_of_fcf != null ? `${s.sbc_pct_of_fcf.toFixed(1)}%` : "—";
+    }
+    if ($("xbrl-kpi-payout")) {
+      $("xbrl-kpi-payout").textContent =
+        s.fcf_payout_ratio_pct != null ? `${s.fcf_payout_ratio_pct.toFixed(1)}%` : "0.0%";
+    }
+
+    const cols = xbrlPeriodMode === "quarterly" ? x.quarterly || [] : x.annual || [];
+    if (!cols.length) {
+      tbody.innerHTML = `<tr><td colspan="10" class="empty-cell">No ${xbrlPeriodMode} XBRL periods reported.</td></tr>`;
+      return;
+    }
+
+    thead.innerHTML = `<tr><th class="sticky-sym-col">Line Item (GAAP)</th>${cols
+      .map((c) => `<th class="num-col mono-val">${escapeHtml(c.period)}</th>`)
+      .join("")}</tr>`;
+
+    const rowDefs =
+      xbrlPeriodMode === "quarterly"
+        ? [
+            ["Revenue", (c) => fmtBillions(c.revenue)],
+            ["Gross Profit", (c) => fmtBillions(c.gross_profit)],
+            ["Operating Income", (c) => fmtBillions(c.operating_income)],
+            ["Net Income", (c) => fmtBillions(c.net_income)],
+            ["Net Margin %", (c) => (c.net_margin_pct != null ? `${c.net_margin_pct.toFixed(1)}%` : "—")],
+            ["Diluted EPS", (c) => (c.eps_diluted != null ? `$${c.eps_diluted.toFixed(2)}` : "—")],
+            ["Free Cash Flow", (c) => fmtBillions(c.free_cash_flow)],
+          ]
+        : [
+            ["Revenue", (c) => fmtBillions(c.revenue)],
+            ["Gross Profit", (c) => fmtBillions(c.gross_profit)],
+            ["Gross Margin %", (c) => (c.gross_margin_pct != null ? `${c.gross_margin_pct.toFixed(1)}%` : "—")],
+            ["Operating Income", (c) => fmtBillions(c.operating_income)],
+            ["Operating Margin %", (c) => (c.operating_margin_pct != null ? `${c.operating_margin_pct.toFixed(1)}%` : "—")],
+            ["Net Income", (c) => fmtBillions(c.net_income)],
+            ["Net Margin %", (c) => (c.net_margin_pct != null ? `${c.net_margin_pct.toFixed(1)}%` : "—")],
+            ["Diluted EPS", (c) => (c.eps_diluted != null ? `$${c.eps_diluted.toFixed(2)}` : "—")],
+            ["Operating Cash Flow", (c) => fmtBillions(c.operating_cash_flow)],
+            ["Capital Expenditure", (c) => fmtBillions(c.capex)],
+            ["Free Cash Flow", (c) => fmtBillions(c.free_cash_flow)],
+            ["FCF Margin %", (c) => (c.fcf_margin_pct != null ? `${c.fcf_margin_pct.toFixed(1)}%` : "—")],
+            ["Stock-Based Comp", (c) => fmtBillions(c.sbc)],
+            ["Share Buybacks", (c) => fmtBillions(c.buybacks)],
+            ["Dividends Paid", (c) => fmtBillions(c.dividends_paid)],
+            ["Cash & Equivalents", (c) => fmtBillions(c.cash)],
+            ["Total Debt", (c) => fmtBillions(c.total_debt)],
+            ["ROIC Proxy %", (c) => (c.roic_proxy_pct != null ? `${c.roic_proxy_pct.toFixed(1)}%` : "—")],
+          ];
+
+    tbody.innerHTML = rowDefs
+      .map(
+        ([label, fn]) =>
+          `<tr><td class="sticky-sym-col" style="font-weight:600">${escapeHtml(label)}</td>${cols
+            .map((c) => `<td class="num-col mono-val">${escapeHtml(fn(c))}</td>`)
+            .join("")}</tr>`
+      )
+      .join("");
+  }
+
+  async function recomputeDcf() {
+    const d = state.investorDossier;
+    const x = activeXbrlPayload;
+    if (!d || !$("dcf-kpi-fair")) return;
+
+    const latest = x?.annual?.[x.annual.length - 1] || null;
+    const fcf = latest?.free_cash_flow ?? x?.summary?.latest_fcf ?? null;
+    const shares = latest?.shares_diluted ?? x?.summary?.latest_shares_diluted ?? null;
+
+    if (!fcf || !shares || shares <= 0) {
+      if ($("dcf-verdict-badge")) $("dcf-verdict-badge").textContent = "NO GAAP FCF DATA";
+      if ($("dcf-reverse-callout")) {
+        $("dcf-reverse-callout").textContent =
+          "DCF & Reverse-DCF requires SEC 10-K Free Cash Flow and Diluted Shares (available on US-listed corporate equities).";
+      }
+      return;
+    }
+
+    const wacc = Number($("in-dcf-wacc")?.value || 9.0);
+    const growth = Number($("in-dcf-growth")?.value || 10.0);
+    const termG = Number($("in-dcf-term")?.value || 2.75);
+    const mos = Number($("in-dcf-mos")?.value || 20.0);
+
+    if ($("out-dcf-wacc")) $("out-dcf-wacc").textContent = `${wacc.toFixed(2)}%`;
+    if ($("out-dcf-growth")) $("out-dcf-growth").textContent = `${growth.toFixed(1)}%`;
+    if ($("out-dcf-term")) $("out-dcf-term").textContent = `${termG.toFixed(2)}%`;
+    if ($("out-dcf-mos")) $("out-dcf-mos").textContent = `${mos.toFixed(0)}%`;
+
+    try {
+      const rep = await executeDcfValuation({
+        symbol: d.symbol,
+        current_price: d.last_price,
+        fcf_ttm: fcf,
+        cash_and_equivalents: latest?.cash ?? 0,
+        total_debt: latest?.total_debt ?? 0,
+        diluted_shares: shares,
+        wacc_pct: wacc,
+        fcf_growth_pct: growth,
+        terminal_growth_pct: termG,
+        target_margin_of_safety_pct: mos,
+      });
+      activeDcfReport = rep;
+
+      $("dcf-kpi-fair").textContent = fmtPrice(rep.fair_value_per_share);
+      $("dcf-kpi-fair").className = `kpi-value ${rep.upside_downside_pct >= 0 ? "positive" : "negative"}`;
+      $("dcf-kpi-upside").textContent = `vs. Spot ${fmtPrice(rep.current_price)}: ${fmtPct(rep.upside_downside_pct)}`;
+      $("dcf-kpi-buy").textContent = fmtPrice(rep.buy_below_price);
+      $("dcf-kpi-implied").textContent =
+        rep.reverse_dcf_implied_cagr_pct != null ? `${rep.reverse_dcf_implied_cagr_pct.toFixed(1)}% / yr` : "—";
+      $("dcf-kpi-tv-share").textContent = `${rep.terminal_value_share_pct.toFixed(0)}%`;
+      $("dcf-kpi-ev").textContent = `EV: ${fmtBillions(rep.enterprise_value)}`;
+
+      if ($("dcf-verdict-badge")) {
+        $("dcf-verdict-badge").textContent = rep.valuation_verdict;
+        $("dcf-verdict-badge").className = `badge mono-val ${
+          rep.upside_downside_pct >= mos
+            ? "badge-pass"
+            : rep.upside_downside_pct >= -10
+            ? "badge-warn"
+            : "badge-fail"
+        }`;
+      }
+      if ($("dcf-reverse-callout")) {
+        $("dcf-reverse-callout").textContent = rep.valuation_summary;
+      }
+
+      const wrap = $("dcf-matrix-wrap");
+      if (wrap && rep.sensitivity_matrix?.length) {
+        const gs = rep.sensitivity_terminal_growths_pct || [];
+        let html = `<table class="dcf-matrix-table"><thead><tr><th>WACC \\ Term g</th>${gs
+          .map((g) => `<th>${g.toFixed(2)}%</th>`)
+          .join("")}</tr></thead><tbody>`;
+        rep.sensitivity_matrix.forEach((row, rIdx) => {
+          html += `<tr><th>${row.wacc_pct.toFixed(2)}%</th>`;
+          row.values.forEach((v, cIdx) => {
+            const diffPct = rep.current_price > 0 ? ((v - rep.current_price) / rep.current_price) * 100 : 0;
+            const intensity = Math.min(0.32, Math.max(0.06, Math.abs(diffPct) / 60));
+            const bg = diffPct >= 0 ? posAlpha(intensity) : negAlpha(intensity);
+            const cls = rIdx === 2 && cIdx === 2 ? "dcf-center-cell" : "";
+            html += `<td class="${cls}" style="background:${bg}" title="${fmtPct(diffPct)} vs spot">${fmtPrice(v)}</td>`;
+          });
+          html += `</tr>`;
+        });
+        wrap.innerHTML = `${html}</tbody></table>`;
+      }
+    } catch (err) {
+      if ($("dcf-reverse-callout")) {
+        $("dcf-reverse-callout").textContent = `DCF computation note: ${err?.message || err}`;
+      }
+    }
+  }
+
+  async function ensureXbrlLoaded() {
+    const sym = state.symbol;
+    if (!sym || sym.startsWith("STRESS-")) return;
+    if (activeXbrlPayload?.symbol === sym) {
+      renderXbrlTable();
+      recomputeDcf();
+      return;
+    }
+    if ($("inv-xbrl-tbody")) {
+      $("inv-xbrl-tbody").innerHTML = `<tr><td colspan="10" class="empty-cell">Distilling 10-year SEC EDGAR XBRL primary statements for ${escapeHtml(sym)}...</td></tr>`;
+    }
+    const data = await fetchXbrlFinancials(sym);
+    if (state.symbol !== sym) return;
+    activeXbrlPayload = data || { symbol: sym, cik: null, available: false };
+    // Auto-seed Stage-1 FCF growth slider from historical 5Y FCF CAGR (clamped sensibly)
+    const histG = activeXbrlPayload?.summary?.fcf_cagr_5y_pct ?? activeXbrlPayload?.summary?.revenue_cagr_5y_pct;
+    if (histG != null && Number.isFinite(histG) && $("in-dcf-growth")) {
+      const clampedG = Math.max(2.0, Math.min(24.0, Math.round(histG * 2) / 2));
+      $("in-dcf-growth").value = String(clampedG);
+    }
+    renderXbrlTable();
+    recomputeDcf();
+  }
+
+  async function ensureCompareLoaded(customSyms = null) {
+    const primary = state.symbol;
+    if (!primary) return;
+    let syms = customSyms;
+    if (!syms || syms.length < 2) {
+      const defaultPeers = activePeerRows
+        .filter((r) => !r.isTarget && r.symbol)
+        .slice(0, 2)
+        .map((r) => r.symbol);
+      const fallbackBench = state.watchlist.filter((s) => s !== primary).slice(0, 2);
+      syms = Array.from(new Set([primary, ...defaultPeers, ...fallbackBench])).slice(0, 4);
+    }
+    if (syms.length < 2) return;
+    cmpSymbols = syms;
+
+    if ($("inv-cmp-tbody")) {
+      $("inv-cmp-tbody").innerHTML = `<tr><td colspan="9" class="empty-cell">Aligning multi-ticker total returns (${escapeHtml(
+        syms.join(" vs ")
+      )})...</td></tr>`;
+    }
+
+    try {
+      const rep = await executeRelativeComparator(syms, cmpHorizon);
+      if (state.symbol !== primary) return;
+
+      const LWC = getLwc();
+      const chartEl = $("tv-inv-compare-chart");
+      if (chartEl) {
+        if (cmpChart) {
+          cmpChart.remove();
+          cmpChart = null;
+          cmpSeriesList = [];
+        }
+        cmpChart = LWC.createChart(chartEl, tvThemeOptions(true, { timeVisible: false }));
+        const legHtml = [];
+        (rep.rebased_curves || []).forEach((curve, idx) => {
+          const color = COMPARE_COLORS[idx % COMPARE_COLORS.length];
+          const ser = cmpChart.addSeries(LWC.LineSeries, {
+            color,
+            lineWidth: idx === 0 ? 2.4 : 1.7,
+            priceLineVisible: false,
+          });
+          ser.setData(curve.points.map(([time, value]) => ({ time, value })));
+          cmpSeriesList.push(ser);
+          legHtml.push(`<span class="leg-chip"><i class="dot" style="background:${color}"></i><strong>${escapeHtml(curve.symbol)}</strong></span>`);
+        });
+        cmpChart.timeScale().fitContent();
+        if ($("inv-cmp-legend")) $("inv-cmp-legend").innerHTML = legHtml.join("");
+      }
+
+      if ($("inv-cmp-pair-stats") && rep.primary_pair) {
+        const pp = rep.primary_pair;
+        $("inv-cmp-pair-stats").textContent = `${pp.primary_symbol}/${pp.secondary_symbol} · Full Corr ${pp.full_correlation.toFixed(
+          2
+        )} · 60D Corr ${pp.rolling_60d_correlation.toFixed(2)} · Spread Z ${pp.current_z_score >= 0 ? "+" : ""}${pp.current_z_score.toFixed(
+          2
+        )} · OU Half-Life ${pp.ou_half_life_bars.toFixed(0)}B (${rep.aligned_bars} sessions)`;
+      }
+
+      if ($("inv-cmp-tbody")) {
+        $("inv-cmp-tbody").innerHTML = (rep.summaries || [])
+          .map(
+            (s, i) => `
+            <tr>
+              <td class="mono-val" style="font-weight:700;color:${COMPARE_COLORS[i % COMPARE_COLORS.length]}">${escapeHtml(s.symbol)}</td>
+              <td>${escapeHtml(s.name)}</td>
+              <td class="num-col ${s.total_return_pct >= 0 ? "positive" : "negative"}" style="font-weight:600">${fmtPct(s.total_return_pct)}</td>
+              <td class="num-col">${fmtPct(s.cagr_pct)}</td>
+              <td class="num-col">${s.annualized_volatility_pct.toFixed(1)}%</td>
+              <td class="num-col" style="font-weight:600">${s.sharpe_ratio.toFixed(2)}</td>
+              <td class="num-col negative">-${Math.abs(s.max_drawdown_pct).toFixed(1)}%</td>
+              <td class="num-col">${s.correlation_to_primary.toFixed(2)}</td>
+              <td class="num-col">${s.beta_to_primary.toFixed(2)}</td>
+            </tr>`
+          )
+          .join("");
+      }
+    } catch (err) {
+      if ($("inv-cmp-tbody")) {
+        $("inv-cmp-tbody").innerHTML = `<tr><td colspan="9" class="empty-cell">Comparison unavailable: ${escapeHtml(
+          err?.message || err
+        )}</td></tr>`;
+      }
+    }
+  }
+
+  function renderInsidersAndRev13f() {
+    const ins = activeInsiderPayload;
+    const insTbody = $("inv-insider-tbody");
+    if (insTbody && ins) {
+      const s = ins.summary;
+      if ($("inv-insider-badge") && s) {
+        $("inv-insider-badge").textContent = s.signal_badge || "NEUTRAL";
+        $("inv-insider-badge").className = `badge ${toneToBadgeClass(s.signal_tone)}`;
+      }
+      if ($("inv-insider-sub") && s) {
+        $("inv-insider-sub").textContent = `90D Buys: ${fmtCompactUsd(s.open_market_buy_usd_90d)} (${
+          s.unique_buyers_90d
+        } buyers) · 90D Sales: ${fmtCompactUsd(s.open_market_sell_usd_90d)} (${s.unique_sellers_90d} sellers)`;
+      }
+      const txs = ins.transactions || [];
+      if (!txs.length) {
+        insTbody.innerHTML = `<tr><td colspan="5" class="empty-cell">No recent Form 4 open-market transactions parsed for ${escapeHtml(
+          state.symbol
+        )}.</td></tr>`;
+      } else {
+        insTbody.innerHTML = txs
+          .map((t) => {
+            const cls = t.code === "P" ? "badge-pass" : t.code === "S" ? "badge-fail" : "";
+            return `
+              <tr>
+                <td class="mono-val">${escapeHtml(t.transaction_date || t.filing_date)}</td>
+                <td><div style="font-weight:600">${escapeHtml(t.owner_name)}</div><div style="font-size:10.5px;color:var(--text-muted)">${escapeHtml(t.role)}</div></td>
+                <td><a href="${escapeHtml(safeHttpUrl(t.url))}" target="_blank" rel="noopener"><span class="badge ${cls}">${escapeHtml(t.action_label)}</span></a></td>
+                <td class="num-col mono-val">${Number(t.shares || 0).toLocaleString()}</td>
+                <td class="num-col mono-val">${t.value_usd > 0 ? fmtCompactUsd(t.value_usd) : "—"}</td>
+              </tr>`;
+          })
+          .join("");
+      }
+    }
+
+    const rev = activeRev13fPayload;
+    const revTbody = $("inv-rev13f-tbody");
+    if ($("inv-rev13f-sym")) $("inv-rev13f-sym").textContent = state.symbol;
+    if (revTbody && rev) {
+      if ($("inv-rev13f-sub")) {
+        $("inv-rev13f-sub").textContent = `${Number(rev.total_filers_matched || 0).toLocaleString()} recent SEC Form 13F-HR filings mention "${
+          rev.query || state.symbol
+        }" — click any manager to open full 13F book`;
+      }
+      const holders = rev.holders || [];
+      if (!holders.length) {
+        revTbody.innerHTML = `<tr><td colspan="3" class="empty-cell">No recent Form 13F-HR mentions indexed for ${escapeHtml(
+          state.symbol
+        )}.</td></tr>`;
+      } else {
+        revTbody.innerHTML = holders
+          .map(
+            (h) => `
+            <tr data-rev-cik="${escapeHtml(h.cik)}">
+              <td><strong>${escapeHtml(h.institution_name)}</strong><div style="font-size:10.5px;color:var(--text-muted)">CIK ${escapeHtml(h.cik)}${h.location ? ` · ${escapeHtml(h.location)}` : ""}</div></td>
+              <td><span class="pill-tag">${escapeHtml(h.category || "13F Manager")}</span></td>
+              <td class="mono-val">${escapeHtml(h.filing_date || "—")}</td>
+            </tr>`
+          )
+          .join("");
+        revTbody.querySelectorAll("tr[data-rev-cik]").forEach((tr) => {
+          tr.addEventListener("click", () => {
+            state.selectedInstitutionCik = tr.dataset.revCik;
+            navigateTo("institutions");
+          });
+        });
+      }
+    }
+  }
+
+  async function ensureInsidersAnd13fLoaded() {
+    const sym = state.symbol;
+    const d = state.investorDossier;
+    if (!sym || sym.startsWith("STRESS-") || d?.security_kind === "Digital Asset") return;
+    if (activeInsiderPayload?.symbol === sym && activeRev13fPayload?.symbol === sym) {
+      renderInsidersAndRev13f();
+      return;
+    }
+    const [ins, rev] = await Promise.all([
+      fetchInsiderFlow(sym).catch(() => null),
+      fetchReverse13fHolders(sym, d?.name || "").catch(() => null),
+    ]);
+    if (state.symbol !== sym) return;
+    activeInsiderPayload = ins || { symbol: sym, transactions: [], summary: null };
+    activeRev13fPayload = rev || { symbol: sym, holders: [] };
+    renderInsidersAndRev13f();
+  }
+
+  function renderSecFilingsRows() {
+    const tbody = $("inv-filings-tbody");
+    const metaEl = $("inv-filings-meta");
+    if (!tbody) return;
+    if (!activeFilingsPayload || !Array.isArray(activeFilingsPayload.filings)) {
+      tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">Querying live SEC EDGAR submissions...</td></tr>`;
+      return;
+    }
+    const { symbol, cik, company_name, sic_description, fiscal_year_end, filings } = activeFilingsPayload;
+    if (metaEl) {
+      if (cik) {
+        const fy =
+          fiscal_year_end && fiscal_year_end.length === 4
+            ? ` · FYE ${fiscal_year_end.slice(0, 2)}/${fiscal_year_end.slice(2)}`
+            : "";
+        metaEl.textContent = `${company_name || symbol} · SEC CIK ${cik}${sic_description ? ` · ${sic_description}` : ""}${fy}`;
+      } else {
+        metaEl.textContent = `Direct corporate Form 10-K/10-Q/8-K filings apply to SEC-registered corporate issuers (${symbol} is priced via fund/exchange feed).`;
+      }
+    }
+
+    const filter = state.investorFilingsFilter || "ALL";
+    const filtered = filings.filter((item) => {
+      const fm = String(item.form || "").toUpperCase();
+      if (filter === "PERIODIC") return fm.startsWith("10-K") || fm.startsWith("10-Q") || fm === "20-F" || fm === "40-F";
+      if (filter === "EVENTS") return fm.startsWith("8-K") || fm === "6-K";
+      if (filter === "INSIDER") return fm === "4" || fm.startsWith("SC 13") || fm === "DEF 14A";
+      return true;
+    });
+
+    if (!filtered.length) {
+      tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">${
+        cik ? "No recent SEC filings match the selected form filter." : `No corporate SEC 10-K/10-Q submissions indexed for ${escapeHtml(symbol)}.`
+      }</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = filtered
+      .map((f) => {
+        const fm = String(f.form || "");
+        const badgeCls = f.is_material_alert
+          ? "badge-fail"
+          : fm.startsWith("10-K") || fm.startsWith("10-Q") || fm === "20-F"
+          ? "badge-pass"
+          : fm.startsWith("8-K")
+          ? "badge-warn"
+          : "";
+        return `
+          <tr>
+            <td><span class="badge ${badgeCls} mono-val">${escapeHtml(fm)}</span></td>
+            <td class="mono-val">${escapeHtml(f.filing_date || "—")}</td>
+            <td class="mono-val">${escapeHtml(f.report_date || "—")}</td>
+            <td>
+              <strong>${escapeHtml(f.category || "SEC Filing")}</strong>
+              ${f.is_material_alert ? ' <span class="badge badge-fail" style="margin-left:5px;">MATERIAL EVENT</span>' : ""}
+            </td>
+            <td>
+              <a href="${escapeHtml(safeHttpUrl(f.url))}" target="_blank" rel="noopener noreferrer" class="btn-outline compact" style="display:inline-flex;align-items:center;gap:4px;text-decoration:none;">
+                <span>Open Filing</span>
+                <svg class="icon-13"><use href="#ic-external"></use></svg>
+              </a>
+            </td>
+          </tr>`;
+      })
+      .join("");
+  }
+
+  async function loadPeerAndFilingsContext(d) {
+    const seq = ++contextReqSeq;
+    const sym = d.symbol;
+    if ($("inv-filings-sym")) $("inv-filings-sym").textContent = sym;
+    const isCrypto = d.security_kind === "Digital Asset";
+    if ($("inv-sec-filings-card")) $("inv-sec-filings-card").hidden = isCrypto || sym.startsWith("STRESS-");
+
+    const [peersRes, filingsRes] = await Promise.all([
+      fetchLiveSectorPeers(sym, 5).catch(() => ({ sectorLabel: d.universe, rows: [] })),
+      isCrypto || sym.startsWith("STRESS-")
+        ? Promise.resolve({ symbol: sym, cik: null, filings: [] })
+        : fetchCompanyFilings(sym).catch(() => ({ symbol: sym, cik: null, filings: [] })),
+    ]);
+
+    if (seq !== contextReqSeq || state.symbol !== sym) return;
+    if ($("inv-peers-sector-label")) {
+      $("inv-peers-sector-label").textContent = peersRes.sectorLabel || d.universe || "Live Peers";
+    }
+    activePeerRows = peersRes.rows || [];
+    renderPeerTable();
+    if (!isCrypto && !sym.startsWith("STRESS-")) {
+      activeFilingsPayload = filingsRes;
+      renderSecFilingsRows();
+    }
+    if (activeTab() === "compare") ensureCompareLoaded();
+    if (activeTab() === "financials") ensureXbrlLoaded();
+    if (activeTab() === "filings") ensureInsidersAnd13fLoaded();
+  }
+
   function renderDossier(d) {
     if (!d || !$("inv-symbol")) return;
     const f = d.fundamentals || {};
+    const liveQ = state.watchlistQuotes.get(d.symbol);
 
     $("inv-kind-badge").textContent = d.security_kind;
     $("inv-universe-badge").textContent = d.universe;
     $("inv-issuer-badge").textContent = d.issuer_or_industry;
+
+    const mktStatus = f.market_status || liveQ?.market_status;
+    if ($("inv-mkt-status-badge")) {
+      if (mktStatus) {
+        $("inv-mkt-status-badge").hidden = false;
+        $("inv-mkt-status-badge").textContent =
+          mktStatus === "REG_MKT"
+            ? "Market Open"
+            : mktStatus === "PRE_MKT"
+            ? "Pre-Market"
+            : mktStatus === "POST_MKT"
+            ? "After-Hours"
+            : "Market Closed";
+      } else {
+        $("inv-mkt-status-badge").hidden = true;
+      }
+    }
+
+    const extLast = f.extended_last ?? liveQ?.extended_last;
+    const extChg = f.extended_change_pct ?? liveQ?.extended_change_pct;
+    const extType = f.extended_type || liveQ?.extended_type || "Ext";
+    if ($("inv-ext-hours-pill")) {
+      if (extLast != null && extChg != null) {
+        $("inv-ext-hours-pill").hidden = false;
+        $("inv-ext-hours-pill").textContent = `${extType}: ${fmtPrice(extLast)} (${fmtPct(extChg)})`;
+      } else {
+        $("inv-ext-hours-pill").hidden = true;
+      }
+    }
 
     const earnEl = $("inv-earnings-badge");
     if (earnEl) {
       if (f.next_earnings_date) {
         earnEl.hidden = false;
         earnEl.textContent = `Next Earnings: ${formatCalendarCountdown(f.next_earnings_date)}`;
-      } else {
-        earnEl.hidden = true;
-      }
+      } else earnEl.hidden = true;
     }
     const divEl = $("inv-div-badge");
     if (divEl) {
       if (f.div_ex_date) {
         divEl.hidden = false;
         divEl.textContent = `Ex-Div: ${formatCalendarCountdown(f.div_ex_date)}`;
-      } else {
-        divEl.hidden = true;
-      }
+      } else divEl.hidden = true;
     }
 
     $("inv-symbol").textContent = d.symbol;
@@ -1001,9 +1832,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     setPerf("inv-ret-60d", d.return_60d_pct);
     setPerf("inv-ret-1y", d.return_1y_pct);
     if ($("inv-fractal-chip")) {
-      const hVal = (d.hurst_exponent ?? 0.5).toFixed(2);
-      const erVal = (d.efficiency_ratio ?? 0.35).toFixed(2);
-      $("inv-fractal-chip").textContent = `H ${hVal} · ER ${erVal}`;
+      $("inv-fractal-chip").textContent = `H ${(d.hurst_exponent ?? 0.5).toFixed(2)} · ER ${(d.efficiency_ratio ?? 0.35).toFixed(2)}`;
     }
 
     const pz = d.price_zones || {};
@@ -1020,16 +1849,12 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
     const isBuy = d.overall_verdict.includes("BUY");
     const isBad = d.overall_verdict === "CAUTIOUS" || d.overall_verdict === "AVOID";
-    $("inv-verdict-card").className = `dossier-verdict-box ${
-      isBuy ? "verdict-buy" : isBad ? "verdict-cautious" : "verdict-hold"
-    }`;
+    $("inv-verdict-card").className = `dossier-verdict-box ${isBuy ? "verdict-buy" : isBad ? "verdict-cautious" : "verdict-hold"}`;
     $("inv-overall-score").textContent = `${d.overall_score.toFixed(0)} / 100`;
     $("inv-overall-verdict").textContent = d.overall_verdict;
     $("inv-overall-verdict").className = `verdict-banner-label ${isBuy ? "positive" : isBad ? "negative" : ""}`;
     $("inv-headline-thesis").textContent = d.headline_thesis;
-    $("inv-pin-label").textContent = state.watchlist.includes(d.symbol)
-      ? "Pinned in Watchlist"
-      : "Pin to Watchlist";
+    $("inv-pin-label").textContent = state.watchlist.includes(d.symbol) ? "Pinned" : "Pin Watchlist";
 
     $("inv-factor-grades").innerHTML = (d.factor_grades || [])
       .map(
@@ -1048,33 +1873,22 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     const rr = Number(pz.reward_risk_ratio ?? 0);
     if ($("inv-rr-pill")) {
       $("inv-rr-pill").textContent = rr > 0 ? `R:R ${rr.toFixed(2)}x` : "R:R —";
-      $("inv-rr-pill").className = `badge mono-val ${
-        rr >= 2.0 ? "badge-pass" : rr >= 1.2 ? "badge-warn" : "badge-fail"
-      }`;
+      $("inv-rr-pill").className = `badge mono-val ${rr >= 2.0 ? "badge-pass" : rr >= 1.2 ? "badge-warn" : "badge-fail"}`;
     }
     const upMaj = Number(pz.upside_to_major_pct ?? 0);
     const upRes = Number(pz.upside_to_resistance_pct ?? 0);
     const riskStop = Number(pz.risk_to_stop_pct ?? 0);
     if ($("inv-zone-major-res")) {
-      $("inv-zone-major-res").textContent = `${fmtPrice(
-        pz.major_resistance_level ?? pz.resistance_level
-      )}${upMaj > 0 ? ` (+${upMaj.toFixed(1)}%)` : ""}`;
+      $("inv-zone-major-res").textContent = `${fmtPrice(pz.major_resistance_level ?? pz.resistance_level)}${upMaj > 0 ? ` (+${upMaj.toFixed(1)}%)` : ""}`;
     }
-    $("inv-zone-res").textContent = `${fmtPrice(pz.resistance_level)}${
-      upRes > 0 ? ` (+${upRes.toFixed(1)}%)` : ""
-    }`;
+    $("inv-zone-res").textContent = `${fmtPrice(pz.resistance_level)}${upRes > 0 ? ` (+${upRes.toFixed(1)}%)` : ""}`;
     $("inv-zone-acc").textContent = `${fmtPrice(pz.accumulation_low)} – ${fmtPrice(pz.accumulation_high)}`;
     $("inv-zone-sup").textContent = fmtPrice(pz.support_level);
-    $("inv-zone-stop").textContent = `${fmtPrice(pz.protective_stop)}${
-      riskStop > 0 ? ` (-${riskStop.toFixed(1)}%)` : ""
-    }`;
+    $("inv-zone-stop").textContent = `${fmtPrice(pz.protective_stop)}${riskStop > 0 ? ` (-${riskStop.toFixed(1)}%)` : ""}`;
 
     renderTechnicalGuide(d);
 
-    const isFund =
-      d.security_kind === "Mutual Fund" ||
-      d.security_kind === "Exchange-Traded Fund" ||
-      d.security_kind === "Passive ETF";
+    const isFund = d.security_kind === "Mutual Fund" || d.security_kind === "Exchange-Traded Fund" || d.security_kind === "Passive ETF";
     const isCrypto = d.security_kind === "Digital Asset";
     if ($("inv-fund-subtitle")) {
       const cov = Number(d.fundamental_coverage_pct ?? 100);
@@ -1112,23 +1926,14 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           ["Implied Fwd EPS Growth", d.implied_eps_growth_pct != null ? fmtPct(d.implied_eps_growth_pct) : "—"],
           ["GARP PEG Ratio", d.peg_ratio != null ? `${d.peg_ratio.toFixed(2)}x` : "—"],
           ["Gross / Net Margin", f.gross_margin_pct != null || f.net_margin_pct != null ? `${f.gross_margin_pct != null ? f.gross_margin_pct.toFixed(1) : "—"}% / ${f.net_margin_pct != null ? f.net_margin_pct.toFixed(1) : "—"}%` : "—"],
-          ["Return on Equity (ROE)", f.roe_pct != null ? `${f.roe_pct.toFixed(1)}%` : "—"],
-          ["Debt / Equity", f.debt_to_equity_pct != null ? `${f.debt_to_equity_pct.toFixed(1)}%` : "—"],
+          ["ROE / ROA", `${f.roe_pct != null ? `${f.roe_pct.toFixed(1)}%` : "—"} / ${f.roa_pct != null ? `${f.roa_pct.toFixed(1)}%` : "—"}`],
+          ["Debt / Equity & P/B", `${f.debt_to_equity_pct != null ? `${f.debt_to_equity_pct.toFixed(1)}%` : "—"} · P/B ${f.price_to_book != null ? `${f.price_to_book.toFixed(2)}x` : "—"}`],
           ["Dividend Yield & Beta", `${f.dividend_yield_pct != null ? `${f.dividend_yield_pct.toFixed(2)}%` : "0.00%"} · Beta ${f.beta != null ? f.beta.toFixed(2) : "—"}`],
         ];
 
     $("inv-fundamentals-grid").innerHTML = fundItems
       .map(([label, val]) => `<div class="fund-item"><span>${escapeHtml(label)}</span><strong>${escapeHtml(val)}</strong></div>`)
       .join("");
-
-    $("inv-adv-metrics-row").innerHTML = `
-      <div class="kpi-card"><div class="kpi-label">Regime Classification</div><div class="kpi-value" style="font-size:15px">${escapeHtml(d.regime_label)}</div><div class="kpi-sub">Point-in-time structural state</div></div>
-      <div class="kpi-card"><div class="kpi-label">Wilder RSI (14)</div><div class="kpi-value" style="font-size:15px">${d.rsi_14.toFixed(1)}</div><div class="kpi-sub">${d.rsi_14 >= 70 ? "Overbought momentum" : d.rsi_14 <= 34 ? "Oversold setup" : "Balanced momentum"}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Fractal Hurst, Kaufman ER &amp; OU</div><div class="kpi-value" style="font-size:15px">H ${(d.hurst_exponent ?? 0.5).toFixed(2)} · ER ${(d.efficiency_ratio ?? 0.35).toFixed(2)} · ${(d.half_life_bars ?? 40).toFixed(0)}B</div><div class="kpi-sub">${(d.hurst_exponent ?? 0.5) >= 0.54 ? "Persistent fractal trend" : (d.hurst_exponent ?? 0.5) <= 0.46 ? "Anti-persistent reversion" : "Balanced efficiency walk"}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Annualized Volatility</div><div class="kpi-value" style="font-size:15px">${d.annualized_volatility_pct.toFixed(1)}%</div><div class="kpi-sub">30-session realized sigma</div></div>
-      <div class="kpi-card"><div class="kpi-label">Price / Sales (TTM / Fwd)</div><div class="kpi-value" style="font-size:15px">${f.price_to_sales != null ? `${f.price_to_sales.toFixed(2)}x` : "—"} / ${f.forward_price_to_sales != null ? `${f.forward_price_to_sales.toFixed(2)}x` : "—"}</div><div class="kpi-sub">Revenue TTM: ${escapeHtml(f.revenue_ttm || "—")}</div></div>
-      <div class="kpi-card"><div class="kpi-label">EPS (Trailing / Forward)</div><div class="kpi-value" style="font-size:15px">${f.trailing_eps != null ? `$${f.trailing_eps.toFixed(2)}` : "—"} &rarr; ${f.forward_eps != null ? `$${f.forward_eps.toFixed(2)}` : "—"}</div><div class="kpi-sub">Consensus earnings trajectory</div></div>
-    `;
 
     $("inv-bull-list").innerHTML = (d.bull_case || []).map((item) => `<li>${escapeHtml(item)}</li>`).join("");
     $("inv-bear-list").innerHTML = (d.bear_risks || []).map((item) => `<li>${escapeHtml(item)}</li>`).join("");
@@ -1194,162 +1999,108 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     aiBriefCtrl?.refresh();
   }
 
-  function renderSecFilingsRows() {
-    const tbody = $("inv-filings-tbody");
-    const metaEl = $("inv-filings-meta");
-    if (!tbody) return;
-    if (!activeFilingsPayload || !Array.isArray(activeFilingsPayload.filings)) {
-      tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">Querying live SEC EDGAR submissions...</td></tr>`;
-      return;
-    }
-    const { symbol, cik, company_name, sic_description, fiscal_year_end, filings } =
-      activeFilingsPayload;
-    if (metaEl) {
-      if (cik) {
-        const fy =
-          fiscal_year_end && fiscal_year_end.length === 4
-            ? ` · FYE ${fiscal_year_end.slice(0, 2)}/${fiscal_year_end.slice(2)}`
-            : "";
-        metaEl.textContent = `${company_name || symbol} · SEC CIK ${cik}${
-          sic_description ? ` · ${sic_description}` : ""
-        }${fy}`;
-      } else {
-        metaEl.textContent = `Direct corporate Form 10-K/10-Q/8-K filings apply to SEC-registered corporate issuers (${symbol} is priced via fund/exchange feed).`;
-      }
-    }
+  function openQuickDrawer(mode) {
+    const drawer = $("inv-quick-action-drawer");
+    const d = state.investorDossier;
+    if (!drawer || !d) return;
+    drawer.hidden = false;
 
-    const filter = state.investorFilingsFilter || "ALL";
-    const filtered = filings.filter((item) => {
-      const fm = String(item.form || "").toUpperCase();
-      if (filter === "PERIODIC") {
-        return fm.startsWith("10-K") || fm.startsWith("10-Q") || fm === "20-F" || fm === "40-F";
-      }
-      if (filter === "EVENTS") return fm.startsWith("8-K") || fm === "6-K";
-      if (filter === "INSIDER") return fm === "4" || fm.startsWith("SC 13") || fm === "DEF 14A";
-      return true;
-    });
-
-    if (!filtered.length) {
-      tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">${
-        cik
-          ? "No recent SEC filings match the selected form filter."
-          : `No corporate SEC 10-K/10-Q submissions indexed for ${escapeHtml(symbol)}.`
-      }</td></tr>`;
-      return;
-    }
-
-    tbody.innerHTML = filtered
-      .map((f) => {
-        const fm = String(f.form || "");
-        const badgeCls =
-          fm.startsWith("10-K") || fm.startsWith("10-Q") || fm === "20-F"
-            ? "badge-pass"
-            : fm.startsWith("8-K")
-            ? "badge-warn"
-            : "";
-        return `
-          <tr>
-            <td><span class="badge ${badgeCls} mono-val">${escapeHtml(fm)}</span></td>
-            <td class="mono-val">${escapeHtml(f.filing_date || "—")}</td>
-            <td class="mono-val">${escapeHtml(f.report_date || "—")}</td>
-            <td>
-              <strong>${escapeHtml(f.category || "SEC Filing")}</strong>
-              ${
-                f.description && f.description !== f.category
-                  ? `<span style="color:var(--text-secondary);margin-left:6px;font-size:11.5px;">${escapeHtml(
-                      f.description
-                    )}</span>`
-                  : ""
-              }
-            </td>
-            <td>
-              <a href="${escapeHtml(safeHttpUrl(f.url))}" target="_blank" rel="noopener noreferrer" class="btn-outline compact" style="display:inline-flex;align-items:center;gap:4px;text-decoration:none;">
-                <span>Open Filing</span>
-                <svg class="icon-13"><use href="#ic-external"></use></svg>
-              </a>
-            </td>
-          </tr>`;
-      })
-      .join("");
-  }
-
-  async function loadPeerAndFilingsContext(d) {
-    const seq = ++contextReqSeq;
-    const sym = d.symbol;
-    if ($("inv-filings-sym")) $("inv-filings-sym").textContent = sym;
-
-    const filingsCard = $("inv-sec-filings-card");
-    const isCrypto = d.security_kind === "Digital Asset";
-    if (filingsCard) {
-      filingsCard.hidden = isCrypto || sym.startsWith("STRESS-");
-    }
-
-    const [peersRes, filingsRes] = await Promise.all([
-      fetchLiveSectorPeers(sym, 5).catch(() => ({ sectorLabel: d.universe, rows: [] })),
-      isCrypto || sym.startsWith("STRESS-")
-        ? Promise.resolve({ symbol: sym, cik: null, filings: [] })
-        : fetchCompanyFilings(sym).catch(() => ({ symbol: sym, cik: null, filings: [] })),
-    ]);
-
-    if (seq !== contextReqSeq || state.symbol !== sym) return;
-
-    if ($("inv-peers-sector-label")) {
-      $("inv-peers-sector-label").textContent = peersRes.sectorLabel || d.universe || "Live Peers";
-    }
-    const peersTbody = $("inv-peers-tbody");
-    if (peersTbody) {
-      const rows = peersRes.rows || [];
-      if (!rows.length) {
-        peersTbody.innerHTML = `<tr><td colspan="10" class="empty-cell">No live sector peers available right now.</td></tr>`;
-      } else {
-        peersTbody.innerHTML = rows
-          .map((r) => {
-            const px = r.isTarget && r.lastPrice == null ? d.last_price : r.lastPrice;
-            const chg = r.isTarget && r.dayChangePct == null ? d.day_change_pct : r.dayChangePct;
-            const chgCls = (chg ?? 0) >= 0 ? "positive" : "negative";
-            const rowStyle = r.isTarget
-              ? 'style="background:rgba(56,189,248,0.09);cursor:pointer;"'
-              : 'style="cursor:pointer;"';
-            return `
-              <tr data-peer-sym="${escapeHtml(r.symbol)}" ${rowStyle}>
-                <td class="mono-val"><strong>${escapeHtml(r.symbol)}</strong>${
-              r.isTarget ? ' <span class="badge badge-pass" style="margin-left:4px;">ACTIVE</span>' : ""
-            }</td>
-                <td>${escapeHtml(r.name || r.symbol)}</td>
-                <td class="num mono-val">${px != null ? fmtPrice(px) : "—"}</td>
-                <td class="num mono-val ${chg != null ? chgCls : ""}">${
-              chg != null ? fmtPct(chg) : "—"
-            }</td>
-                <td class="num mono-val">${escapeHtml(r.marketCap || "—")}</td>
-                <td class="num mono-val">${r.forwardPe != null ? `${r.forwardPe.toFixed(1)}x` : "—"}</td>
-                <td class="num mono-val">${r.roePct != null ? `${r.roePct.toFixed(1)}%` : "—"}</td>
-                <td class="num mono-val">${
-              r.netMarginPct != null ? `${r.netMarginPct.toFixed(1)}%` : "—"
-            }</td>
-                <td class="num mono-val">${
-              r.dividendYieldPct != null ? `${r.dividendYieldPct.toFixed(2)}%` : "—"
-            }</td>
-                <td class="num mono-val">${
-              r.range52wPct != null ? `${r.range52wPct.toFixed(0)}%` : "—"
-            }</td>
-              </tr>`;
-          })
-          .join("");
-
-        peersTbody.querySelectorAll("tr[data-peer-sym]").forEach((tr) => {
-          tr.addEventListener("click", async () => {
-            const peerSym = tr.dataset.peerSym;
-            if (peerSym && peerSym !== state.symbol) {
-              await navigateTo("investor", { symbol: peerSym });
-            }
-          });
+    if (mode === "alert") {
+      const defTarget = (d.last_price * 0.95).toFixed(2);
+      drawer.innerHTML = `
+        <form id="inv-quick-alert-form" style="display:flex;flex-wrap:wrap;align-items:end;gap:10px;">
+          <div>
+            <span class="field-label">ALERT RULE FOR ${escapeHtml(d.symbol)}</span>
+            <select id="qa-cond" class="select-input">
+              <option value="price_below">Price Drops Below ($)</option>
+              <option value="price_above">Price Rises Above ($)</option>
+              <option value="rsi_below">RSI(14) Oversold Below</option>
+              <option value="rsi_above">RSI(14) Overbought Above</option>
+              <option value="pe_below">Forward P/E Below (x)</option>
+              <option value="resistance_break">20D Resistance Breakout</option>
+              <option value="support_break">20D Support Breakdown</option>
+            </select>
+          </div>
+          <div>
+            <span class="field-label">THRESHOLD</span>
+            <input type="number" step="0.01" id="qa-val" class="text-input mono-val" value="${defTarget}" style="width:120px;" />
+          </div>
+          <div style="flex:1;min-width:180px;">
+            <span class="field-label">NOTE (OPTIONAL)</span>
+            <input type="text" id="qa-note" class="text-input" placeholder="e.g. Staged buy zone near support..." maxlength="120" />
+          </div>
+          <button type="submit" class="btn-primary compact">Save Alert</button>
+          <button type="button" class="btn-outline compact" id="qa-cancel">Cancel</button>
+        </form>
+      `;
+      drawer.querySelector("#qa-cancel").addEventListener("click", () => {
+        drawer.hidden = true;
+      });
+      drawer.querySelector("#inv-quick-alert-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const cond = drawer.querySelector("#qa-cond").value;
+        const val = Number(drawer.querySelector("#qa-val").value);
+        const note = (drawer.querySelector("#qa-note").value || "").trim();
+        await persistPriceAlert({
+          symbol: d.symbol,
+          condition_type: cond,
+          threshold_value: Number.isFinite(val) ? val : null,
+          note,
+          is_active: true,
         });
-      }
-    }
-
-    if (!isCrypto && !sym.startsWith("STRESS-")) {
-      activeFilingsPayload = filingsRes;
-      renderSecFilingsRows();
+        evaluateActivePriceAlerts();
+        drawer.hidden = true;
+        showToast(`Saved ${cond.replace("_", " ")} alert for ${d.symbol}`);
+      });
+    } else if (mode === "journal") {
+      drawer.innerHTML = `
+        <form id="inv-quick-journal-form" style="display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:end;">
+            <div>
+              <span class="field-label">ACTION / STANCE (${escapeHtml(d.symbol)} @ ${fmtPrice(d.last_price)})</span>
+              <select id="qj-stance" class="select-input">
+                <option value="buy_thesis">Buy / Accumulate Thesis</option>
+                <option value="hold_review">Hold / Quarterly Review</option>
+                <option value="trim_sell">Trim / Exit Rationale</option>
+                <option value="watchlist_idea">Watchlist Research Note</option>
+              </select>
+            </div>
+            <div>
+              <span class="field-label">TARGET FAIR VALUE ($)</span>
+              <input type="number" step="0.01" id="qj-target" class="text-input mono-val" value="${(
+                activeDcfReport?.fair_value_per_share || d.price_zones?.resistance_level || d.last_price
+              ).toFixed(2)}" style="width:130px;" />
+            </div>
+            <div style="flex:1;min-width:220px;">
+              <span class="field-label">THESIS HEADLINE</span>
+              <input type="text" id="qj-title" class="text-input" placeholder="Why are you buying, watching, or trimming ${escapeHtml(d.symbol)}?" required maxlength="140" />
+            </div>
+          </div>
+          <div style="display:flex;gap:10px;align-items:end;flex-wrap:wrap;">
+            <input type="text" id="qj-body" class="text-input" style="flex:1;" placeholder="Key catalysts, moat durability, or invalidation trigger (auto-snapshots current price, P/E & rating)..." maxlength="400" />
+            <button type="submit" class="btn-primary compact">Save to Decision Journal</button>
+            <button type="button" class="btn-outline compact" id="qj-cancel">Cancel</button>
+          </div>
+        </form>
+      `;
+      drawer.querySelector("#qj-cancel").addEventListener("click", () => {
+        drawer.hidden = true;
+      });
+      drawer.querySelector("#inv-quick-journal-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        await persistJournalEntry({
+          symbol: d.symbol,
+          stance: drawer.querySelector("#qj-stance").value,
+          title: drawer.querySelector("#qj-title").value.trim(),
+          thesis_notes: drawer.querySelector("#qj-body").value.trim(),
+          target_price: Number(drawer.querySelector("#qj-target").value) || null,
+          snapshot_price: d.last_price,
+          snapshot_pe: d.fundamentals?.forward_pe ?? d.fundamentals?.trailing_pe ?? null,
+          snapshot_verdict: d.overall_verdict,
+        });
+        drawer.hidden = true;
+        showToast(`Recorded thesis note for ${d.symbol} @ ${fmtPrice(d.last_price)}`);
+      });
     }
   }
 
@@ -1361,8 +2112,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       aiBriefCtrl = mountAiBriefCard($("inv-ai-brief-slot"), {
         scope: "investor",
         title: "Grounded Equity & Fund Research Synthesis",
-        subtitle:
-          "Every figure is verified directly against live OHLCV technicals, observed fundamentals, and news catalysts",
+        subtitle: "Verified directly against live OHLCV technicals, observed fundamentals, and news catalysts",
         getRawData: () => state.investorDossier,
         followUpChips: [
           "Valuation vs. Sector Peers",
@@ -1375,53 +2125,81 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         if (chart && chartEl.clientWidth > 0 && chartEl.clientHeight > 0) {
           chart.resize(chartEl.clientWidth, chartEl.clientHeight);
         }
+        const cEl = $("tv-inv-compare-chart");
+        if (cmpChart && cEl && cEl.clientWidth > 0 && cEl.clientHeight > 0) {
+          cmpChart.resize(cEl.clientWidth, cEl.clientHeight);
+        }
       };
       window.addEventListener("resize", onResize);
 
+      // Sub-tabs
+      outlet.querySelectorAll("#inv-subtabs .subtab-btn").forEach((btn) => {
+        btn.addEventListener("click", () => switchSubtab(btn.dataset.itab));
+      });
+
+      // Indicators Popover toggle + outside click close
+      $("btn-inv-ind-popover")?.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const pop = $("inv-ind-popover");
+        if (!pop) return;
+        const nextHidden = !pop.hidden;
+        pop.hidden = nextHidden;
+        $("btn-inv-ind-popover")?.setAttribute("aria-expanded", String(!nextHidden));
+      });
+      onDocClick = (ev) => {
+        const pop = $("inv-ind-popover");
+        if (pop && !pop.hidden && !pop.contains(ev.target) && ev.target !== $("btn-inv-ind-popover")) {
+          pop.hidden = true;
+          $("btn-inv-ind-popover")?.setAttribute("aria-expanded", "false");
+        }
+      };
+      document.addEventListener("click", onDocClick);
+
       $("btn-inv-pin-watch").addEventListener("click", () => {
-        toggleWatchlistPin(state.symbol);
-        showToast(
-          state.watchlist.includes(state.symbol)
-            ? `Pinned ${state.symbol} to Watchlist`
-            : `Removed ${state.symbol} from Watchlist`
-        );
+        const changed = toggleWatchlistPin(state.symbol);
+        if (changed) {
+          showToast(
+            state.watchlist.includes(state.symbol)
+              ? `Pinned ${state.symbol} to Watchlist`
+              : `Removed ${state.symbol} from Watchlist`
+          );
+        }
       });
       $("btn-inv-add-portfolio").addEventListener("click", () => {
-        addSymbolToPortfolio(state.symbol);
-        showToast(`Added ${state.symbol} to Portfolio basket`);
+        const res = addSymbolToPortfolio(state.symbol);
+        if (res.status === "duplicate") showToast(`${state.symbol} is already in Portfolio Studio`);
+        else if (res.status === "evicted")
+          showToast(`Added ${state.symbol} to Portfolio Studio (replaced ${res.evicted})`);
+        else if (res.status === "added") showToast(`Added ${state.symbol} to Portfolio Studio`);
       });
-      $("btn-inv-open-masters").addEventListener("click", () => navigateTo("institutions"));
-      $("btn-inv-open-quant").addEventListener("click", async () => {
-        await setExperienceMode("quant", { navigateIfHidden: false });
-        await navigateTo("terminal", { symbol: state.symbol });
-      });
-      $("btn-inv-adv-to-quant").addEventListener("click", async () => {
+      $("btn-inv-quick-alert")?.addEventListener("click", () => openQuickDrawer("alert"));
+      $("btn-inv-quick-journal")?.addEventListener("click", () => openQuickDrawer("journal"));
+      $("btn-inv-print")?.addEventListener("click", () => window.print());
+      $("btn-inv-open-quant")?.addEventListener("click", async () => {
         await setExperienceMode("quant", { navigateIfHidden: false });
         await navigateTo("terminal", { symbol: state.symbol });
       });
 
-      outlet.querySelectorAll("#inv-pane-toggles .seg-item").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const key = btn.dataset.ipane;
+      outlet.querySelectorAll("#inv-pane-toggles input[data-ipane]").forEach((inp) => {
+        inp.addEventListener("change", () => {
+          const key = inp.dataset.ipane;
+          const on = Boolean(inp.checked);
           if (key === "trends") {
-            state.investorShowTrends = !state.investorShowTrends;
-            btn.classList.toggle("active", state.investorShowTrends);
-            ema20Series?.applyOptions({ visible: state.investorShowTrends });
-            sma50?.applyOptions({ visible: state.investorShowTrends });
-            sma120?.applyOptions({ visible: state.investorShowTrends });
+            state.investorShowTrends = on;
+            ema20Series?.applyOptions({ visible: on });
+            sma50?.applyOptions({ visible: on });
+            sma120?.applyOptions({ visible: on });
             return;
           }
           if (key === "bollinger") {
-            state.investorPanes.bollinger = !state.investorPanes.bollinger;
+            state.investorPanes.bollinger = on;
             saveJsonStorage("oxide_inv_panes_v1", state.investorPanes);
-            btn.classList.toggle("active", state.investorPanes.bollinger);
-            bbUpperSeries?.applyOptions({ visible: state.investorPanes.bollinger });
-            bbLowerSeries?.applyOptions({ visible: state.investorPanes.bollinger });
+            bbUpperSeries?.applyOptions({ visible: on });
+            bbLowerSeries?.applyOptions({ visible: on });
             return;
           }
-          state.investorPanes[key] = !state.investorPanes[key];
+          state.investorPanes[key] = on;
           saveJsonStorage("oxide_inv_panes_v1", state.investorPanes);
-          btn.classList.toggle("active", Boolean(state.investorPanes[key]));
           buildInvestorChart();
           if (state.investorDossier) populateChart(state.investorDossier);
           requestAnimationFrame(onResize);
@@ -1455,14 +2233,85 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         btn.addEventListener("click", () => applyChartRange(btn.dataset.irange));
       });
 
+      // XBRL period toggle + DCF live sliders
+      outlet.querySelectorAll("#inv-xbrl-period-toggle .seg-item").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          xbrlPeriodMode = btn.dataset.xperiod || "annual";
+          outlet
+            .querySelectorAll("#inv-xbrl-period-toggle .seg-item")
+            .forEach((b) => b.classList.toggle("active", b === btn));
+          renderXbrlTable();
+        });
+      });
+
+      for (const id of ["in-dcf-wacc", "in-dcf-growth", "in-dcf-term", "in-dcf-mos"]) {
+        $(id)?.addEventListener("input", () => recomputeDcf());
+      }
+
+      $("btn-dcf-save")?.addEventListener("click", async () => {
+        if (!activeDcfReport) {
+          showToast("Load a corporate equity with SEC XBRL Free Cash Flow first");
+          return;
+        }
+        const snap = await persistSavedValuation({
+          symbol: activeDcfReport.symbol,
+          fair_value: activeDcfReport.fair_value_per_share,
+          spot_price: activeDcfReport.current_price,
+          upside_pct: activeDcfReport.upside_downside_pct,
+          implied_cagr_pct: activeDcfReport.reverse_dcf_implied_cagr_pct,
+          wacc_pct: Number($("in-dcf-wacc")?.value || 9.0),
+          fcf_growth_pct: Number($("in-dcf-growth")?.value || 10.0),
+          terminal_growth_pct: Number($("in-dcf-term")?.value || 2.75),
+        });
+        showToast(`Saved DCF valuation (${fmtPrice(snap.fair_value)}) for ${snap.symbol}`);
+      });
+
+      // Comparator events
+      const runCustomCompare = () => {
+        const raw = ($("input-cmp-add")?.value || "").trim().toUpperCase();
+        const extra = raw
+          .split(/[\s,;]+/)
+          .map((s) => s.trim())
+          .filter((s) => /^[A-Z0-9.\-]{1,12}$/.test(s));
+        const syms = Array.from(new Set([state.symbol, ...extra])).slice(0, 5);
+        ensureCompareLoaded(syms.length >= 2 ? syms : null);
+      };
+      $("btn-cmp-run")?.addEventListener("click", runCustomCompare);
+      $("input-cmp-add")?.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          runCustomCompare();
+        }
+      });
+      outlet.querySelectorAll("#inv-cmp-horizon .seg-item").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          cmpHorizon = Number(btn.dataset.chz) || 1260;
+          outlet
+            .querySelectorAll("#inv-cmp-horizon .seg-item")
+            .forEach((b) => b.classList.toggle("active", b === btn));
+          ensureCompareLoaded(cmpSymbols.length >= 2 ? cmpSymbols : null);
+        });
+      });
+
+      // Peer table sorting
+      outlet.querySelectorAll("th.sortable-col[data-pcol]").forEach((th) => {
+        th.addEventListener("click", () => {
+          const col = th.dataset.pcol;
+          if (peerSortCol === col) peerSortDir = peerSortDir === "desc" ? "asc" : "desc";
+          else {
+            peerSortCol = col;
+            peerSortDir = col === "forwardPe" ? "asc" : "desc";
+          }
+          renderPeerTable();
+        });
+      });
+
       outlet.querySelectorAll("#inv-filings-filter .seg-item").forEach((btn) => {
         btn.addEventListener("click", () => {
           state.investorFilingsFilter = btn.dataset.ffilter || "ALL";
           outlet
             .querySelectorAll("#inv-filings-filter .seg-item")
-            .forEach((b) =>
-              b.classList.toggle("active", b.dataset.ffilter === state.investorFilingsFilter)
-            );
+            .forEach((b) => b.classList.toggle("active", b.dataset.ffilter === state.investorFilingsFilter));
           renderSecFilingsRows();
         });
       });
@@ -1473,14 +2322,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           populateChart(state.investorDossier);
         }
         if (topic === "watchlist" && $("inv-pin-label")) {
-          $("inv-pin-label").textContent = state.watchlist.includes(state.symbol)
-            ? "Pinned in Watchlist"
-            : "Pin to Watchlist";
-        }
-        if (topic === "experience_mode") {
-          const adv = state.experienceMode !== "investor";
-          if ($("inv-advanced-strip")) $("inv-advanced-strip").hidden = !adv;
-          if ($("btn-inv-open-quant")) $("btn-inv-open-quant").hidden = !adv;
+          $("inv-pin-label").textContent = state.watchlist.includes(state.symbol) ? "Pinned" : "Pin Watchlist";
         }
       });
 
@@ -1489,19 +2331,30 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       } else {
         try {
           const d = await executeInvestorDossier();
-          renderDossier(d);
+          if (d) renderDossier(d);
         } catch (err) {
           if ($("inv-headline-thesis")) {
-            $("inv-headline-thesis").textContent = `Research load error: ${err.message || err}`;
+            $("inv-headline-thesis").textContent = `Research load error: ${err?.message || err}`;
           }
+          showToast(`Dossier error: ${err?.message || err}`);
         }
       }
       requestAnimationFrame(onResize);
     },
 
     async onSymbolChange() {
-      const d = await executeInvestorDossier();
-      renderDossier(d);
+      activeXbrlPayload = null;
+      activeInsiderPayload = null;
+      activeRev13fPayload = null;
+      activeDcfReport = null;
+      cmpSymbols = [];
+      if ($("inv-quick-action-drawer")) $("inv-quick-action-drawer").hidden = true;
+      try {
+        const d = await executeInvestorDossier();
+        if (d) renderDossier(d);
+      } catch (err) {
+        showToast(`Failed to load ${state.symbol}: ${err?.message || err}`);
+      }
     },
 
     unmount() {
@@ -1510,9 +2363,14 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       if (detachDragZoom) detachDragZoom();
       if (unsubStore) unsubStore();
       if (onResize) window.removeEventListener("resize", onResize);
+      if (onDocClick) document.removeEventListener("click", onDocClick);
       if (chart) {
         chart.remove();
         chart = null;
+      }
+      if (cmpChart) {
+        cmpChart.remove();
+        cmpChart = null;
       }
     },
   };

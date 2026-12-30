@@ -1,72 +1,68 @@
 import { APP_BASE, notifyStore, state } from "./store.js";
 import { $ } from "./utils/format.js";
 
-const ASSET_VER = "?v=5.1.2";
+const ASSET_VER = "?v=6.0.0";
+
+const QUANT_ROUTES = new Set(["terminal", "research", "broker", "audit"]);
 
 const ROUTE_TABLE = {
+  home: {
+    title: "Morning Market Pulse & Command Center",
+    hasSymbolParam: false,
+    loader: () => import(`./pages/homePage.js${ASSET_VER}`),
+  },
   investor: {
     title: "Ticker Research Dossier",
-    allowedModes: ["investor", "advanced"],
     hasSymbolParam: true,
     loader: () => import(`./pages/investorPage.js${ASSET_VER}`),
   },
   institutions: {
     title: "Live SEC 13F Filings & Factor Disciplines",
-    allowedModes: ["investor", "advanced"],
     hasSymbolParam: false,
     loader: () => import(`./pages/institutionsPage.js${ASSET_VER}`),
   },
   ideas: {
     title: "Live Market Ideas",
-    allowedModes: ["investor", "advanced"],
     hasSymbolParam: false,
     loader: () => import(`./pages/ideasPage.js${ASSET_VER}`),
   },
   screener: {
     title: "Cross-Sectional Factor Screener",
-    allowedModes: ["advanced", "quant"],
     hasSymbolParam: false,
     loader: () => import(`./pages/screenerPage.js${ASSET_VER}`),
   },
   portfolio: {
-    title: "Multi-Asset Markowitz Portfolio Studio",
-    allowedModes: ["advanced", "quant"],
+    title: "Portfolio Holdings, Markowitz Optimizer & DRIP Studio",
     hasSymbolParam: false,
     loader: () => import(`./pages/portfolioPage.js${ASSET_VER}`),
   },
   terminal: {
     title: "Causal T+1 Quant Terminal",
-    allowedModes: ["quant"],
     hasSymbolParam: true,
     loader: () => import(`./pages/terminalPage.js${ASSET_VER}`),
   },
   research: {
     title: "Walk-Forward Optimizer & Friction Attribution",
-    allowedModes: ["quant"],
     hasSymbolParam: false,
     loader: () => import(`./pages/researchPage.js${ASSET_VER}`),
   },
   broker: {
     title: "Forward Paper Execution Desk",
-    allowedModes: ["quant"],
     hasSymbolParam: false,
     loader: () => import(`./pages/brokerPage.js${ASSET_VER}`),
   },
   workspace: {
-    title: "Cloud Workspace & Watchlists",
-    allowedModes: ["investor", "advanced", "quant"],
+    title: "Workspace, Alerts, Journal & Watchlists",
     hasSymbolParam: false,
     loader: () => import(`./pages/workspacePage.js${ASSET_VER}`),
   },
   audit: {
-    title: "16-Check Quantitative Invariant Audit",
-    allowedModes: ["quant"],
+    title: "Quantitative Invariant Audit",
     hasSymbolParam: false,
     loader: () => import(`./pages/auditPage.js${ASSET_VER}`),
   },
   auth: {
     title: "Account Profile & Sign-In",
-    allowedModes: ["investor", "advanced", "quant"],
     hasSymbolParam: false,
     loader: () => import(`./pages/authPage.js${ASSET_VER}`),
   },
@@ -78,6 +74,9 @@ let navGeneration = 0;
 
 export function buildRouteHref(route, symbolOverride = null) {
   const canonical = route === "masters" ? "institutions" : route;
+  if (canonical === "home") {
+    return `${APP_BASE}/`;
+  }
   const def = ROUTE_TABLE[canonical];
   const rawSym = (symbolOverride || state.symbol || "").trim().toUpperCase();
   if (def?.hasSymbolParam) {
@@ -106,9 +105,9 @@ export function parseWindowLocation() {
   const clean = path.replace(/^\/+|\/+$/g, "");
   if (!clean) {
     return {
-      route: state.experienceMode === "quant" ? "terminal" : "investor",
+      route: "home",
       symbol: null,
-      explicitUrl: false,
+      explicitUrl: true,
     };
   }
 
@@ -131,7 +130,7 @@ export function parseWindowLocation() {
   }
 
   return {
-    route: state.experienceMode === "quant" ? "terminal" : "investor",
+    route: "home",
     symbol: null,
     explicitUrl: false,
   };
@@ -139,55 +138,56 @@ export function parseWindowLocation() {
 
 export function syncExperienceModeChrome() {
   const mode = state.experienceMode;
+  const quantOpen = Boolean(state.quantLabExpanded || mode === "quant");
   document.body.setAttribute("data-exp-mode", mode);
   localStorage.setItem("oxide_exp_mode_v4", mode);
+  localStorage.setItem("oxide_quant_lab_open_v6", quantOpen ? "1" : "0");
 
-  $("btn-mode-investor")?.classList.toggle("active", mode === "investor" || mode === "advanced");
-  const advBtn = $("btn-toggle-advanced");
-  if (advBtn) {
-    const isAdv = mode === "advanced";
-    advBtn.classList.toggle("on", isAdv);
-    advBtn.setAttribute("aria-pressed", String(isAdv));
+  const qBtn = $("btn-toggle-quant-lab");
+  if (qBtn) {
+    qBtn.classList.toggle("active", quantOpen);
+    qBtn.setAttribute("aria-pressed", String(quantOpen));
   }
-  $("btn-mode-quant")?.classList.toggle("active", mode === "quant");
 
-  document.querySelectorAll("#primary-hub-nav .nav-tab[data-hub-vis]").forEach((tab) => {
-    const allowed = (tab.dataset.hubVis || "").split(",");
-    tab.hidden = !allowed.includes(mode);
+  const div = $("nav-quant-divider");
+  if (div) div.hidden = !quantOpen;
+
+  document.querySelectorAll("#primary-hub-nav .nav-tab[data-quant-tab]").forEach((tab) => {
+    tab.hidden = !quantOpen;
   });
 
-  const regChip = $("header-regime-chip");
-  if (regChip) regChip.hidden = mode === "investor";
-
-  const homeHref =
-    mode === "quant"
-      ? buildRouteHref("terminal", state.symbol)
-      : buildRouteHref("investor", state.symbol);
-  $("brand-home-link")?.setAttribute("href", homeHref);
+  $("brand-home-link")?.setAttribute("href", buildRouteHref("home"));
+  $("nav-link-home")?.setAttribute("href", buildRouteHref("home"));
   $("nav-link-investor")?.setAttribute("href", buildRouteHref("investor", state.symbol));
   $("nav-link-terminal")?.setAttribute("href", buildRouteHref("terminal", state.symbol));
 }
 
 export async function setExperienceMode(nextMode, options = {}) {
-  const { navigateIfHidden = true } = options;
+  const { navigateIfHidden = false } = options;
   state.experienceMode = nextMode;
+  if (nextMode === "quant") {
+    state.quantLabExpanded = true;
+  }
   syncExperienceModeChrome();
   notifyStore("experience_mode");
 
-  if (navigateIfHidden) {
-    const def = ROUTE_TABLE[state.activeRoute];
-    if (def && !def.allowedModes.includes(nextMode)) {
-      const fallbackRoute = nextMode === "quant" ? "terminal" : "investor";
-      await navigateTo(fallbackRoute, { symbol: state.symbol });
-    }
+  if (navigateIfHidden && nextMode === "quant" && !QUANT_ROUTES.has(state.activeRoute)) {
+    await navigateTo("terminal", { symbol: state.symbol });
   }
 }
 
 export async function navigateTo(rawRoute, options = {}) {
   const route = rawRoute === "masters" ? "institutions" : rawRoute;
-  const def = ROUTE_TABLE[route] || ROUTE_TABLE.investor;
+  const def = ROUTE_TABLE[route] || ROUTE_TABLE.home;
   const { symbol = null, pushHistory = true } = options;
   const gen = ++navGeneration;
+
+  // Close mobile nav menu after selecting any route
+  const navEl = $("primary-hub-nav");
+  if (navEl?.classList.contains("mobile-open")) {
+    navEl.classList.remove("mobile-open");
+    $("btn-mobile-nav-toggle")?.setAttribute("aria-expanded", "false");
+  }
 
   let symbolChanged = false;
   if (symbol && symbol.toUpperCase() !== state.symbol) {
@@ -198,14 +198,11 @@ export async function navigateTo(rawRoute, options = {}) {
     notifyStore("symbol");
   }
 
-  if (!def.allowedModes.includes(state.experienceMode)) {
-    if (def.allowedModes.includes("advanced") && state.experienceMode === "investor") {
-      state.experienceMode = "advanced";
-    } else if (def.allowedModes.includes("quant")) {
-      state.experienceMode = "quant";
-    } else {
-      state.experienceMode = "investor";
-    }
+  if (QUANT_ROUTES.has(route)) {
+    state.quantLabExpanded = true;
+    state.experienceMode = "quant";
+  } else if (route === "screener" || route === "portfolio") {
+    if (state.experienceMode === "investor") state.experienceMode = "advanced";
   }
 
   state.activeRoute = route;
@@ -231,7 +228,6 @@ export async function navigateTo(rawRoute, options = {}) {
   const outlet = $("route-outlet");
   if (!outlet) return;
 
-  // If already mounted on the same route and only symbol changed, let the controller update smoothly
   if (activeRouteKey === route && activeController) {
     if (symbolChanged && typeof activeController.onSymbolChange === "function") {
       try {
@@ -241,7 +237,6 @@ export async function navigateTo(rawRoute, options = {}) {
     return;
   }
 
-  // Unmount previous route page cleanly (destroying its chart instances & listeners)
   if (activeController && typeof activeController.unmount === "function") {
     try {
       activeController.unmount();
@@ -249,7 +244,7 @@ export async function navigateTo(rawRoute, options = {}) {
   }
   activeController = null;
   activeRouteKey = null;
-  outlet.innerHTML = `<div class="surface-card"><div class="empty-cell">Loading ${def.title}...</div></div>`;
+  outlet.innerHTML = `<div class="surface-card" style="padding:18px;display:flex;flex-direction:column;gap:10px;"><span class="skeleton-bar" style="width:35%;height:16px"></span><span class="skeleton-bar" style="width:72%"></span><span class="skeleton-bar" style="width:55%"></span></div>`;
 
   try {
     const mod = await def.loader();
@@ -278,7 +273,6 @@ export async function navigateTo(rawRoute, options = {}) {
 }
 
 export function initRouterEvents() {
-  // Global link delegation for any <a data-route="..."> across shell and lazy pages
   document.addEventListener("click", (e) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
     const link = e.target.closest("[data-route]");

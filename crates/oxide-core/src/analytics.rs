@@ -735,6 +735,7 @@ mod tests {
             bars_held: 1,
             entry_reason: String::new(),
             exit_reason: String::new(),
+            is_short: false,
         };
         let trades = vec![make_trade(1, 5_000.0), make_trade(2, 7_500.0)];
         let report = run_monte_carlo_bootstrap(10_000.0, &trades, 100);

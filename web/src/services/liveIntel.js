@@ -427,6 +427,252 @@ export async function fetchLiveSectorPeers(symbol, maxPeers = 5) {
   return payload;
 }
 
+export async function fetchMarketPulse(force = false) {
+  if (
+    !force &&
+    state.marketPulse &&
+    state.marketPulseFetchedAt &&
+    Date.now() - state.marketPulseFetchedAt < 60_000
+  ) {
+    return state.marketPulse;
+  }
+
+  if (state.runtimeMode === "server" || state.isCloudflareEdge) {
+    try {
+      const resp = await fetch(`${ASSET_PREFIX}api/market-pulse`);
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data && (data.benchmarks?.length || data.yield_curve?.length)) {
+          state.marketPulse = data;
+          state.marketPulseFetchedAt = Date.now();
+          if (Number.isFinite(data.risk_free_rate_pct)) {
+            state.liveRiskFreeRatePct = data.risk_free_rate_pct;
+          }
+          notifyStore("market_pulse");
+          return data;
+        }
+      }
+    } catch (_) {}
+  }
+
+  // Direct public fallback for browser-only WASM mode
+  try {
+    const syms = ".SPX|.IXIC|.RUT|.VIX|.DXY|@GC.1|@CL.1|BTC.CM=|ETH.CM=|US1M|US3M|US6M|US1Y|US2Y|US5Y|US10Y|US30Y";
+    const resp = await fetch(
+      `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
+        syms
+      )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json`
+    );
+    if (resp.ok) {
+      const json = await resp.json();
+      const rawFq = json?.FormattedQuoteResult?.FormattedQuote;
+      const list = Array.isArray(rawFq) ? rawFq : rawFq ? [rawFq] : [];
+      const bySym = new Map(list.map((q) => [String(q?.symbol || "").toUpperCase(), q]));
+      const benchDefs = [
+        [".SPX", "S&P 500", "SPY", "index"],
+        [".IXIC", "Nasdaq Composite", "QQQ", "index"],
+        [".RUT", "Russell 2000", "IWM", "index"],
+        [".VIX", "CBOE VIX", "VIXY", "vol"],
+        [".DXY", "US Dollar Index", "UUP", "fx"],
+        ["@GC.1", "Gold Futures", "GLD", "commodity"],
+        ["@CL.1", "WTI Crude Oil", "USO", "commodity"],
+        ["BTC.CM=", "Bitcoin Spot", "BTC-USD", "crypto"],
+        ["ETH.CM=", "Ethereum Spot", "ETH-USD", "crypto"],
+      ];
+      const benchmarks = benchDefs
+        .map(([cnbc, label, inspect_symbol, kind]) => {
+          const q = bySym.get(cnbc);
+          return {
+            symbol: cnbc,
+            inspect_symbol,
+            label,
+            kind,
+            last: parseCleanFloat(q?.last),
+            change_pct: parseCleanFloat(q?.change_pct),
+            market_status: parseCleanString(q?.curmktstatus),
+          };
+        })
+        .filter((b) => b.last != null);
+      const tenors = ["1M", "3M", "6M", "1Y", "2Y", "5Y", "10Y", "30Y"];
+      const yield_curve = tenors
+        .map((tenor) => {
+          const q = bySym.get(`US${tenor}`);
+          return {
+            tenor,
+            symbol: `US${tenor}`,
+            yield_pct: parseCleanFloat(q?.last),
+            change_pct: parseCleanFloat(q?.change_pct),
+          };
+        })
+        .filter((t) => t.yield_pct != null);
+      const y2 = yield_curve.find((t) => t.tenor === "2Y")?.yield_pct ?? null;
+      const y10 = yield_curve.find((t) => t.tenor === "10Y")?.yield_pct ?? null;
+      const y3m = yield_curve.find((t) => t.tenor === "3M")?.yield_pct ?? null;
+      const data = {
+        fetched_at: new Date().toISOString(),
+        market_status: parseCleanString(bySym.get(".SPX")?.curmktstatus) || "CLOSED",
+        risk_free_rate_pct: y3m ?? y10 ?? 4.25,
+        spread_10y_2y_bps: y10 != null && y2 != null ? Math.round((y10 - y2) * 100) : null,
+        yield_curve,
+        benchmarks,
+        sectors: [],
+      };
+      state.marketPulse = data;
+      state.marketPulseFetchedAt = Date.now();
+      state.liveRiskFreeRatePct = data.risk_free_rate_pct;
+      notifyStore("market_pulse");
+      return data;
+    }
+  } catch (_) {}
+  return null;
+}
+
+export async function fetchWatchlistQuotes(symbols, includeSparklines = false) {
+  const unique = Array.from(
+    new Set(
+      (symbols || [])
+        .map((s) => String(s || "").trim().toUpperCase())
+        .filter((s) => s && !s.startsWith("STRESS-"))
+    )
+  ).slice(0, 25);
+  if (!unique.length) return [];
+
+  if (state.runtimeMode === "server" || state.isCloudflareEdge) {
+    try {
+      const resp = await fetch(`${ASSET_PREFIX}api/watchlist-quotes`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbols: unique, include_sparklines: includeSparklines }),
+      });
+      if (resp.ok) {
+        const json = await resp.json();
+        const quotes = Array.isArray(json.quotes) ? json.quotes : [];
+        for (const q of quotes) {
+          if (q?.symbol) state.watchlistQuotes.set(q.symbol, q);
+        }
+        if (json.market_status) state.marketStatus = json.market_status;
+        notifyStore("watchlist_quotes");
+        return quotes;
+      }
+    } catch (_) {}
+  }
+
+  // Fallback direct batch CNBC quote in local WASM mode
+  const aliasToOrig = new Map();
+  const cnbcSyms = [];
+  for (const sym of unique) {
+    const cSym = isCryptoSymbol(sym)
+      ? toCoinMetricsCnbcSymbol(sym)
+      : normalizeCnbcEquitySymbol(sym);
+    if (!aliasToOrig.has(cSym)) {
+      aliasToOrig.set(cSym, []);
+      cnbcSyms.push(cSym);
+    }
+    aliasToOrig.get(cSym).push(sym);
+  }
+  const quotes = [];
+  try {
+    const resp = await fetch(
+      `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
+        cnbcSyms.join("|")
+      )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1`
+    );
+    if (resp.ok) {
+      const json = await resp.json();
+      const rawFq = json?.FormattedQuoteResult?.FormattedQuote;
+      const list = Array.isArray(rawFq) ? rawFq : rawFq ? [rawFq] : [];
+      for (const q of list) {
+        const qSym = String(q?.symbol || "").trim().toUpperCase();
+        const ev = q?.EventData || {};
+        const ext = q?.ExtendedMktQuote || {};
+        for (const orig of aliasToOrig.get(qSym) || []) {
+          const item = {
+            symbol: orig,
+            name: parseCleanString(q?.name) || orig,
+            last: parseCleanFloat(q?.last),
+            change_pct: parseCleanFloat(q?.change_pct),
+            market_status: parseCleanString(q?.curmktstatus),
+            extended_last: parseCleanFloat(ext?.last),
+            extended_change_pct: parseCleanFloat(ext?.change_pct),
+            extended_type: parseCleanString(ext?.type),
+            forward_pe: parseCleanFloat(q?.fpe) ?? parseCleanFloat(q?.pe),
+            dividend_yield_pct: parseCleanFloat(q?.dividendyield),
+            dividend_per_share: parseCleanFloat(q?.dividend),
+            market_cap_view: parseCleanString(q?.mktcapView) || parseCleanString(q?.mktcap),
+            next_earnings_date: parseCleanString(ev?.next_earnings_date),
+            div_ex_date: parseCleanString(ev?.div_ex_date),
+            sparkline: null,
+          };
+          state.watchlistQuotes.set(orig, item);
+          quotes.push(item);
+        }
+      }
+      notifyStore("watchlist_quotes");
+    }
+  } catch (_) {}
+  return quotes;
+}
+
+export async function fetchXbrlFinancials(symbol) {
+  const upper = String(symbol || "").trim().toUpperCase();
+  if (!upper || upper.startsWith("STRESS-") || isCryptoSymbol(upper)) return null;
+  const cached = state.xbrlCache.get(upper);
+  if (cached && Date.now() - cached.ts < 15 * 60_000) return cached.data;
+  try {
+    const resp = await fetch(buildIntelUrl(`action=xbrl_financials&symbol=${encodeURIComponent(upper)}`));
+    if (resp.ok) {
+      recordEdgeCacheHeader(resp);
+      const data = await resp.json();
+      if (data && !data.error) {
+        state.xbrlCache.set(upper, { ts: Date.now(), data });
+        return data;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
+export async function fetchInsiderFlow(symbol) {
+  const upper = String(symbol || "").trim().toUpperCase();
+  if (!upper || upper.startsWith("STRESS-") || isCryptoSymbol(upper)) return null;
+  const cached = state.insiderFlowCache.get(upper);
+  if (cached && Date.now() - cached.ts < 15 * 60_000) return cached.data;
+  try {
+    const resp = await fetch(buildIntelUrl(`action=insider_flow&symbol=${encodeURIComponent(upper)}`));
+    if (resp.ok) {
+      recordEdgeCacheHeader(resp);
+      const data = await resp.json();
+      if (data && !data.error) {
+        state.insiderFlowCache.set(upper, { ts: Date.now(), data });
+        return data;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
+export async function fetchReverse13fHolders(symbol, companyName = "") {
+  const upper = String(symbol || "").trim().toUpperCase();
+  if (!upper || upper.startsWith("STRESS-") || isCryptoSymbol(upper)) return null;
+  const cached = state.reverse13fCache.get(upper);
+  if (cached && Date.now() - cached.ts < 15 * 60_000) return cached.data;
+  try {
+    const qs = `action=reverse_13f&symbol=${encodeURIComponent(upper)}${
+      companyName ? `&q=${encodeURIComponent(companyName)}` : ""
+    }`;
+    const resp = await fetch(buildIntelUrl(qs));
+    if (resp.ok) {
+      recordEdgeCacheHeader(resp);
+      const data = await resp.json();
+      if (data && !data.error) {
+        state.reverse13fCache.set(upper, { ts: Date.now(), data });
+        return data;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
 function mapWasmQuoteToSnap(upper, q) {
   const ev = q?.EventData || {};
   return {

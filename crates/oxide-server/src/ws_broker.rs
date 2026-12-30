@@ -38,6 +38,8 @@ pub struct LiveControlRequest {
     pub cloud_cash: Option<f64>,
     pub cloud_open_position: Option<OpenPosition>,
     pub cloud_trades: Option<Vec<TradeRecord>>,
+    pub manual_side: Option<String>,
+    pub manual_notional_usd: Option<f64>,
 }
 
 fn extract_desk_id(query: &DeskQuery, headers: &HeaderMap, body_desk: Option<&str>) -> String {
@@ -88,6 +90,17 @@ pub async fn apply_desk_control(
             } else {
                 let mut guard = desk.broker.write().await;
                 guard.step_simulated(true);
+            }
+        }
+        "manual_order" => {
+            let mut guard = desk.broker.write().await;
+            let side = req.manual_side.as_deref().unwrap_or("buy");
+            let notional = req.manual_notional_usd.unwrap_or(2000.0);
+            if !guard.place_manual_order(side, notional) {
+                guard.push_log(
+                    "info",
+                    format!("Manual {side} order skipped (position or cash check)"),
+                );
             }
         }
         "flatten" => {

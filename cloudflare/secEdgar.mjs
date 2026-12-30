@@ -1530,6 +1530,55 @@ export async function fetchEdgeInstitution13F(env, rawCik, topLimit = 25) {
   };
 }
 
+const SEC_8K_ITEM_LABELS = {
+  "1.01": "Material Definitive Agreement",
+  "1.02": "Termination of Material Agreement",
+  "1.03": "Bankruptcy / Receivership",
+  "1.05": "Cybersecurity Incident",
+  "2.01": "Acquisition / Disposition",
+  "2.02": "Earnings / Results of Operations",
+  "2.03": "Direct Financial Obligation",
+  "2.05": "Exit / Restructuring Costs",
+  "2.06": "Material Asset Impairment",
+  "3.01": "Delisting / Listing Notice",
+  "3.02": "Unregistered Equity Sales",
+  "4.01": "Change in Certifying Accountant",
+  "4.02": "Non-Reliance / Restatement Alert",
+  "5.01": "Change in Control",
+  "5.02": "Executive / Director Change",
+  "5.03": "Charter / Bylaw Amendment",
+  "5.07": "Shareholder Vote Results",
+  "7.01": "Regulation FD Disclosure",
+  "8.01": "Other Material Event",
+  "9.01": "Financial Statements & Exhibits",
+};
+
+function decode8kItems(itemsRaw) {
+  const arr = Array.isArray(itemsRaw)
+    ? itemsRaw.map((x) => String(x || "").trim()).filter(Boolean)
+    : String(itemsRaw || "")
+        .split(/[,\s]+/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+  const labels = [];
+  let isAlert = false;
+  for (const code of arr) {
+    if (code === "9.01" && arr.length > 1) continue;
+    if (
+      code === "4.01" ||
+      code === "4.02" ||
+      code === "1.03" ||
+      code === "1.05" ||
+      code === "2.06" ||
+      code === "5.02"
+    ) {
+      isAlert = true;
+    }
+    labels.push(SEC_8K_ITEM_LABELS[code] ? `${code} ${SEC_8K_ITEM_LABELS[code]}` : `Item ${code}`);
+  }
+  return { labels, isAlert };
+}
+
 export async function fetchEdgeCompanyFilings(env, rawSymbolOrCik) {
   const query = String(rawSymbolOrCik || "").trim().toUpperCase();
   if (!query || query.startsWith("STRESS-") || query.endsWith("-USD")) {
@@ -1599,10 +1648,9 @@ export async function fetchEdgeCompanyFilings(env, rawSymbolOrCik) {
   const filings = [];
   let form4Count = 0;
 
-  for (let i = 0; i < forms.length && filings.length < 14; i++) {
+  for (let i = 0; i < forms.length && filings.length < 16; i++) {
     const form = String(forms[i] || "").trim();
     if (!materialForms.has(form)) continue;
-    // Cap Form 4 insider rows at 4 so 10-K / 10-Q / 8-K disclosures are never crowded out
     if (form === "4") {
       if (form4Count >= 4) continue;
       form4Count++;
@@ -1610,9 +1658,7 @@ export async function fetchEdgeCompanyFilings(env, rawSymbolOrCik) {
     const acc = String(accessions[i] || "");
     const accNoDash = acc.replace(/-/g, "");
     const primDoc = String(primaryDocs[i] || "");
-    const rawItems = Array.isArray(itemsArr[i])
-      ? itemsArr[i].join(", ")
-      : String(itemsArr[i] || "");
+    const decoded = decode8kItems(itemsArr[i]);
     const desc = String(primaryDescs[i] || "").trim();
 
     const category =
@@ -1621,7 +1667,9 @@ export async function fetchEdgeCompanyFilings(env, rawSymbolOrCik) {
         : form.startsWith("10-Q")
         ? "Quarterly Report"
         : form.startsWith("8-K") || form === "6-K"
-        ? `Current Material Event${rawItems ? ` (Items ${rawItems})` : ""}`
+        ? decoded.labels.length
+          ? decoded.labels.join(" · ")
+          : "Current Material Event"
         : form === "4"
         ? "Insider Ownership Change"
         : form.startsWith("SC 13")
@@ -1637,6 +1685,8 @@ export async function fetchEdgeCompanyFilings(env, rawSymbolOrCik) {
     filings.push({
       form,
       category,
+      is_material_alert: form.startsWith("8-K") && decoded.isAlert,
+      decoded_items: decoded.labels,
       filing_date: String(filingDates[i] || ""),
       report_date: String(reportDates[i] || ""),
       accession_number: acc,

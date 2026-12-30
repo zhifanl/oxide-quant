@@ -16,7 +16,7 @@ export default defineConfig(({ isPreview }) => ({
       ? []
       : [
           triggers.scheduled({
-            schedule: "*/5 * * * *",
+            schedule: "*/15 * * * *",
           }),
         ],
     exports: {

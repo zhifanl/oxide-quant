@@ -95,6 +95,12 @@ pub struct PortfolioStressScenario {
     pub estimated_return_shock_pct: f64,
     pub stressed_volatility_pct: f64,
     pub estimated_max_drawdown_pct: f64,
+    #[serde(default)]
+    pub is_historical_replay: bool,
+    #[serde(default)]
+    pub recovery_days: Option<usize>,
+    #[serde(default)]
+    pub window_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -444,6 +450,7 @@ pub fn run_multi_asset_portfolio_with_options(
         &term_cov,
         &correlation_matrix,
         metrics.annualized_volatility_pct,
+        &equity_curve,
     );
 
     let attributions: Vec<AssetAttributionRow> = (0..m_assets)
@@ -1104,12 +1111,125 @@ fn compute_portfolio_fundamentals(
     }
 }
 
+fn compute_historical_crisis_replays(equity_curve: &[EquityPoint]) -> Vec<PortfolioStressScenario> {
+    if equity_curve.len() < 30 {
+        return Vec::new();
+    }
+    // Real historical market crisis windows (UTC Unix timestamps)
+    let crises: &[(&str, &str, &str, i64, i64)] = &[
+        (
+            "hist_dotcom_2000",
+            "2000–2002 Dot-Com Bust (Actual Replay)",
+            "Mar 2000 – Oct 2002",
+            951_868_800,
+            1_036_022_400,
+        ),
+        (
+            "hist_gfc_2008",
+            "2008–2009 Global Financial Crisis (Actual Replay)",
+            "Oct 2007 – Mar 2009",
+            1_191_196_800,
+            1_238_457_600,
+        ),
+        (
+            "hist_covid_2020",
+            "2020 COVID-19 Crash (Actual Replay)",
+            "Feb 2020 – Apr 2020",
+            1_581_724_800,
+            1_588_204_800,
+        ),
+        (
+            "hist_rates_2022",
+            "2022 Rate-Hike Bear Market (Actual Replay)",
+            "Jan 2022 – Oct 2022",
+            1_640_995_200,
+            1_667_174_400,
+        ),
+    ];
+
+    let mut out = Vec::new();
+    for &(id, name, label, start_ts, end_ts) in crises {
+        let indices: Vec<usize> = equity_curve
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.timestamp >= start_ts && p.timestamp <= end_ts)
+            .map(|(idx, _)| idx)
+            .collect();
+        if indices.len() < 15 {
+            continue;
+        }
+        let first_i = indices[0];
+        let last_i = *indices.last().unwrap();
+        let start_eq = equity_curve[first_i].equity.max(1e-6);
+        let end_eq = equity_curve[last_i].equity.max(1e-6);
+        let win_ret_pct = ((end_eq / start_eq) - 1.0) * 100.0;
+
+        let mut peak = start_eq;
+        let mut trough_idx = first_i;
+        let mut peak_for_trough = start_eq;
+        let mut max_dd = 0.0_f64;
+        let mut rets = Vec::with_capacity(indices.len());
+
+        for w in indices.windows(2) {
+            let prev = equity_curve[w[0]].equity.max(1e-6);
+            let cur = equity_curve[w[1]].equity.max(1e-6);
+            rets.push((cur - prev) / prev);
+        }
+        for &idx in &indices {
+            let eq = equity_curve[idx].equity.max(1e-6);
+            if eq > peak {
+                peak = eq;
+            }
+            let dd = ((peak - eq) / peak) * 100.0;
+            if dd > max_dd {
+                max_dd = dd;
+                trough_idx = idx;
+                peak_for_trough = peak;
+            }
+        }
+
+        let mean_r = rets.iter().sum::<f64>() / rets.len().max(1) as f64;
+        let var_r = rets.iter().map(|r| (r - mean_r).powi(2)).sum::<f64>()
+            / rets.len().saturating_sub(1).max(1) as f64;
+        let stressed_vol = var_r.sqrt() * 252.0_f64.sqrt() * 100.0;
+
+        let recovery_days = equity_curve
+            .iter()
+            .enumerate()
+            .skip(trough_idx + 1)
+            .find(|(_, p)| p.equity >= peak_for_trough)
+            .map(|(rec_i, _)| rec_i - trough_idx);
+
+        let rec_note = match recovery_days {
+            Some(d) => format!("Recovered pre-crisis peak in {d} trading sessions."),
+            None => "Did not fully reclaim pre-crisis peak within sample horizon.".to_string(),
+        };
+
+        out.push(PortfolioStressScenario {
+            id: id.to_string(),
+            name: name.to_string(),
+            description: format!(
+                "Real realized portfolio path over {label} ({} sessions). {rec_note}",
+                indices.len()
+            ),
+            estimated_return_shock_pct: round2(win_ret_pct),
+            stressed_volatility_pct: round2(stressed_vol),
+            estimated_max_drawdown_pct: round2(max_dd),
+            is_historical_replay: true,
+            recovery_days,
+            window_label: Some(label.to_string()),
+        });
+    }
+    out
+}
+
 fn compute_portfolio_stress_scenarios(
     assets: &[AssetSeriesInput],
     weights: &[f64],
     cov_ann: &[Vec<f64>],
     corr_mat: &[Vec<f64>],
     base_vol_pct: f64,
+    equity_curve: &[EquityPoint],
 ) -> Vec<PortfolioStressScenario> {
     let m = weights.len();
     let stds: Vec<f64> = (0..m).map(|i| cov_ann[i][i].max(1e-8).sqrt()).collect();
@@ -1165,14 +1285,18 @@ fn compute_portfolio_stress_scenarios(
     let vol_2x_pct = base_vol_pct.max(4.0) * 2.0;
     let tail_1m_shock = -(vol_2x_pct / 12.0_f64.sqrt()) * 2.58;
 
-    vec![
+    let mut scenarios = compute_historical_crisis_replays(equity_curve);
+    scenarios.extend(vec![
         PortfolioStressScenario {
             id: "equity_crash_20".to_string(),
-            name: "Market -20% Beta Shock".to_string(),
+            name: "Market -20% Beta Shock (Parametric)".to_string(),
             description: "Applies a -20% equity index drawdown scaled by each holding's live or empirical beta.".to_string(),
             estimated_return_shock_pct: round2(crash_ret.min(-1.0)),
             stressed_volatility_pct: round2(base_vol_pct * 1.45),
             estimated_max_drawdown_pct: round2(crash_ret.abs().max(base_vol_pct * 0.55)),
+            is_historical_replay: false,
+            recovery_days: None,
+            window_label: Some("Forward Shock".to_string()),
         },
         PortfolioStressScenario {
             id: "correlation_spike_85".to_string(),
@@ -1181,6 +1305,9 @@ fn compute_portfolio_stress_scenarios(
             estimated_return_shock_pct: round2(-(corr_spike_vol_pct / 12.0_f64.sqrt()) * 1.96),
             stressed_volatility_pct: round2(corr_spike_vol_pct),
             estimated_max_drawdown_pct: round2(corr_spike_dd),
+            is_historical_replay: false,
+            recovery_days: None,
+            window_label: Some("Forward Shock".to_string()),
         },
         PortfolioStressScenario {
             id: "volatility_regime_2x".to_string(),
@@ -1189,8 +1316,12 @@ fn compute_portfolio_stress_scenarios(
             estimated_return_shock_pct: round2(tail_1m_shock),
             stressed_volatility_pct: round2(vol_2x_pct),
             estimated_max_drawdown_pct: round2((vol_2x_pct * 0.85).max(tail_1m_shock.abs())),
+            is_historical_replay: false,
+            recovery_days: None,
+            window_label: Some("Forward Shock".to_string()),
         },
-    ]
+    ]);
+    scenarios
 }
 
 fn normalize_weights(raw: &[f64]) -> Vec<f64> {

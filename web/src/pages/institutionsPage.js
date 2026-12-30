@@ -615,11 +615,14 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       }
       renderInstitutionPills();
       if (state.discoveredInstitutions.length > 0) {
+        const selectedInCohort =
+          state.selectedInstitutionCik &&
+          state.discoveredInstitutions.some((i) => i.cik === state.selectedInstitutionCik);
         const firstCik = query
           ? state.discoveredInstitutions[0].cik
-          : state.selectedInstitutionCik ||
-            state.trackedInstitutions[0]?.cik ||
-            state.discoveredInstitutions[0].cik;
+          : selectedInCohort
+          ? state.selectedInstitutionCik
+          : state.discoveredInstitutions[0].cik;
         if (!state.active13fReport || state.active13fReport.cik !== firstCik) {
           await load13F(firstCik);
         } else {
@@ -736,7 +739,17 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
     const tbody = $("inst-13f-tbody");
     if (active13fTab === "exits") {
-      const exits = rep.exited_positions || [];
+      const exits = [...(rep.exited_positions || [])].sort((a, b) => {
+        const field =
+          sort13fCol === "shares"
+            ? "prior_shares"
+            : sort13fCol === "reported_value_usd"
+            ? "prior_value_usd"
+            : "prior_weight_pct";
+        const va = Number(a[field] ?? a[sort13fCol] ?? 0);
+        const vb = Number(b[field] ?? b[sort13fCol] ?? 0);
+        return sort13fDir === "asc" ? va - vb : vb - va;
+      });
       if (!exits.length) {
         tbody.innerHTML = `<tr><td colspan="11" class="empty-cell">No full position exits detected versus prior quarter (${escapeHtml(
           rep.prior_report_period || "single-quarter filing"
@@ -769,7 +782,23 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     }
 
     if (active13fTab === "options") {
-      const opts = rep.options_overlay || [];
+      const opts = [...(rep.options_overlay || [])].sort((a, b) => {
+        const va = Number(
+          sort13fCol === "shares"
+            ? a.shares_or_contracts ?? a.shares ?? 0
+            : sort13fCol === "weight_pct"
+            ? a.pct_of_equity_aum ?? a.weight_pct ?? 0
+            : a.reported_value_usd ?? 0
+        );
+        const vb = Number(
+          sort13fCol === "shares"
+            ? b.shares_or_contracts ?? b.shares ?? 0
+            : sort13fCol === "weight_pct"
+            ? b.pct_of_equity_aum ?? b.weight_pct ?? 0
+            : b.reported_value_usd ?? 0
+        );
+        return sort13fDir === "asc" ? va - vb : vb - va;
+      });
       if (!opts.length) {
         tbody.innerHTML = `<tr><td colspan="11" class="empty-cell">No 13F Put or Call option positions reported in this Form 13F-HR XML table.</td></tr>`;
       } else {

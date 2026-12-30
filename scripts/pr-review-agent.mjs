@@ -237,8 +237,11 @@ function walkFiles(relDir, filterFn) {
   if (paidBindingsRe.test(cfCfg) || paidBindingsRe.test(cfDeploy)) {
     issues.push("Paid-tier Cloudflare binding detected in config/deploy script");
   }
-  if (!doSrc.includes("Math.max(configuredAutoMs, 60_000)") || !doSrc.includes("12 * 3600_000")) {
-    issues.push("brokerDO.mjs missing 60s/12h idle free-quota alarm guardrails");
+  if (
+    !/Math\.max\(configuredAutoMs,\s*(?:60_000|120_000)\)/.test(doSrc) ||
+    !doSrc.includes("12 * 3600_000")
+  ) {
+    issues.push("brokerDO.mjs missing >=60s/12h idle free-quota alarm guardrails");
   }
   for (const wf of wfFiles) {
     const yml = fs.readFileSync(path.join(ROOT, wf), "utf8");

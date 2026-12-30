@@ -454,7 +454,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                           }`
                         : googleConfigured
                         ? `<button type="button" class="btn-tonal xs" id="btn-link-google">Connect</button>`
-                        : `<span class="pill-tag mono-val">NOT ENABLED</span><button type="button" class="btn-outline xs" data-oauth-setup="google">Enable ($0)</button>`
+                        : `<span class="pill-tag mono-val">UNAVAILABLE</span>`
                     }
                   </div>
                 </div>
@@ -469,7 +469,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                           ? "Linked 1-click GitHub identity"
                           : githubConfigured
                           ? "1-click GitHub developer sign-in ready"
-                          : "Requires free GitHub OAuth App Client ID & Secret"
+                          : "Currently unavailable on this workspace"
                       }</span>
                     </div>
                   </div>
@@ -483,7 +483,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                           }`
                         : githubConfigured
                         ? `<button type="button" class="btn-tonal xs" id="btn-link-github">Connect</button>`
-                        : `<span class="pill-tag mono-val">NOT ENABLED</span><button type="button" class="btn-outline xs" data-oauth-setup="github">Enable ($0)</button>`
+                        : `<span class="pill-tag mono-val">UNAVAILABLE</span>`
                     }
                   </div>
                 </div>
@@ -502,21 +502,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                 </div>
               </div>
 
-              <div id="prof-oauth-setup-drawer" class="info-callout mt-10" ${
-                showOauthGuide && (!googleConfigured || !githubConfigured) ? "" : "hidden"
-              } style="font-size:12px;">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-                  <strong>Activate Free 1-Click GitHub &amp; Google OAuth ($0.00)</strong>
-                  <button type="button" class="btn-tonal xs" id="btn-copy-oauth-callback">Copy Callback URL</button>
-                </div>
-                <div style="display:flex;flex-direction:column;gap:5px;color:var(--text-secondary);line-height:1.5;">
-                  <div>1. Callback URL: <code style="user-select:all;color:var(--text-primary);">${escapeHtml(
-                    oauthCallbackUrl
-                  )}</code></div>
-                  <div>2. Create a free OAuth App on <a href="https://github.com/settings/applications/new" target="_blank" rel="noopener noreferrer" class="text-action">GitHub Developer Settings</a> or <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer" class="text-action">Google Cloud Console</a> using the Callback URL above.</div>
-                  <div>3. Paste the Client ID &amp; Secret into your project's Auth Providers settings, enable <strong>Allow manual linking</strong>, and click <strong>Re-check Status</strong> above — <strong>Connect</strong> activates immediately with zero redeploy.</div>
-                </div>
-              </div>
+              <div id="prof-oauth-setup-drawer" hidden></div>
 
               <form id="prof-password-form" class="mt-12" style="padding-top:12px;border-top:1px solid var(--border-subtle);">
                 <span class="field-label">SET OR UPDATE ACCOUNT PASSWORD</span>
@@ -1157,8 +1143,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           topic === "auth_providers" ||
           topic === "cloud_synced" ||
           topic === "workspace" ||
-          topic === "preferences" ||
-          topic === "broker"
+          topic === "preferences"
         ) {
           renderAuthState();
         }

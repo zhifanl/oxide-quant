@@ -409,7 +409,7 @@ export function buildGroundedTelemetry(scope, raw) {
       { label: "Unseen OOS Sharpe", value: `${(wf.out_of_sample_metrics?.sharpe_ratio ?? 0).toFixed(2)} (${wf.verdict || "EVALUATED"})`, targetId: scope === "terminal" ? "panel-lab-equity" : "wf-verdict-badge" },
       { label: "Max Drawdown / CVaR", value: `-${Math.abs(m.max_drawdown_pct ?? 0).toFixed(2)}% / ${(m.cvar_95_pct ?? 0).toFixed(2)}%`, targetId: scope === "terminal" ? "kpi-dd" : "mc-tail-dd" },
       { label: "Win Rate / Profit Factor", value: `${(m.win_rate_pct ?? 0).toFixed(1)}% / ${(m.profit_factor ?? 0).toFixed(2)}x (${m.total_trades ?? 0} trades)`, targetId: scope === "terminal" ? "kpi-win-pf" : "quant-expectancy-strip" },
-      { label: "3x3 Plateau", value: `${(sens.profitable_neighbors_pct ?? 0).toFixed(0)}% (${sens.plateau_verdict || "—"})`, targetId: scope === "terminal" ? "panel-lab-blotter" : "sens-score" },
+      { label: "3x3 Plateau", value: `${(sens.profitable_neighbors_pct ?? 0).toFixed(0)}% (${sens.plateau_verdict || "—"})`, targetId: scope === "terminal" ? "panel-lab-kpis" : "sens-score" },
     ];
     const context = {
       symbol: bt?.symbol,
@@ -558,6 +558,16 @@ export function synthesizeDeterministicBrief(scope, raw, question = "", facts = 
       .map((h) => `${h.symbol} (${h.weight_pct.toFixed(1)}%)`)
       .join(", ");
     const highConc = (cm.top5_weight_pct ?? 0) >= 45;
+    let instSummary = `For period ${raw.report_period || "latest"}, Top-5 holdings account for ${(cm.top5_weight_pct ?? 0).toFixed(1)}% of equity AUM (HHI ${cm.hhi_index ?? 0}), led by ${top3 || "disclosed core holdings"}. Quarter-over-quarter activity shows +${raw.new_buys_count ?? 0} new initiations against -${raw.exited_positions_count ?? 0} complete exits${raw.call_option_positions_count || raw.put_option_positions_count ? `, plus ${raw.call_option_positions_count || 0} Call and ${raw.put_option_positions_count || 0} Put option lines` : ""}.`;
+    if (qLow.includes("new") || qLow.includes("buy") || qLow.includes("exit") || qLow.includes("qoq") || qLow.includes("change")) {
+      const nb = (raw.top_new_buys || []).slice(0, 3).map((x) => `${x.symbol} (${x.weight_pct.toFixed(2)}%)`).join(", ");
+      const ex = (raw.exited_positions || []).slice(0, 3).map((x) => `${x.symbol} (prior ${(x.prior_weight_pct ?? 0).toFixed(2)}%)`).join(", ");
+      instSummary = `QoQ conviction shifts for ${raw.institution_name}: +${raw.new_buys_count ?? 0} new initiations${nb ? ` led by ${nb}` : ""}, versus -${raw.exited_positions_count ?? 0} full exits${ex ? ` (${ex})` : ""}. Overall QoQ AUM changed ${fmtPct(raw.qoq_aum_change_pct ?? 0)}.`;
+    } else if (qLow.includes("option") || qLow.includes("hedge") || qLow.includes("put") || qLow.includes("call")) {
+      instSummary = `${raw.institution_name} disclosed ${raw.call_option_positions_count || 0} Call and ${raw.put_option_positions_count || 0} Put 13F option overlays alongside ${raw.total_positions_count || 0} common-equity lines. Inspect the "Options Book" tab below for exact notional contract disclosures.`;
+    } else if (qLow.includes("conc") || qLow.includes("factor") || qLow.includes("style") || qLow.includes("quality")) {
+      instSummary = `Book concentration stands at ${(cm.top5_weight_pct ?? 0).toFixed(1)}% Top-5 / ${(cm.top10_weight_pct ?? 0).toFixed(1)}% Top-10 (HHI ${cm.hhi_index ?? 0}), with weighted ROE ${fp.weighted_roe_pct != null ? `${fp.weighted_roe_pct.toFixed(1)}%` : "—"} and forward P/E ${fp.weighted_forward_pe != null ? `${fp.weighted_forward_pe.toFixed(1)}x` : "—"}.`;
+    }
     return {
       scope,
       source_mode: "quant_engine",
@@ -565,7 +575,7 @@ export function synthesizeDeterministicBrief(scope, raw, question = "", facts = 
       stance_badge: highConc ? "HIGH-CONVICTION CONCENTRATED" : "DIVERSIFIED INSTITUTIONAL BOOK",
       stance_tone: (raw.qoq_aum_change_pct ?? 0) >= 0 ? "bullish" : "neutral",
       headline: `${raw.institution_name} manages ${fmtCompactUsd(raw.total_reported_value_usd || 0)} across ${raw.total_positions_count || 0} disclosed 13F equity positions`,
-      executive_summary: `For period ${raw.report_period || "latest"}, Top-5 holdings account for ${(cm.top5_weight_pct ?? 0).toFixed(1)}% of equity AUM (HHI ${cm.hhi_index ?? 0}), led by ${top3 || "disclosed core holdings"}. Quarter-over-quarter activity shows +${raw.new_buys_count ?? 0} new initiations against -${raw.exited_positions_count ?? 0} complete exits${raw.call_option_positions_count || raw.put_option_positions_count ? `, plus ${raw.call_option_positions_count || 0} Call and ${raw.put_option_positions_count || 0} Put option lines` : ""}.`,
+      executive_summary: instSummary,
       key_drivers: [
         `Core capital concentration: Top-10 holdings represent ${(cm.top10_weight_pct ?? 0).toFixed(1)}% of reported 13F capital.`,
         fp.weighted_roe_pct != null || fp.weighted_forward_pe != null
@@ -595,6 +605,15 @@ export function synthesizeDeterministicBrief(scope, raw, question = "", facts = 
     );
     const topRisk = attrs[0];
     const stress0 = raw.stress_scenarios?.[0];
+    let portSummary = `Across ${raw.aligned_bars || 0} aligned trading sessions, the ${String(raw.allocation_mode || "").replace(/_/g, " ")} allocation returned ${fmtPct(m.total_return_pct ?? 0)} at ${(m.annualized_volatility_pct ?? 0).toFixed(2)}% annualized volatility (down from ${(raw.weighted_avg_asset_vol_pct ?? 0).toFixed(2)}% standalone weighted volatility).${topRisk ? ` ${topRisk.symbol} drives ${topRisk.risk_contribution_pct.toFixed(1)}% of total portfolio risk on a ${topRisk.weight_pct.toFixed(1)}% capital weight.` : ""}`;
+    if (qLow.includes("risk") || qLow.includes("mctr") || qLow.includes("conc") || qLow.includes("hrp") || qLow.includes("rebal")) {
+      portSummary = `Marginal risk attribution shows ${topRisk ? `${topRisk.symbol} contributing ${topRisk.risk_contribution_pct.toFixed(1)}% of total volatility from ${topRisk.weight_pct.toFixed(1)}% capital` : "balanced sleeve volatility"}. Switching to Hierarchical Risk Parity (HRP) or Min-Variance reduces single-sleeve risk dominance while keeping turnover cost (${(raw.turnover_fees_usd ?? 0).toFixed(2)} USD across ${raw.total_rebalances ?? 0} rebalances) controlled.`;
+    } else if (qLow.includes("stress") || qLow.includes("crash") || qLow.includes("drawdown") || qLow.includes("tail") || qLow.includes("crisis")) {
+      portSummary = `Historical portfolio Max Drawdown was -${Math.abs(m.max_drawdown_pct ?? 0).toFixed(2)}% with 95% daily Tail CVaR at ${(m.cvar_95_pct ?? 0).toFixed(2)}%.${stress0 ? ` Under ${stress0.name}, estimated drawdown shock is ${fmtPct(stress0.estimated_return_shock_pct)} at ${stress0.stressed_volatility_pct.toFixed(1)}% stressed volatility.` : ""}`;
+    } else if (qLow.includes("fund") || qLow.includes("val") || qLow.includes("pe") || qLow.includes("yield")) {
+      const pf = raw.portfolio_fundamentals || {};
+      portSummary = `Weighted portfolio fundamentals show ${pf.weighted_forward_pe != null ? `${pf.weighted_forward_pe.toFixed(1)}x harmonic forward P/E` : "index-basket multiples"}, ${pf.weighted_roe_pct != null ? `${pf.weighted_roe_pct.toFixed(1)}% ROE` : "broad quality"}, ${pf.weighted_dividend_yield_pct != null ? `${pf.weighted_dividend_yield_pct.toFixed(2)}% dividend yield` : "minimal yield"}, and ${(pf.effective_constituents ?? 0).toFixed(2)} effective independent holdings (1/HHI).`;
+    }
     return {
       scope,
       source_mode: "quant_engine",
@@ -602,7 +621,7 @@ export function synthesizeDeterministicBrief(scope, raw, question = "", facts = 
       stance_badge: (m.sharpe_ratio ?? 0) >= 0.85 ? "EFFICIENT RISK BUDGET" : "REBALANCE OPPORTUNITY",
       stance_tone: (m.sharpe_ratio ?? 0) >= 0.8 ? "bullish" : (m.sharpe_ratio ?? 0) >= 0.3 ? "neutral" : "cautious",
       headline: `${(raw.symbols || []).length}-asset basket achieves ${(m.sharpe_ratio ?? 0).toFixed(2)} Sharpe with -${(raw.diversification_benefit_pct ?? 0).toFixed(1)}% correlation volatility reduction`,
-      executive_summary: `Across ${raw.aligned_bars || 0} aligned trading sessions, the ${String(raw.allocation_mode || "").replace(/_/g, " ")} allocation returned ${fmtPct(m.total_return_pct ?? 0)} at ${(m.annualized_volatility_pct ?? 0).toFixed(2)}% annualized volatility (down from ${(raw.weighted_avg_asset_vol_pct ?? 0).toFixed(2)}% standalone weighted volatility).${topRisk ? ` ${topRisk.symbol} drives ${topRisk.risk_contribution_pct.toFixed(1)}% of total portfolio risk on a ${topRisk.weight_pct.toFixed(1)}% capital weight.` : ""}`,
+      executive_summary: portSummary,
       key_drivers: [
         `Imperfect cross-asset correlation cuts annualized basket volatility by -${(raw.diversification_benefit_pct ?? 0).toFixed(1)}%.`,
         `Effective constituent breadth (1/HHI) stands at ${(raw.portfolio_fundamentals?.effective_constituents ?? 0).toFixed(2)} equivalent equal-risk sleeves.`,
@@ -639,6 +658,15 @@ export function synthesizeDeterministicBrief(scope, raw, question = "", facts = 
       ? "cautious"
       : "neutral";
 
+  let quantSummary = `Under strict T+1 Next-Bar Open execution with half-spread and lagged 20-bar ADV square-root market impact, ${bt?.strategy_name || "the model"} executed ${m.total_trades ?? 0} round-trip trades (${(m.win_rate_pct ?? 0).toFixed(1)}% win rate, ${(m.profit_factor ?? 0).toFixed(2)}x profit factor) and generated ${fmtPct(m.alpha_pct ?? 0)} alpha vs. Buy & Hold. Out-of-Sample walk-forward validation recorded ${oosTrades} unseen trades with ${oosSr.toFixed(2)} Sharpe (${wf.verdict || "EVALUATED"}).`;
+  if (qLow.includes("lag") || qLow.includes("beat") || qLow.includes("alpha") || qLow.includes("hold")) {
+    quantSummary = `${bt?.strategy_name || "Active strategy"} returned ${fmtPct(m.total_return_pct ?? 0)} vs. ${fmtPct(m.benchmark_return_pct ?? 0)} Buy & Hold (${fmtPct(m.alpha_pct ?? 0)} net alpha) while spending ${(m.exposure_pct ?? 0).toFixed(1)}% of bars in market and earning $${(m.cash_interest_usd ?? 0).toFixed(2)} in idle Treasury cash sweep interest, minus $${(m.total_fees_usd ?? 0).toFixed(2)} total execution friction (${(m.avg_impact_bps ?? 0).toFixed(1)} bps avg impact).`;
+  } else if (qLow.includes("tail") || qLow.includes("cvar") || qLow.includes("drawdown") || qLow.includes("risk")) {
+    quantSummary = `Downside profile: Max Drawdown -${Math.abs(m.max_drawdown_pct ?? 0).toFixed(2)}%, daily 95% CVaR ${(m.cvar_95_pct ?? 0).toFixed(2)}%, Ulcer Index ${(m.ulcer_index ?? 0).toFixed(2)}, and Stationary Block Bootstrap P95 tail drawdown -${(bt?.monte_carlo?.p95_max_drawdown_pct ?? 0).toFixed(2)}% (${(bt?.monte_carlo?.prob_profit_pct ?? 0).toFixed(0)}% bootstrap profit probability).`;
+  } else if (qLow.includes("win") || qLow.includes("payoff") || qLow.includes("expectancy") || qLow.includes("asym") || qLow.includes("oos") || qLow.includes("overfit")) {
+    quantSummary = `Trade expectancy & robustness: ${(m.win_rate_pct ?? 0).toFixed(1)}% win rate across ${m.total_trades ?? 0} round-trips, ${(m.profit_factor ?? 0).toFixed(2)}x profit factor, Deflated Sharpe Ratio ${(m.deflated_sharpe_pct ?? 50).toFixed(0)}%, 3x3 parameter plateau ${(sens.profitable_neighbors_pct ?? 0).toFixed(0)}% (${sens.plateau_verdict || "—"}), and unseen OOS Sharpe ${oosSr.toFixed(2)} (${oosTrades} OOS trades).`;
+  }
+
   return {
     scope,
     source_mode: "quant_engine",
@@ -646,7 +674,7 @@ export function synthesizeDeterministicBrief(scope, raw, question = "", facts = 
     stance_badge: `${wf.verdict || "AUDITED"} · DSR ${(m.deflated_sharpe_pct ?? 50).toFixed(0)}%`,
     stance_tone: tone,
     headline: `${bt?.strategy_name || "Active Strategy"} on ${bt?.symbol || "Series"} (${bt?.timeframe || "1d"}): ${fmtPct(m.total_return_pct ?? 0)} net (${(m.sharpe_ratio ?? 0).toFixed(2)} Sharpe, ${oosSr.toFixed(2)} Unseen OOS Sharpe)`,
-    executive_summary: `Under strict T+1 Next-Bar Open execution with half-spread and lagged 20-bar ADV square-root market impact, ${bt?.strategy_name || "the model"} executed ${m.total_trades ?? 0} round-trip trades (${(m.win_rate_pct ?? 0).toFixed(1)}% win rate, ${(m.profit_factor ?? 0).toFixed(2)}x profit factor) and generated ${fmtPct(m.alpha_pct ?? 0)} alpha vs. Buy & Hold. Out-of-Sample walk-forward validation recorded ${oosTrades} unseen trades with ${oosSr.toFixed(2)} Sharpe (${wf.verdict || "EVALUATED"}).`,
+    executive_summary: quantSummary,
     key_drivers: [
       `Multiple-testing Deflated Sharpe Ratio (DSR) stands at ${(m.deflated_sharpe_pct ?? 50).toFixed(1)}% across K=8 strategy trials.`,
       `3x3 parameter perturbation plateau shows ${(sens.profitable_neighbors_pct ?? 0).toFixed(0)}% profitable neighbors (${sens.plateau_verdict || "EVALUATED"}).`,

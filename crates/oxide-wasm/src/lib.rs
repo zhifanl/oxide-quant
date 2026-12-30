@@ -2,6 +2,8 @@ use oxide_core::{
     backtest::{compare_all_strategies, run_backtest},
     broker::PaperBroker,
     catalog::default_catalog,
+    comparator::{run_relative_comparator, RelativeComparatorRequest},
+    income::{compute_drip_income_projection, DripProjectionRequest},
     investor_hub::{
         build_investor_dossier_with_source, evaluate_portfolio_disciplines_with_context,
         FundamentalSnapshot, NewsArticleInput, PortfolioFundamentalContext,
@@ -18,6 +20,7 @@ use oxide_core::{
         StrategyParameters, TradeRecord,
     },
     validation::run_engine_validation_suite,
+    valuation::{compute_dcf_and_reverse_dcf, DcfRequest},
 };
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -324,6 +327,30 @@ pub fn wasm_evaluate_portfolio_disciplines_json(request_json: &str) -> Result<St
 }
 
 #[wasm_bindgen]
+pub fn wasm_compute_dcf_json(request_json: &str) -> Result<String, JsValue> {
+    let req: DcfRequest = serde_json::from_str(request_json)
+        .map_err(|e| JsValue::from_str(&format!("Invalid DCF payload: {e}")))?;
+    let report = compute_dcf_and_reverse_dcf(&req);
+    serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub fn wasm_compute_drip_json(request_json: &str) -> Result<String, JsValue> {
+    let req: DripProjectionRequest = serde_json::from_str(request_json)
+        .map_err(|e| JsValue::from_str(&format!("Invalid DRIP payload: {e}")))?;
+    let report = compute_drip_income_projection(&req);
+    serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub fn wasm_run_comparator_json(request_json: &str) -> Result<String, JsValue> {
+    let req: RelativeComparatorRequest = serde_json::from_str(request_json)
+        .map_err(|e| JsValue::from_str(&format!("Invalid comparator payload: {e}")))?;
+    let report = run_relative_comparator(&req).map_err(|e| JsValue::from_str(&e))?;
+    serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
 pub struct WasmPaperBroker {
     inner: PaperBroker,
 }
@@ -441,6 +468,11 @@ impl WasmPaperBroker {
     pub fn ingest_spot_tick(&mut self, price: f64, now_unix_secs: f64) -> String {
         self.inner
             .ingest_live_spot_tick(price, now_unix_secs as i64);
+        self.snapshot_json()
+    }
+
+    pub fn place_manual_order(&mut self, side: &str, notional_usd: f64) -> String {
+        self.inner.place_manual_order(side, notional_usd);
         self.snapshot_json()
     }
 

@@ -376,8 +376,8 @@ export class AutonomousBrokerDO extends DurableObject {
       const speed = Math.max(1, Math.min(20, Number(snap.speed_multiplier) || 4));
       return Math.max(450, Math.floor(2400 / speed));
     }
-    // Free-quota guardrail: when 0 WebSockets are watching, throttle unattended background alarms to >= 60s
-    return hasLiveClients ? Math.min(configuredAutoMs, 5000) : Math.max(configuredAutoMs, 60_000);
+    // Free-quota guardrail: when 0 WebSockets are watching, throttle unattended background alarms to >= 120s
+    return hasLiveClients ? Math.min(configuredAutoMs, 5000) : Math.max(configuredAutoMs, 120_000);
   }
 
   async syncActiveDeskRegistry(deskId, isRunning) {
@@ -517,6 +517,10 @@ export class AutonomousBrokerDO extends DurableObject {
       } else {
         rawSnap = JSON.parse(broker.step_simulated(true));
       }
+    } else if (action === "manual_order") {
+      const side = String(payload.manual_side || "buy");
+      const notional = Number(payload.manual_notional_usd) || 2000;
+      rawSnap = JSON.parse(broker.place_manual_order(side, notional));
     } else if (action === "flatten") {
       rawSnap = JSON.parse(broker.flatten());
     } else {

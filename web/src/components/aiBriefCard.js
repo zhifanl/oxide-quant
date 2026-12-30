@@ -34,33 +34,36 @@ export function mountAiBriefCard(
   let reqCounter = 0;
   let activeQuestion = "";
   let drawerOpen = false;
+  let expanded = false;
   let cachedModels = [];
 
   slotEl.innerHTML = `
     <div class="surface-card ai-brief-card" data-ai-scope="${escapeHtml(scope)}">
-      <div class="card-header" style="flex-wrap:wrap;gap:10px;">
-        <div>
+      <div class="card-header ai-brief-compact-head" style="flex-wrap:wrap;gap:10px;cursor:pointer;" data-ai-role="compact-header">
+        <div style="min-width:0;flex:1;">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="route-breadcrumb" style="margin:0;">AI RESEARCH CO-ANALYST</span>
+            <span class="route-breadcrumb" style="margin:0;">AI CO-ANALYST</span>
+            <span class="badge" data-ai-role="stance-badge">ANALYZING</span>
             <span class="pill-tag mono-val" data-ai-role="engine-pill">Evaluating...</span>
             <span class="pill-tag mono-val" data-ai-role="grounding-pill">Grounded Telemetry</span>
           </div>
-          <h2 class="card-title" style="margin-top:4px;">${escapeHtml(title)}</h2>
-          <span class="card-subtitle">${escapeHtml(subtitle)}</span>
+          <div style="margin-top:5px;font-size:13px;font-weight:600;color:var(--text-primary);line-height:1.4;" data-ai-role="headline">Synthesizing live telemetry...</div>
         </div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn-tonal compact" data-ai-role="btn-toggle-expand">
+            <span data-ai-role="expand-label">Expand Brief &amp; Ask AI</span>
+          </button>
           <button type="button" class="btn-outline compact" data-ai-role="btn-toggle-drawer">
             <svg class="icon-13"><use href="#ic-sliders"></use></svg>
-            <span data-ai-role="drawer-btn-label">Free Gemini Key &amp; Model</span>
+            <span data-ai-role="drawer-btn-label">Gemini Key</span>
           </button>
-          <button type="button" class="btn-tonal compact" data-ai-role="btn-refresh">
+          <button type="button" class="btn-outline compact" data-ai-role="btn-refresh" title="Refresh AI Synthesis">
             <svg class="icon-13"><use href="#ic-refresh"></use></svg>
-            <span>Refresh Brief</span>
           </button>
         </div>
       </div>
 
-      <div data-ai-role="settings-drawer" hidden style="padding:12px 16px;border-bottom:1px solid var(--border-subtle);background:rgba(15,23,42,0.35);">
+      <div data-ai-role="settings-drawer" hidden style="padding:12px 16px;border-bottom:1px solid var(--border-subtle);background:var(--bg-elevated);">
         <div style="display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;">
           <div style="flex:2;min-width:240px;">
             <label class="field-label">Free Google AI Studio Key ($0.00 Free Tier · Stored in Browser Only)</label>
@@ -68,7 +71,7 @@ export function mountAiBriefCard(
           </div>
           <div style="flex:1;min-width:200px;">
             <label class="field-label">Live Discovered Gemini Model</label>
-            <select class="text-input" data-ai-role="select-model">
+            <select class="text-input select-input" data-ai-role="select-model">
               <option value="auto">Auto (Best Free Flash Model)</option>
             </select>
           </div>
@@ -86,11 +89,8 @@ export function mountAiBriefCard(
         </div>
       </div>
 
-      <div style="padding:14px 16px;display:flex;flex-direction:column;gap:12px;" data-ai-role="body">
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-          <span class="badge" data-ai-role="stance-badge">ANALYZING</span>
-          <strong style="font-size:14px;color:var(--text-primary);" data-ai-role="headline">Synthesizing live telemetry...</strong>
-        </div>
+      <div style="padding:14px 16px;display:flex;flex-direction:column;gap:12px;" data-ai-role="body" hidden>
+        <div style="font-size:11.5px;color:var(--text-secondary);">${escapeHtml(title)} — ${escapeHtml(subtitle)}</div>
 
         <p style="margin:0;font-size:13px;line-height:1.6;color:var(--text-primary);" data-ai-role="summary">
           Reading verified numbers from the quantitative engine...
@@ -99,13 +99,13 @@ export function mountAiBriefCard(
         <div style="display:flex;flex-wrap:wrap;gap:6px;" data-ai-role="citations"></div>
 
         <div class="grid-2col-balanced" style="gap:12px;">
-          <div style="padding:10px 12px;border:1px solid var(--border-subtle);border-radius:var(--radius-sm);background:rgba(34,197,94,0.03);">
+          <div style="padding:10px 12px;border:1px solid var(--border-subtle);border-radius:var(--radius-sm);background:var(--bg-elevated);">
             <div class="field-label" style="margin-bottom:6px;color:var(--pos-color);">UPSIDE DRIVERS &amp; STRENGTHS</div>
-            <ul class="thesis-list bull" style="padding:0 0 0 16px;margin:0;font-size:12px;" data-ai-role="drivers"></ul>
+            <ul class="thesis-list bull" style="padding:0;margin:0;font-size:12px;" data-ai-role="drivers"></ul>
           </div>
-          <div style="padding:10px 12px;border:1px solid var(--border-subtle);border-radius:var(--radius-sm);background:rgba(239,68,68,0.03);">
+          <div style="padding:10px 12px;border:1px solid var(--border-subtle);border-radius:var(--radius-sm);background:var(--bg-elevated);">
             <div class="field-label" style="margin-bottom:6px;color:var(--neg-color);">RISK WATCHPOINTS &amp; CONSTRAINTS</div>
-            <ul class="thesis-list bear" style="padding:0 0 0 16px;margin:0;font-size:12px;" data-ai-role="risks"></ul>
+            <ul class="thesis-list bear" style="padding:0;margin:0;font-size:12px;" data-ai-role="risks"></ul>
           </div>
         </div>
 
@@ -120,7 +120,7 @@ export function mountAiBriefCard(
               )
               .join("")}
           </div>
-          <form data-ai-role="ask-form" style="display:flex;gap:6px;flex:1;min-width:240px;max-width:440px;">
+          <form data-ai-role="ask-form" style="display:flex;gap:6px;flex:1;min-width:220px;max-width:440px;">
             <input type="text" class="text-input" data-ai-role="ask-input" placeholder="Ask a follow-up question grounded in live data..." maxlength="240" style="padding:5px 10px;font-size:12px;" />
             <button type="button" class="btn-outline compact" data-ai-role="ask-reset" hidden title="Reset to overview">Reset</button>
             <button type="submit" class="btn-tonal compact">Ask AI</button>
@@ -131,6 +131,13 @@ export function mountAiBriefCard(
   `;
 
   const qEl = (role) => slotEl.querySelector(`[data-ai-role="${role}"]`);
+  function setExpanded(next) {
+    expanded = Boolean(next);
+    const body = qEl("body");
+    const lbl = qEl("expand-label");
+    if (body) body.hidden = !expanded;
+    if (lbl) lbl.textContent = expanded ? "Collapse Brief" : "Expand Brief & Ask AI";
+  }
 
   async function syncDrawerModels() {
     const keyInput = qEl("input-key");
@@ -251,7 +258,11 @@ export function mountAiBriefCard(
 
     const mySeq = ++reqCounter;
     const enginePill = qEl("engine-pill");
+    const sumEl = qEl("summary");
     if (enginePill) enginePill.textContent = "Synthesizing...";
+    if (sumEl && expanded) {
+      sumEl.innerHTML = `<span class="skeleton-bar" style="width:92%;margin-bottom:6px;"></span><span class="skeleton-bar" style="width:68%;"></span>`;
+    }
 
     const res = await generateGroundedAiInsight({
       scope,
@@ -263,14 +274,28 @@ export function mountAiBriefCard(
     renderResult(res);
   }
 
-  qEl("btn-toggle-drawer")?.addEventListener("click", async () => {
+  qEl("btn-toggle-expand")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setExpanded(!expanded);
+  });
+  qEl("compact-header")?.addEventListener("click", (e) => {
+    if (e.target.closest("button")) return;
+    setExpanded(!expanded);
+  });
+
+  qEl("btn-toggle-drawer")?.addEventListener("click", async (e) => {
+    e.stopPropagation();
     drawerOpen = !drawerOpen;
     const dr = qEl("settings-drawer");
     if (dr) dr.hidden = !drawerOpen;
     if (drawerOpen) await syncDrawerModels();
   });
 
-  qEl("btn-refresh")?.addEventListener("click", () => refresh({ force: true }));
+  qEl("btn-refresh")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setExpanded(true);
+    refresh({ force: true });
+  });
 
   qEl("btn-save-key")?.addEventListener("click", async () => {
     const raw = qEl("input-key")?.value?.trim() || "";

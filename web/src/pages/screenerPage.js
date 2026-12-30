@@ -1,9 +1,16 @@
-import { addSymbolToPortfolio } from "../components/shell.js";
+import { addSymbolToPortfolio, toggleWatchlistPin } from "../components/shell.js";
 import { translateScreenerNaturalLanguage } from "../services/aiInsights.js";
 import { executeScreener } from "../services/engine.js";
 import { getInstrumentMeta } from "../services/liveIntel.js";
 import { state, subscribeStore } from "../store.js";
 import { $, downloadFile, escapeHtml, fmtIsoDate, fmtPct, fmtPrice, showToast } from "../utils/format.js";
+
+const COLUMN_VIEWS = [
+  ["overview", "Overview"],
+  ["valuation", "Valuation"],
+  ["technicals", "Technicals"],
+  ["all", "All Columns"],
+];
 
 const SCREENER_COHORTS = [
   ["broad_multi_cap", "Broad Multi-Cap (70)"],
@@ -29,7 +36,14 @@ export function createPageController({ navigateTo }) {
   let activeAiSummary = "";
   let activeAiMode = "";
   let activePresetId = "";
+  let activeColumnView = "overview";
+  let tickerSearchQuery = "";
   let lastFilteredRows = [];
+
+  function applyColumnViewClass() {
+    const tbl = $("screener-table");
+    if (tbl) tbl.dataset.colView = activeColumnView;
+  }
 
   function getSortValue(r, col) {
     if (col === "roe_or_yield") {
@@ -133,10 +147,20 @@ export function createPageController({ navigateTo }) {
 
     renderActiveRuleStrip();
     syncSortHeaders();
+    applyColumnViewClass();
 
     const af = activeAiFilters || {};
+    const q = tickerSearchQuery.trim().toLowerCase();
     const tbody = $("screener-tbody");
     const filtered = rep.rows.filter((r) => {
+      if (
+        q &&
+        !String(r.symbol || "").toLowerCase().includes(q) &&
+        !String(r.name || "").toLowerCase().includes(q) &&
+        !String(r.issuer_or_industry || "").toLowerCase().includes(q)
+      ) {
+        return false;
+      }
       const sector = getInstrumentMeta(r.symbol)?.sector || "listed_equity";
       const f = state.screenerUniverseFilter;
       if (f === "EQUITIES") {
@@ -215,7 +239,7 @@ export function createPageController({ navigateTo }) {
     lastFilteredRows = filtered;
 
     if (!filtered.length) {
-      tbody.innerHTML = `<tr><td colspan="18" class="empty-cell">No scanned securities match the active filters. Click "Clear All Rules" or widen the category filter above.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="17" class="empty-cell">No scanned securities match the active filters. Click "Clear All Rules" or widen the category filter above.</td></tr>`;
       return;
     }
 
@@ -230,6 +254,7 @@ export function createPageController({ navigateTo }) {
       const primaryTargetLabel = state.experienceMode === "quant" ? "Terminal" : "Dossier";
       const meta = getInstrumentMeta(r.symbol);
       const tierPrefix = meta?.market_tier ? `${meta.market_tier} · ` : "";
+      const pinned = state.watchlist.includes(r.symbol);
       const roeOrYield =
         r.roe_pct != null
           ? `ROE ${r.roe_pct.toFixed(1)}%`
@@ -238,29 +263,31 @@ export function createPageController({ navigateTo }) {
           : "—";
       const tr = document.createElement("tr");
       tr.innerHTML = `
-        <td class="mono-val">#${idx + 1}</td>
-        <td class="mono-val sticky-sym-col" style="font-weight:700">${escapeHtml(r.symbol)}</td>
+        <td class="mono-val sticky-sym-col" style="font-weight:700">
+          <span style="color:var(--text-muted);font-weight:500;font-size:10.5px;margin-right:5px;">#${idx + 1}</span>${escapeHtml(r.symbol)}
+        </td>
         <td>
           <div style="font-weight:500">${escapeHtml(r.name)}</div>
           <div style="font-size:10.5px;color:var(--text-muted)">${escapeHtml(tierPrefix)}${escapeHtml(r.universe)} · ${escapeHtml(r.issuer_or_industry)}</div>
         </td>
         <td class="num-col">${fmtPrice(r.last_price)}</td>
         <td class="num-col ${r.return_1d_pct >= 0 ? "positive" : "negative"}">${fmtPct(r.return_1d_pct)}</td>
-        <td class="num-col ${r.return_20d_pct >= 0 ? "positive" : "negative"}">${fmtPct(r.return_20d_pct)}</td>
+        <td class="num-col col-tech ${r.return_20d_pct >= 0 ? "positive" : "negative"}">${fmtPct(r.return_20d_pct)}</td>
         <td class="num-col ${r.return_60d_pct >= 0 ? "positive" : "negative"}">${fmtPct(r.return_60d_pct)}</td>
-        <td class="num-col">${r.forward_pe != null ? `${r.forward_pe.toFixed(1)}x` : "—"}</td>
-        <td class="num-col">${escapeHtml(roeOrYield)}</td>
-        <td class="num-col">${r.annualized_volatility_pct.toFixed(1)}%</td>
-        <td class="num-col">${r.rsi_14.toFixed(1)}</td>
-        <td class="num-col">${r.adx_14.toFixed(1)}</td>
-        <td class="num-col">${(r.hurst_exponent ?? 0.5).toFixed(2)}</td>
-        <td class="num-col">${(r.efficiency_ratio ?? 0.35).toFixed(2)}</td>
-        <td>${escapeHtml(r.regime_label)}</td>
+        <td class="num-col col-val">${r.forward_pe != null ? `${r.forward_pe.toFixed(1)}x` : "—"}</td>
+        <td class="num-col col-val">${escapeHtml(roeOrYield)}</td>
+        <td class="num-col col-val col-tech">${r.annualized_volatility_pct.toFixed(1)}%</td>
+        <td class="num-col col-tech">${r.rsi_14.toFixed(1)}</td>
+        <td class="num-col col-tech">${r.adx_14.toFixed(1)}</td>
+        <td class="num-col col-tech">${(r.hurst_exponent ?? 0.5).toFixed(2)}</td>
+        <td class="num-col col-tech">${(r.efficiency_ratio ?? 0.35).toFixed(2)}</td>
+        <td class="col-tech">${escapeHtml(r.regime_label)}</td>
         <td><span class="badge ${badgeCls}">${escapeHtml(r.signal_badge)}</span></td>
         <td class="num-col ${r.composite_alpha_score >= 0 ? "positive" : "negative"}" style="font-weight:700">${r.composite_alpha_score >= 0 ? "+" : ""}${r.composite_alpha_score.toFixed(1)}</td>
         <td>
           <div class="saved-wl-actions">
             <button type="button" class="btn-tonal xs btn-scr-open">${primaryTargetLabel}</button>
+            <button type="button" class="btn-outline xs btn-scr-pin" title="${pinned ? "Pinned in Watchlist" : "Pin to Watchlist"}">${pinned ? "Pinned" : "Pin"}</button>
             <button type="button" class="btn-outline xs btn-scr-port">+ Basket</button>
           </div>
         </td>
@@ -268,9 +295,19 @@ export function createPageController({ navigateTo }) {
       tr.querySelector(".btn-scr-open").addEventListener("click", () =>
         navigateTo(state.experienceMode === "quant" ? "terminal" : "investor", { symbol: r.symbol })
       );
+      tr.querySelector(".btn-scr-pin").addEventListener("click", () => {
+        toggleWatchlistPin(r.symbol);
+        renderReport();
+      });
       tr.querySelector(".btn-scr-port").addEventListener("click", () => {
-        addSymbolToPortfolio(r.symbol);
-        showToast(`Added ${r.symbol} to Portfolio Studio`);
+        const res = addSymbolToPortfolio(r.symbol);
+        if (res.status === "duplicate") {
+          showToast(`${r.symbol} is already in Portfolio Studio`);
+        } else if (res.status === "evicted") {
+          showToast(`Added ${r.symbol} to Portfolio Studio (replaced ${res.evicted})`);
+        } else if (res.status === "added") {
+          showToast(`Added ${r.symbol} to Portfolio Studio`);
+        }
       });
       tbody.appendChild(tr);
     });
@@ -394,36 +431,46 @@ export function createPageController({ navigateTo }) {
                   )
                   .join("")}
               </div>
-              <div class="seg-control compact" id="screener-sig-filter">
-                <button type="button" class="seg-item ${state.screenerSignalFilter === "ALL" ? "active" : ""}" data-ssig="ALL">All Signals</button>
-                <button type="button" class="seg-item ${state.screenerSignalFilter === "ACTIONABLE" ? "active" : ""}" data-ssig="ACTIONABLE">Actionable Setups Only</button>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <input type="search" id="input-scr-search" class="text-input" placeholder="Filter symbol/name..." style="width:165px;height:28px;" />
+                <div class="seg-control compact" id="screener-col-view" title="Switch visible screener columns">
+                  ${COLUMN_VIEWS.map(
+                    ([val, label]) =>
+                      `<button type="button" class="seg-item ${
+                        activeColumnView === val ? "active" : ""
+                      }" data-cview="${val}">${label}</button>`
+                  ).join("")}
+                </div>
+                <div class="seg-control compact" id="screener-sig-filter">
+                  <button type="button" class="seg-item ${state.screenerSignalFilter === "ALL" ? "active" : ""}" data-ssig="ALL">All Signals</button>
+                  <button type="button" class="seg-item ${state.screenerSignalFilter === "ACTIONABLE" ? "active" : ""}" data-ssig="ACTIONABLE">Actionable</button>
+                </div>
               </div>
             </div>
             <div class="table-scroll tall-table">
-              <table class="quant-table">
+              <table class="quant-table screener-view-table" id="screener-table" data-col-view="${activeColumnView}">
                 <thead>
                   <tr>
-                    <th>Rank</th>
-                    <th class="sticky-sym-col">Symbol</th>
+                    <th class="sticky-sym-col">Rank / Symbol</th>
                     <th>Security &amp; Universe</th>
                     <th class="num-col sortable-col" data-scol="last_price" data-label="Last Price">Last Price</th>
                     <th class="num-col sortable-col" data-scol="return_1d_pct" data-label="1D %">1D %</th>
-                    <th class="num-col sortable-col" data-scol="return_20d_pct" data-label="20D %">20D %</th>
+                    <th class="num-col sortable-col col-tech" data-scol="return_20d_pct" data-label="20D %">20D %</th>
                     <th class="num-col sortable-col" data-scol="return_60d_pct" data-label="60D %">60D %</th>
-                    <th class="num-col sortable-col" data-scol="forward_pe" data-label="Fwd P/E">Fwd P/E</th>
-                    <th class="num-col sortable-col" data-scol="roe_or_yield" data-label="ROE / Yield">ROE / Yield</th>
-                    <th class="num-col sortable-col" data-scol="annualized_volatility_pct" data-label="Ann. Vol">Ann. Vol</th>
-                    <th class="num-col sortable-col" data-scol="rsi_14" data-label="RSI 14">RSI 14</th>
-                    <th class="num-col sortable-col" data-scol="adx_14" data-label="ADX 14">ADX 14</th>
-                    <th class="num-col sortable-col" data-scol="hurst_exponent" data-label="Hurst H">Hurst H</th>
-                    <th class="num-col sortable-col" data-scol="efficiency_ratio" data-label="Kaufman ER">Kaufman ER</th>
-                    <th>Regime</th>
+                    <th class="num-col sortable-col col-val" data-scol="forward_pe" data-label="Fwd P/E">Fwd P/E</th>
+                    <th class="num-col sortable-col col-val" data-scol="roe_or_yield" data-label="ROE / Yield">ROE / Yield</th>
+                    <th class="num-col sortable-col col-val col-tech" data-scol="annualized_volatility_pct" data-label="Ann. Vol">Ann. Vol</th>
+                    <th class="num-col sortable-col col-tech" data-scol="rsi_14" data-label="RSI 14">RSI 14</th>
+                    <th class="num-col sortable-col col-tech" data-scol="adx_14" data-label="ADX 14">ADX 14</th>
+                    <th class="num-col sortable-col col-tech" data-scol="hurst_exponent" data-label="Hurst H">Hurst H</th>
+                    <th class="num-col sortable-col col-tech" data-scol="efficiency_ratio" data-label="Kaufman ER">Kaufman ER</th>
+                    <th class="col-tech">Regime</th>
                     <th>Signal State</th>
                     <th class="num-col sortable-col" data-scol="composite_alpha_score" data-label="Alpha Score">Alpha Score ↓</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
-                <tbody id="screener-tbody"><tr><td colspan="18" class="empty-cell">Scanning cross-asset factor universe...</td></tr></tbody>
+                <tbody id="screener-tbody"><tr><td colspan="17" class="empty-cell">Scanning cross-asset factor universe...</td></tr></tbody>
               </table>
             </div>
           </div>
@@ -435,9 +482,27 @@ export function createPageController({ navigateTo }) {
         $("btn-run-screener").disabled = true;
         try {
           await executeScreener({ cohort: state.screenerCohort });
+          showToast("Live factor screener updated");
+        } catch (err) {
+          showToast(`Screener error: ${err?.message || err}`);
         } finally {
           if ($("btn-run-screener")) $("btn-run-screener").disabled = false;
         }
+      });
+
+      $("input-scr-search")?.addEventListener("input", (e) => {
+        tickerSearchQuery = e.target.value || "";
+        renderReport();
+      });
+
+      outlet.querySelectorAll("#screener-col-view .seg-item").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          activeColumnView = btn.dataset.cview || "overview";
+          outlet
+            .querySelectorAll("#screener-col-view .seg-item")
+            .forEach((b) => b.classList.toggle("active", b === btn));
+          applyColumnViewClass();
+        });
       });
 
       $("scr-nl-form").addEventListener("submit", async (e) => {
@@ -525,11 +590,15 @@ export function createPageController({ navigateTo }) {
             .querySelectorAll("#screener-cohort-tabs .filter-pill")
             .forEach((p) => p.classList.toggle("active", p === pill));
           if ($("screener-tbody")) {
-            $("screener-tbody").innerHTML = `<tr><td colspan="18" class="empty-cell">Scanning live quotes &amp; fundamentals for ${escapeHtml(
+            $("screener-tbody").innerHTML = `<tr><td colspan="17" class="empty-cell">Scanning live quotes &amp; fundamentals for ${escapeHtml(
               pill.textContent
             )}...</td></tr>`;
           }
-          await executeScreener({ cohort });
+          try {
+            await executeScreener({ cohort });
+          } catch (err) {
+            showToast(`Cohort scan error: ${err?.message || err}`);
+          }
         });
       });
 
@@ -549,10 +618,16 @@ export function createPageController({ navigateTo }) {
       });
 
       unsubStore = subscribeStore((topic) => {
-        if (topic === "screener") renderReport();
+        if (topic === "screener" || topic === "watchlist") renderReport();
       });
 
-      if (!state.screenerReport) await executeScreener();
+      if (!state.screenerReport) {
+        try {
+          await executeScreener();
+        } catch (err) {
+          showToast(`Screener load error: ${err?.message || err}`);
+        }
+      }
       renderReport();
     },
 

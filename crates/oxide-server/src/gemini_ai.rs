@@ -220,11 +220,16 @@ pub async fn api_ai_insight(
         ctx_str.truncate(18_000);
     }
 
+    let mut fnv: u64 = 0xcbf29ce484222325;
+    for b in ctx_str.as_bytes() {
+        fnv ^= *b as u64;
+        fnv = fnv.wrapping_mul(0x100000001b3);
+    }
     let cache_key = format!(
-        "ai:v1:{scope}:{}:{}:{}",
+        "ai:v2:{scope}:{}:{}:{:016x}",
         req.model.trim(),
         question,
-        ctx_str.len()
+        fnv
     );
     if is_server_key {
         if let Some(hit) = state.intel_cache.get(&cache_key).await {

@@ -44,6 +44,7 @@ fn embedded_src_module(rel: &str) -> Option<&'static str> {
         "services/liveIntel.js" => Some(include_str!("../../../web/src/services/liveIntel.js")),
         "services/engine.js" => Some(include_str!("../../../web/src/services/engine.js")),
         "services/cloudSync.js" => Some(include_str!("../../../web/src/services/cloudSync.js")),
+        "services/aiInsights.js" => Some(include_str!("../../../web/src/services/aiInsights.js")),
         "charts/theme.js" => Some(include_str!("../../../web/src/charts/theme.js")),
         "charts/gestures.js" => Some(include_str!("../../../web/src/charts/gestures.js")),
         "charts/canvases.js" => Some(include_str!("../../../web/src/charts/canvases.js")),
@@ -51,12 +52,16 @@ fn embedded_src_module(rel: &str) -> Option<&'static str> {
             Some(include_str!("../../../web/src/charts/terminalCharts.js"))
         }
         "components/shell.js" => Some(include_str!("../../../web/src/components/shell.js")),
+        "components/aiBriefCard.js" => {
+            Some(include_str!("../../../web/src/components/aiBriefCard.js"))
+        }
         "components/commandModal.js" => {
             Some(include_str!("../../../web/src/components/commandModal.js"))
         }
         "components/parameterRail.js" => {
             Some(include_str!("../../../web/src/components/parameterRail.js"))
         }
+        "pages/homePage.js" => Some(include_str!("../../../web/src/pages/homePage.js")),
         "pages/investorPage.js" => Some(include_str!("../../../web/src/pages/investorPage.js")),
         "pages/institutionsPage.js" => {
             Some(include_str!("../../../web/src/pages/institutionsPage.js"))

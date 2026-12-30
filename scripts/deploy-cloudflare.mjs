@@ -295,7 +295,7 @@ async function main() {
     await cfFetch(`${API_BASE}/workers/scripts/${SCRIPT_NAME}/schedules`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify([{ cron: "*/5 * * * *" }]),
+      body: JSON.stringify([{ cron: "*/15 * * * *" }]),
     });
     await cfFetch(`${API_BASE}/workers/scripts/${SCRIPT_NAME}/subdomain`, {
       method: "POST",

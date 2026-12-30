@@ -207,6 +207,14 @@ pub enum PositionSizingMode {
     CvarTailParity,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TradeDirectionMode {
+    #[default]
+    LongOnly,
+    LongShort,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExecutionRiskConfig {
@@ -227,6 +235,8 @@ pub struct ExecutionRiskConfig {
     pub max_drawdown_circuit_breaker_pct: f64,
     pub position_sizing_mode: PositionSizingMode,
     pub target_volatility_pct: f64,
+    pub trade_direction_mode: TradeDirectionMode,
+    pub short_borrow_bps: f64,
 }
 
 impl Default for ExecutionRiskConfig {
@@ -246,6 +256,8 @@ impl Default for ExecutionRiskConfig {
             max_drawdown_circuit_breaker_pct: 22.0,
             position_sizing_mode: PositionSizingMode::AtrRiskParity,
             target_volatility_pct: 15.0,
+            trade_direction_mode: TradeDirectionMode::LongOnly,
+            short_borrow_bps: 50.0,
         }
     }
 }
@@ -278,6 +290,19 @@ pub enum PendingOrder {
         trailing_stop: bool,
     },
     ExitLong {
+        signal_time: i64,
+        reason: String,
+    },
+    EnterShort {
+        signal_time: i64,
+        signal_atr: f64,
+        reason: String,
+        confidence: f64,
+        stop_atr_multiplier: f64,
+        target_atr_multiplier: Option<f64>,
+        trailing_stop: bool,
+    },
+    ExitShort {
         signal_time: i64,
         reason: String,
     },
@@ -331,6 +356,8 @@ pub struct OpenPosition {
     pub entry_commission: f64,
     pub entry_impact_bps: f64,
     pub entry_reason: String,
+    #[serde(default)]
+    pub is_short: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -352,6 +379,8 @@ pub struct TradeRecord {
     pub bars_held: usize,
     pub entry_reason: String,
     pub exit_reason: String,
+    #[serde(default)]
+    pub is_short: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

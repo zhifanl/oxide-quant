@@ -360,7 +360,18 @@ export function initSupabaseClient(onNavigate) {
 export async function syncFromSupabaseCloud({ silent = false } = {}) {
   if (!state.sb || !state.user) return;
   try {
-    const [prefRes, wlRes, stratRes, portRes, brokerRes, trackedRes] = await Promise.all([
+    const [
+      prefRes,
+      wlRes,
+      stratRes,
+      portRes,
+      brokerRes,
+      trackedRes,
+      lotsRes,
+      alertsRes,
+      journalRes,
+      valsRes,
+    ] = await Promise.all([
       state.sb.from("user_preferences").select("*").maybeSingle(),
       state.sb.from("user_watchlists").select("*").order("created_at", { ascending: false }),
       state.sb.from("saved_strategies").select("*").order("created_at", { ascending: false }),
@@ -370,6 +381,10 @@ export async function syncFromSupabaseCloud({ silent = false } = {}) {
         .from("user_tracked_institutions")
         .select("*")
         .order("created_at", { ascending: false }),
+      state.sb.from("portfolio_lots").select("*").order("trade_date", { ascending: false }),
+      state.sb.from("price_alerts").select("*").order("created_at", { ascending: false }),
+      state.sb.from("investment_journal").select("*").order("created_at", { ascending: false }),
+      state.sb.from("saved_valuations").select("*").order("created_at", { ascending: false }),
     ]);
 
     if (prefRes.data) {
@@ -413,6 +428,31 @@ export async function syncFromSupabaseCloud({ silent = false } = {}) {
 
     if (Array.isArray(stratRes.data)) state.savedStrategies = stratRes.data;
     if (Array.isArray(portRes.data)) state.savedPortfolios = portRes.data;
+    if (Array.isArray(lotsRes?.data) && !lotsRes.error) {
+      state.portfolioLots = lotsRes.data;
+      saveJsonStorage("oxide_portfolio_lots_v6", state.portfolioLots);
+    }
+    if (Array.isArray(alertsRes?.data) && !alertsRes.error) {
+      state.priceAlerts = alertsRes.data;
+      saveJsonStorage("oxide_price_alerts_v6", state.priceAlerts);
+    }
+    if (Array.isArray(journalRes?.data) && !journalRes.error) {
+      state.investmentJournal = journalRes.data;
+      saveJsonStorage("oxide_investment_journal_v6", state.investmentJournal);
+    }
+    if (Array.isArray(valsRes?.data) && !valsRes.error) {
+      state.savedValuations = valsRes.data.map((v) => ({
+        ...v,
+        fair_value: Number(v.fair_value ?? v.fair_value_per_share ?? 0),
+        spot_price: Number(v.spot_price ?? v.spot_price_at_save ?? 0),
+        wacc_pct: Number(v.wacc_pct ?? v.assumptions?.wacc_pct ?? 9.0),
+        fcf_growth_pct: Number(v.fcf_growth_pct ?? v.assumptions?.fcf_growth_pct ?? 10.0),
+        terminal_growth_pct: Number(
+          v.terminal_growth_pct ?? v.assumptions?.terminal_growth_pct ?? 2.75
+        ),
+      }));
+      saveJsonStorage("oxide_saved_valuations_v6", state.savedValuations);
+    }
     if (Array.isArray(trackedRes.data)) {
       state.trackedInstitutions = trackedRes.data.map((r) => ({
         cik: r.cik,
@@ -751,7 +791,8 @@ export async function savePortfolioSnapshot() {
     symbols: rep.symbols,
     allocation_mode: state.portfolioMode,
     rebalance_cadence: state.portfolioCadence,
-    custom_weights: {},
+    custom_weights:
+      state.portfolioMode === "custom_weights" ? { ...(state.portfolioCustomWeights || {}) } : {},
     metrics_snapshot: {
       total_return_pct: rep.metrics.total_return_pct,
       sharpe_ratio: rep.metrics.sharpe_ratio,
@@ -856,6 +897,167 @@ export async function syncPaperBrokerToCloud(onNavigate) {
   showToast(
     error ? `Ledger save error: ${error.message}` : "Paper trading ledger saved to your account"
   );
+}
+
+export async function persistPortfolioLot(lot) {
+  const row = {
+    id: lot.id || crypto.randomUUID(),
+    symbol: String(lot.symbol || "").trim().toUpperCase(),
+    side: lot.side || "buy",
+    shares: Number(lot.shares),
+    cost_basis_per_share: Number(lot.cost_basis_per_share),
+    trade_date: lot.trade_date || new Date().toISOString().slice(0, 10),
+    account_label: String(lot.account_label || "Taxable").slice(0, 48),
+    notes: String(lot.notes || "").slice(0, 240),
+    created_at: lot.created_at || new Date().toISOString(),
+  };
+  if (state.sb && state.user) {
+    const { data, error } = await state.sb
+      .from("portfolio_lots")
+      .insert({ ...row, user_id: state.user.id })
+      .select("*")
+      .single();
+    if (!error && data) {
+      state.portfolioLots = [data, ...(state.portfolioLots || [])];
+      saveJsonStorage("oxide_portfolio_lots_v6", state.portfolioLots);
+      notifyStore("portfolio_lots");
+      return data;
+    }
+  }
+  state.portfolioLots = [row, ...(state.portfolioLots || [])];
+  saveJsonStorage("oxide_portfolio_lots_v6", state.portfolioLots);
+  notifyStore("portfolio_lots");
+  return row;
+}
+
+export async function deletePortfolioLot(id) {
+  if (state.sb && state.user) {
+    await state.sb.from("portfolio_lots").delete().eq("id", id).catch(() => {});
+  }
+  state.portfolioLots = (state.portfolioLots || []).filter((l) => l.id !== id);
+  saveJsonStorage("oxide_portfolio_lots_v6", state.portfolioLots);
+  notifyStore("portfolio_lots");
+}
+
+export async function persistPriceAlert(alert) {
+  const row = {
+    id: alert.id || crypto.randomUUID(),
+    symbol: String(alert.symbol || "").trim().toUpperCase(),
+    condition_type: alert.condition_type || "price_below",
+    threshold_value: alert.threshold_value != null ? Number(alert.threshold_value) : null,
+    note: String(alert.note || "").slice(0, 200),
+    is_active: alert.is_active !== false,
+    created_at: alert.created_at || new Date().toISOString(),
+  };
+  if (state.sb && state.user) {
+    const { data, error } = await state.sb
+      .from("price_alerts")
+      .insert({ ...row, user_id: state.user.id })
+      .select("*")
+      .single();
+    if (!error && data) {
+      state.priceAlerts = [data, ...(state.priceAlerts || [])];
+      saveJsonStorage("oxide_price_alerts_v6", state.priceAlerts);
+      notifyStore("alerts");
+      return data;
+    }
+  }
+  state.priceAlerts = [row, ...(state.priceAlerts || [])];
+  saveJsonStorage("oxide_price_alerts_v6", state.priceAlerts);
+  notifyStore("alerts");
+  return row;
+}
+
+export async function deletePriceAlert(id) {
+  if (state.sb && state.user) {
+    await state.sb.from("price_alerts").delete().eq("id", id).catch(() => {});
+  }
+  state.priceAlerts = (state.priceAlerts || []).filter((a) => a.id !== id);
+  saveJsonStorage("oxide_price_alerts_v6", state.priceAlerts);
+  notifyStore("alerts");
+}
+
+export async function persistJournalEntry(entry) {
+  const row = {
+    id: entry.id || crypto.randomUUID(),
+    symbol: String(entry.symbol || "").trim().toUpperCase(),
+    stance: entry.stance || "buy_thesis",
+    title: String(entry.title || "").slice(0, 160),
+    thesis_notes: String(entry.thesis_notes || "").slice(0, 1000),
+    target_price: entry.target_price != null ? Number(entry.target_price) : null,
+    snapshot_price: entry.snapshot_price != null ? Number(entry.snapshot_price) : null,
+    snapshot_pe: entry.snapshot_pe != null ? Number(entry.snapshot_pe) : null,
+    snapshot_verdict: entry.snapshot_verdict || null,
+    created_at: entry.created_at || new Date().toISOString(),
+  };
+  if (state.sb && state.user) {
+    const { data, error } = await state.sb
+      .from("investment_journal")
+      .insert({ ...row, user_id: state.user.id })
+      .select("*")
+      .single();
+    if (!error && data) {
+      state.investmentJournal = [data, ...(state.investmentJournal || [])];
+      saveJsonStorage("oxide_investment_journal_v6", state.investmentJournal);
+      notifyStore("journal");
+      return data;
+    }
+  }
+  state.investmentJournal = [row, ...(state.investmentJournal || [])];
+  saveJsonStorage("oxide_investment_journal_v6", state.investmentJournal);
+  notifyStore("journal");
+  return row;
+}
+
+export async function deleteJournalEntry(id) {
+  if (state.sb && state.user) {
+    await state.sb.from("investment_journal").delete().eq("id", id).catch(() => {});
+  }
+  state.investmentJournal = (state.investmentJournal || []).filter((j) => j.id !== id);
+  saveJsonStorage("oxide_investment_journal_v6", state.investmentJournal);
+  notifyStore("journal");
+}
+
+export async function persistSavedValuation(snap) {
+  const row = {
+    id: snap.id || crypto.randomUUID(),
+    symbol: String(snap.symbol || "").trim().toUpperCase(),
+    fair_value: Number(snap.fair_value ?? 0),
+    spot_price: Number(snap.spot_price ?? 0),
+    upside_pct: Number(snap.upside_pct ?? 0),
+    implied_cagr_pct:
+      snap.implied_cagr_pct != null ? Number(snap.implied_cagr_pct) : null,
+    wacc_pct: Number(snap.wacc_pct ?? 9.0),
+    fcf_growth_pct: Number(snap.fcf_growth_pct ?? 10.0),
+    terminal_growth_pct: Number(snap.terminal_growth_pct ?? 2.75),
+    created_at: snap.created_at || new Date().toISOString(),
+  };
+  if (state.sb && state.user) {
+    const { data, error } = await state.sb
+      .from("saved_valuations")
+      .insert({ ...row, user_id: state.user.id })
+      .select("*")
+      .single();
+    if (!error && data) {
+      state.savedValuations = [data, ...(state.savedValuations || [])].slice(0, 50);
+      saveJsonStorage("oxide_saved_valuations_v6", state.savedValuations);
+      notifyStore("valuations");
+      return data;
+    }
+  }
+  state.savedValuations = [row, ...(state.savedValuations || [])].slice(0, 50);
+  saveJsonStorage("oxide_saved_valuations_v6", state.savedValuations);
+  notifyStore("valuations");
+  return row;
+}
+
+export async function deleteSavedValuation(id) {
+  if (state.sb && state.user) {
+    await state.sb.from("saved_valuations").delete().eq("id", id).catch(() => {});
+  }
+  state.savedValuations = (state.savedValuations || []).filter((v) => v.id !== id);
+  saveJsonStorage("oxide_saved_valuations_v6", state.savedValuations);
+  notifyStore("valuations");
 }
 
 export async function signOutCloud(scope = "local") {

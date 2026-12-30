@@ -1661,27 +1661,72 @@ async function fetchLiveInstitution13F(
   return result;
 }
 
+const SEC_8K_ITEM_LABELS: Record<string, string> = {
+  "1.01": "Material Definitive Agreement",
+  "1.02": "Termination of Material Agreement",
+  "1.03": "Bankruptcy / Receivership",
+  "1.05": "Cybersecurity Incident",
+  "2.01": "Acquisition / Disposition of Assets",
+  "2.02": "Earnings / Results of Operations",
+  "2.03": "Direct Financial Obligation",
+  "2.05": "Exit / Restructuring Costs",
+  "2.06": "Material Asset Impairment",
+  "3.01": "Delisting / Listing Transfer Notice",
+  "3.02": "Unregistered Equity Sales",
+  "4.01": "Change in Certifying Accountant",
+  "4.02": "Non-Reliance / Accounting Restatement",
+  "5.01": "Change in Control",
+  "5.02": "Executive / Director Change",
+  "5.03": "Charter / Bylaw Amendment",
+  "5.07": "Shareholder Vote Results",
+  "7.01": "Regulation FD Disclosure",
+  "8.01": "Other Material Event",
+  "9.01": "Financial Statements & Exhibits",
+};
+
+function decode8kItems(itemsRaw: unknown): { labels: string[]; isAlert: boolean } {
+  const arr = Array.isArray(itemsRaw)
+    ? itemsRaw.map((x) => String(x || "").trim()).filter(Boolean)
+    : String(itemsRaw || "")
+        .split(/[,\s]+/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+  const labels: string[] = [];
+  let isAlert = false;
+  for (const code of arr) {
+    if (code === "9.01" && arr.length > 1) continue;
+    if (code === "4.01" || code === "4.02" || code === "1.03" || code === "1.05" || code === "2.06" || code === "5.02") {
+      isAlert = true;
+    }
+    labels.push(SEC_8K_ITEM_LABELS[code] ? `${code} ${SEC_8K_ITEM_LABELS[code]}` : `Item ${code}`);
+  }
+  return { labels, isAlert };
+}
+
+async function resolveTickerToCik(
+  rawSymbolOrCik: string
+): Promise<{ cik: string; symbol: string; companyName: string } | null> {
+  const query = String(rawSymbolOrCik || "").trim().toUpperCase();
+  if (!query || query.startsWith("STRESS-") || query.endsWith("-USD")) return null;
+  const secCompanies = await getLiveSecListedCompanies().catch(() => [] as SecTickerEntry[]);
+  if (/^\d{4,10}$/.test(query)) {
+    const cik = padCik(query);
+    const byCik = secCompanies.find((c) => c.cik === cik);
+    return { cik, symbol: byCik?.ticker || query, companyName: byCik?.name || query };
+  }
+  const cleanTicker = query.replace(/\./g, "-");
+  const hit =
+    secCompanies.find((c) => c.ticker === query || c.ticker === cleanTicker) ||
+    secCompanies.find((c) => c.ticker === query.replace(/-/g, "."));
+  if (!hit) return null;
+  return { cik: hit.cik, symbol: hit.ticker, companyName: hit.name };
+}
+
 async function fetchLiveCompanyFilings(rawSymbolOrCik: string): Promise<Record<string, unknown>> {
   const query = String(rawSymbolOrCik || "").trim().toUpperCase();
-  if (!query || query.startsWith("STRESS-") || query.endsWith("-USD")) {
-    return { symbol: query, cik: null, filings: [] };
-  }
-  let cik = /^\d{4,10}$/.test(query) ? padCik(query) : null;
-  let resolvedSym = query;
-  const secCompanies = await getLiveSecListedCompanies().catch(() => [] as SecTickerEntry[]);
-
-  if (!cik) {
-    const cleanTicker = query.replace(/\./g, "-");
-    const hit =
-      secCompanies.find((c) => c.ticker === query || c.ticker === cleanTicker) ||
-      secCompanies.find((c) => c.ticker === query.replace(/-/g, "."));
-    if (!hit) return { symbol: query, cik: null, filings: [] };
-    cik = hit.cik;
-    resolvedSym = hit.ticker;
-  } else {
-    const byCik = secCompanies.find((c) => c.cik === cik);
-    if (byCik) resolvedSym = byCik.ticker;
-  }
+  const resolved = await resolveTickerToCik(query);
+  if (!resolved) return { symbol: query, cik: null, filings: [] };
+  const { cik, symbol: resolvedSym } = resolved;
 
   const subResp = await fetch(`https://data.sec.gov/submissions/CIK${cik}.json`, {
     headers: SEC_HEADERS,
@@ -1709,7 +1754,7 @@ async function fetchLiveCompanyFilings(rawSymbolOrCik: string): Promise<Record<s
   const filings = [];
   let form4Count = 0;
 
-  for (let i = 0; i < forms.length && filings.length < 14; i++) {
+  for (let i = 0; i < forms.length && filings.length < 16; i++) {
     const form = String(forms[i] || "").trim();
     if (!materialForms.has(form)) continue;
     if (form === "4") {
@@ -1719,9 +1764,7 @@ async function fetchLiveCompanyFilings(rawSymbolOrCik: string): Promise<Record<s
     const acc = String(accessions[i] || "");
     const accNoDash = acc.replace(/-/g, "");
     const primDoc = String(primaryDocs[i] || "");
-    const rawItems = Array.isArray(itemsArr[i])
-      ? (itemsArr[i] as string[]).join(", ")
-      : String(itemsArr[i] || "");
+    const decoded = decode8kItems(itemsArr[i]);
     const desc = String(primaryDescs[i] || "").trim();
     const category =
       form.startsWith("10-K") || form === "20-F" || form === "40-F"
@@ -1729,7 +1772,9 @@ async function fetchLiveCompanyFilings(rawSymbolOrCik: string): Promise<Record<s
         : form.startsWith("10-Q")
         ? "Quarterly Report"
         : form.startsWith("8-K") || form === "6-K"
-        ? `Current Material Event${rawItems ? ` (Items ${rawItems})` : ""}`
+        ? decoded.labels.length
+          ? decoded.labels.join(" · ")
+          : "Current Material Event"
         : form === "4"
         ? "Insider Ownership Change"
         : form.startsWith("SC 13")
@@ -1745,6 +1790,8 @@ async function fetchLiveCompanyFilings(rawSymbolOrCik: string): Promise<Record<s
     filings.push({
       form,
       category,
+      is_material_alert: form.startsWith("8-K") && decoded.isAlert,
+      decoded_items: decoded.labels,
       filing_date: String(filingDates[i] || ""),
       report_date: String(reportDates[i] || ""),
       accession_number: acc,
@@ -1760,6 +1807,597 @@ async function fetchLiveCompanyFilings(rawSymbolOrCik: string): Promise<Record<s
     sic_description: sicDesc,
     fiscal_year_end: fiscalYearEnd,
     filings,
+  };
+}
+
+interface XbrlFactPoint {
+  end: string;
+  start?: string;
+  val: number;
+  form: string;
+  filed: string;
+  fy?: number;
+  fp?: string;
+  frame?: string;
+}
+
+const xbrlCache = new Map<string, CacheBox<Record<string, unknown>>>();
+
+function extractXbrlSeries(
+  factsRoot: Record<string, unknown>,
+  namespaces: string[],
+  tagCandidates: string[],
+  unitCandidates: string[],
+  isInstant: boolean
+): { annual: Map<string, number>; quarterly: Map<string, number> } {
+  const annual = new Map<string, { val: number; filed: string }>();
+  const quarterly = new Map<string, { val: number; filed: string }>();
+
+  for (const ns of namespaces) {
+    const nsObj = factsRoot[ns] as Record<string, unknown> | undefined;
+    if (!nsObj || typeof nsObj !== "object") continue;
+    for (const tag of tagCandidates) {
+      const concept = nsObj[tag] as { units?: Record<string, XbrlFactPoint[]> } | undefined;
+      if (!concept?.units) continue;
+      for (const unitKey of unitCandidates) {
+        const pts = concept.units[unitKey];
+        if (!Array.isArray(pts) || pts.length === 0) continue;
+
+        for (const p of pts) {
+          const val = Number(p.val);
+          if (!Number.isFinite(val) || !p.end) continue;
+          const form = String(p.form || "").toUpperCase();
+          const is10k = form === "10-K" || form === "10-K/A" || form === "20-F" || form === "40-F";
+          const is10q = form === "10-Q" || form === "10-Q/A";
+          if (!is10k && !is10q) continue;
+
+          const filed = String(p.filed || "");
+          let durationDays = 0;
+          if (!isInstant && p.start && p.end) {
+            durationDays = Math.round((Date.parse(p.end) - Date.parse(p.start)) / 86_400_000);
+          }
+
+          if (is10k && (isInstant || (durationDays >= 300 && durationDays <= 400))) {
+            const yrKey = p.end.slice(0, 4);
+            const prev = annual.get(yrKey);
+            if (!prev || filed >= prev.filed) {
+              annual.set(yrKey, { val, filed });
+            }
+          } else if (
+            (is10q || is10k) &&
+            (isInstant ? p.fp && p.fp !== "FY" : durationDays >= 70 && durationDays <= 115)
+          ) {
+            const qKey = p.end.slice(0, 7);
+            const prev = quarterly.get(qKey);
+            if (!prev || filed >= prev.filed) {
+              quarterly.set(qKey, { val, filed });
+            }
+          }
+        }
+        if (annual.size >= 3) break;
+      }
+      if (annual.size >= 3) break;
+    }
+    if (annual.size >= 3) break;
+  }
+
+  return {
+    annual: new Map(Array.from(annual.entries()).map(([k, v]) => [k, v.val])),
+    quarterly: new Map(Array.from(quarterly.entries()).map(([k, v]) => [k, v.val])),
+  };
+}
+
+function calcCagrPct(startVal: number | null, endVal: number | null, years: number): number | null {
+  if (startVal == null || endVal == null || startVal <= 0 || endVal <= 0 || years <= 0) return null;
+  return Number(((Math.pow(endVal / startVal, 1 / years) - 1) * 100).toFixed(2));
+}
+
+async function fetchLiveXbrlFinancials(rawSymbolOrCik: string): Promise<Record<string, unknown>> {
+  const resolved = await resolveTickerToCik(rawSymbolOrCik);
+  if (!resolved) {
+    return { symbol: rawSymbolOrCik.toUpperCase(), cik: null, available: false, annual: [], quarterly: [] };
+  }
+  const { cik, symbol, companyName } = resolved;
+  const cached = xbrlCache.get(cik);
+  if (cached && Date.now() - cached.ts < 6 * 3600_000) {
+    return cached.data;
+  }
+  if (xbrlCache.size > 120) xbrlCache.clear();
+
+  const resp = await fetch(`https://data.sec.gov/api/xbrl/companyfacts/CIK${cik}.json`, {
+    headers: SEC_HEADERS,
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!resp.ok) {
+    return {
+      symbol,
+      cik,
+      company_name: companyName,
+      available: false,
+      error: `SEC XBRL companyfacts HTTP ${resp.status}`,
+      annual: [],
+      quarterly: [],
+    };
+  }
+  const json = await resp.json();
+  const facts = (json?.facts || {}) as Record<string, unknown>;
+  const entityName = String(json?.entityName || companyName);
+
+  const nsFlow = ["us-gaap", "ifrs-full"];
+  const usdUnits = ["USD"];
+  const epsUnits = ["USD/shares"];
+  const shareUnits = ["shares"];
+
+  const rev = extractXbrlSeries(
+    facts,
+    nsFlow,
+    [
+      "RevenueFromContractWithCustomerExcludingAssessedTax",
+      "Revenues",
+      "SalesRevenueNet",
+      "RevenueFromContractWithCustomerIncludingAssessedTax",
+      "SalesRevenueGoodsNet",
+      "SalesRevenueServicesNet",
+      "Revenue",
+    ],
+    usdUnits,
+    false
+  );
+  const gross = extractXbrlSeries(facts, nsFlow, ["GrossProfit"], usdUnits, false);
+  const opInc = extractXbrlSeries(
+    facts,
+    nsFlow,
+    ["OperatingIncomeLoss", "ProfitLossFromOperatingActivities"],
+    usdUnits,
+    false
+  );
+  const netInc = extractXbrlSeries(
+    facts,
+    nsFlow,
+    ["NetIncomeLoss", "ProfitLoss", "NetIncomeLossAvailableToCommonStockholdersBasic"],
+    usdUnits,
+    false
+  );
+  const eps = extractXbrlSeries(
+    facts,
+    nsFlow,
+    ["EarningsPerShareDiluted", "DilutedEarningsLossPerShare", "EarningsPerShareBasic"],
+    epsUnits,
+    false
+  );
+  const ocf = extractXbrlSeries(
+    facts,
+    nsFlow,
+    ["NetCashProvidedByUsedInOperatingActivities", "CashFlowsFromUsedInOperatingActivities"],
+    usdUnits,
+    false
+  );
+  const capex = extractXbrlSeries(
+    facts,
+    nsFlow,
+    [
+      "PaymentsToAcquirePropertyPlantAndEquipment",
+      "PaymentsToAcquireProductiveAssets",
+      "CapitalExpendituresIncurredButNotYetPaid",
+    ],
+    usdUnits,
+    false
+  );
+  const sbc = extractXbrlSeries(
+    facts,
+    nsFlow,
+    ["ShareBasedCompensation", "AllocatedShareBasedCompensationExpense"],
+    usdUnits,
+    false
+  );
+  const buybacks = extractXbrlSeries(
+    facts,
+    nsFlow,
+    ["PaymentsForRepurchaseOfCommonStock"],
+    usdUnits,
+    false
+  );
+  const divs = extractXbrlSeries(
+    facts,
+    nsFlow,
+    ["PaymentsOfDividendsCommonStock", "PaymentsOfDividends"],
+    usdUnits,
+    false
+  );
+  const cash = extractXbrlSeries(
+    facts,
+    nsFlow,
+    [
+      "CashAndCashEquivalentsAtCarryingValue",
+      "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+      "CashAndCashEquivalents",
+    ],
+    usdUnits,
+    true
+  );
+  const ltDebt = extractXbrlSeries(
+    facts,
+    nsFlow,
+    ["LongTermDebtNoncurrent", "LongTermDebt", "LongTermDebtAndCapitalLeaseObligations"],
+    usdUnits,
+    true
+  );
+  const stDebt = extractXbrlSeries(
+    facts,
+    nsFlow,
+    ["LongTermDebtCurrent", "ShortTermBorrowings", "DebtCurrent"],
+    usdUnits,
+    true
+  );
+  const equity = extractXbrlSeries(
+    facts,
+    nsFlow,
+    ["StockholdersEquity", "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"],
+    usdUnits,
+    true
+  );
+  const shares = extractXbrlSeries(
+    facts,
+    ["us-gaap", "dei", "ifrs-full"],
+    [
+      "WeightedAverageNumberOfDilutedSharesOutstanding",
+      "CommonStockSharesOutstanding",
+      "EntityCommonStockSharesOutstanding",
+    ],
+    shareUnits,
+    false
+  );
+  const sharesInstant = extractXbrlSeries(
+    facts,
+    ["dei", "us-gaap"],
+    ["EntityCommonStockSharesOutstanding", "CommonStockSharesOutstanding"],
+    shareUnits,
+    true
+  );
+
+  const allYears = Array.from(
+    new Set([
+      ...rev.annual.keys(),
+      ...netInc.annual.keys(),
+      ...ocf.annual.keys(),
+    ])
+  )
+    .sort()
+    .slice(-10);
+
+  const annual = allYears.map((yr) => {
+    const r = rev.annual.get(yr) ?? null;
+    const g = gross.annual.get(yr) ?? null;
+    const op = opInc.annual.get(yr) ?? null;
+    const ni = netInc.annual.get(yr) ?? null;
+    const cfo = ocf.annual.get(yr) ?? null;
+    const cx = capex.annual.get(yr) != null ? Math.abs(capex.annual.get(yr)!) : null;
+    const fcf = cfo != null ? cfo - (cx ?? 0) : null;
+    const csh = cash.annual.get(yr) ?? null;
+    const debt =
+      ltDebt.annual.get(yr) != null || stDebt.annual.get(yr) != null
+        ? (ltDebt.annual.get(yr) ?? 0) + (stDebt.annual.get(yr) ?? 0)
+        : null;
+    const sh = shares.annual.get(yr) ?? sharesInstant.annual.get(yr) ?? null;
+    const eq = equity.annual.get(yr) ?? null;
+    const sbcVal = sbc.annual.get(yr) ?? null;
+    const bbVal = buybacks.annual.get(yr) != null ? Math.abs(buybacks.annual.get(yr)!) : null;
+    const dvVal = divs.annual.get(yr) != null ? Math.abs(divs.annual.get(yr)!) : null;
+
+    return {
+      period: yr,
+      revenue: r,
+      gross_profit: g,
+      operating_income: op,
+      net_income: ni,
+      eps_diluted: eps.annual.get(yr) ?? null,
+      operating_cash_flow: cfo,
+      capex: cx,
+      free_cash_flow: fcf,
+      sbc: sbcVal,
+      buybacks: bbVal,
+      dividends_paid: dvVal,
+      cash: csh,
+      total_debt: debt,
+      net_debt: debt != null && csh != null ? debt - csh : null,
+      stockholders_equity: eq,
+      shares_diluted: sh,
+      gross_margin_pct: r && g != null && r > 0 ? Number(((g / r) * 100).toFixed(1)) : null,
+      operating_margin_pct: r && op != null && r > 0 ? Number(((op / r) * 100).toFixed(1)) : null,
+      net_margin_pct: r && ni != null && r > 0 ? Number(((ni / r) * 100).toFixed(1)) : null,
+      fcf_margin_pct: r && fcf != null && r > 0 ? Number(((fcf / r) * 100).toFixed(1)) : null,
+      roic_proxy_pct:
+        op != null && eq != null && debt != null && eq + debt - (csh ?? 0) > 0
+          ? Number((((op * 0.79) / (eq + debt - (csh ?? 0))) * 100).toFixed(1))
+          : null,
+    };
+  });
+
+  const allQuarters = Array.from(
+    new Set([...rev.quarterly.keys(), ...netInc.quarterly.keys()])
+  )
+    .sort()
+    .slice(-12);
+
+  const quarterly = allQuarters.map((q) => {
+    const r = rev.quarterly.get(q) ?? null;
+    const ni = netInc.quarterly.get(q) ?? null;
+    const cfo = ocf.quarterly.get(q) ?? null;
+    const cx = capex.quarterly.get(q) != null ? Math.abs(capex.quarterly.get(q)!) : null;
+    return {
+      period: q,
+      revenue: r,
+      gross_profit: gross.quarterly.get(q) ?? null,
+      operating_income: opInc.quarterly.get(q) ?? null,
+      net_income: ni,
+      eps_diluted: eps.quarterly.get(q) ?? null,
+      free_cash_flow: cfo != null ? cfo - (cx ?? 0) : null,
+      net_margin_pct: r && ni != null && r > 0 ? Number(((ni / r) * 100).toFixed(1)) : null,
+    };
+  });
+
+  const latest = annual[annual.length - 1] || null;
+  const yr3 = annual.length >= 4 ? annual[annual.length - 4] : null;
+  const yr5 = annual.length >= 6 ? annual[annual.length - 6] : null;
+  const yrOldest = annual.length >= 2 ? annual[0] : null;
+  const fullSpanYears = annual.length >= 2 ? annual.length - 1 : 0;
+
+  const summary = {
+    latest_fiscal_year: latest?.period || null,
+    years_available: annual.length,
+    revenue_cagr_3y_pct: calcCagrPct(yr3?.revenue ?? null, latest?.revenue ?? null, 3),
+    revenue_cagr_5y_pct: calcCagrPct(yr5?.revenue ?? null, latest?.revenue ?? null, 5),
+    revenue_cagr_full_pct: calcCagrPct(
+      yrOldest?.revenue ?? null,
+      latest?.revenue ?? null,
+      fullSpanYears
+    ),
+    fcf_cagr_5y_pct: calcCagrPct(yr5?.free_cash_flow ?? null, latest?.free_cash_flow ?? null, 5),
+    eps_cagr_5y_pct: calcCagrPct(yr5?.eps_diluted ?? null, latest?.eps_diluted ?? null, 5),
+    latest_fcf: latest?.free_cash_flow ?? null,
+    latest_cash: latest?.cash ?? null,
+    latest_debt: latest?.total_debt ?? null,
+    latest_shares_diluted: latest?.shares_diluted ?? null,
+    sbc_pct_of_fcf:
+      latest?.sbc != null && latest?.free_cash_flow && latest.free_cash_flow > 0
+        ? Number(((latest.sbc / latest.free_cash_flow) * 100).toFixed(1))
+        : null,
+    fcf_payout_ratio_pct:
+      latest?.dividends_paid != null && latest?.free_cash_flow && latest.free_cash_flow > 0
+        ? Number(((latest.dividends_paid / latest.free_cash_flow) * 100).toFixed(1))
+        : null,
+  };
+
+  const result = {
+    symbol,
+    cik,
+    company_name: entityName,
+    available: annual.length > 0,
+    fetched_at: new Date().toISOString(),
+    summary,
+    annual,
+    quarterly,
+  };
+  xbrlCache.set(cik, { ts: Date.now(), data: result });
+  return result;
+}
+
+const insiderCache = new Map<string, CacheBox<Record<string, unknown>>>();
+
+async function fetchLiveInsiderFlow(rawSymbolOrCik: string): Promise<Record<string, unknown>> {
+  const resolved = await resolveTickerToCik(rawSymbolOrCik);
+  if (!resolved) {
+    return { symbol: rawSymbolOrCik.toUpperCase(), cik: null, transactions: [], summary: null };
+  }
+  const { cik, symbol, companyName } = resolved;
+  const cached = insiderCache.get(cik);
+  if (cached && Date.now() - cached.ts < 3 * 3600_000) return cached.data;
+
+  const subResp = await fetch(`https://data.sec.gov/submissions/CIK${cik}.json`, {
+    headers: SEC_HEADERS,
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!subResp.ok) return { symbol, cik, transactions: [], summary: null };
+  const sub = await subResp.json();
+  const recent = sub?.filings?.recent || {};
+  const forms: string[] = recent.form ?? [];
+  const accessions: string[] = recent.accessionNumber ?? [];
+  const filingDates: string[] = recent.filingDate ?? [];
+  const primaryDocs: string[] = recent.primaryDocument ?? [];
+  const numericCik = String(Number(cik));
+
+  const form4Targets: Array<{ acc: string; date: string; doc: string }> = [];
+  for (let i = 0; i < forms.length && form4Targets.length < 10; i++) {
+    if (String(forms[i] || "").trim() === "4") {
+      const rawDoc = String(primaryDocs[i] || "").trim();
+      const xmlDoc = rawDoc.includes("/") ? rawDoc.split("/").pop() || rawDoc : rawDoc;
+      if (xmlDoc.toLowerCase().endsWith(".xml")) {
+        form4Targets.push({
+          acc: String(accessions[i] || ""),
+          date: String(filingDates[i] || ""),
+          doc: xmlDoc,
+        });
+      }
+    }
+  }
+
+  const transactions: Array<{
+    filing_date: string;
+    transaction_date: string;
+    owner_name: string;
+    role: string;
+    code: string;
+    action_label: string;
+    shares: number;
+    price: number | null;
+    value_usd: number;
+    url: string;
+  }> = [];
+
+  await Promise.all(
+    form4Targets.map(async (f4) => {
+      const accNoDash = f4.acc.replace(/-/g, "");
+      const xmlUrl = `https://www.sec.gov/Archives/edgar/data/${numericCik}/${accNoDash}/${f4.doc}`;
+      try {
+        const r = await fetch(xmlUrl, {
+          headers: SEC_HEADERS,
+          signal: AbortSignal.timeout(6000),
+        });
+        if (!r.ok) return;
+        const xml = await readBoundedText(r, 256 * 1024);
+        const lower = xml.toLowerCase();
+        const ownerName = decodeXmlEntities(extractXmlTag(xml, "rptOwnerName", lower)) || "Insider";
+        const officerTitle = decodeXmlEntities(extractXmlTag(xml, "officerTitle", lower));
+        const isDir = extractXmlTag(xml, "isDirector", lower) === "1" || extractXmlTag(xml, "isDirector", lower).toLowerCase() === "true";
+        const isOff = extractXmlTag(xml, "isOfficer", lower) === "1" || extractXmlTag(xml, "isOfficer", lower).toLowerCase() === "true";
+        const role = officerTitle || (isOff ? "Officer" : isDir ? "Director" : "10% Owner");
+
+        let cursor = 0;
+        while (cursor < lower.length) {
+          const idx = lower.indexOf("<nonderivativetransaction", cursor);
+          if (idx < 0) break;
+          const endIdx = lower.indexOf("</nonderivativetransaction>", idx);
+          if (endIdx < 0) break;
+          const blk = xml.slice(idx, endIdx);
+          const lBlk = lower.slice(idx, endIdx);
+          cursor = endIdx + 27;
+
+          const code = extractXmlTag(blk, "transactionCode", lBlk).toUpperCase();
+          if (!code || !["P", "S", "M", "A"].includes(code)) continue;
+          const txDate = extractXmlTag(extractXmlTag(blk, "transactionDate", lBlk), "value") || f4.date;
+          const sh = Number(extractXmlTag(extractXmlTag(blk, "transactionShares", lBlk), "value") || "0");
+          const pxRaw = extractXmlTag(extractXmlTag(blk, "transactionPricePerShare", lBlk), "value");
+          const px = pxRaw ? Number(pxRaw) : null;
+          if (!(sh > 0)) continue;
+
+          const valueUsd = px && Number.isFinite(px) && px > 0 ? sh * px : 0;
+          const actionLabel =
+            code === "P"
+              ? "Open-Market Buy"
+              : code === "S"
+              ? "Open-Market Sale"
+              : code === "M"
+              ? "Option Exercise"
+              : "Grant / Award";
+
+          transactions.push({
+            filing_date: f4.date,
+            transaction_date: txDate,
+            owner_name: ownerName,
+            role,
+            code,
+            action_label: actionLabel,
+            shares: Math.round(sh),
+            price: px && Number.isFinite(px) && px > 0 ? Number(px.toFixed(2)) : null,
+            value_usd: Math.round(valueUsd),
+            url: `https://www.sec.gov/Archives/edgar/data/${numericCik}/${accNoDash}/${f4.acc}-index.htm`,
+          });
+        }
+      } catch {
+        // ignore single malformed xml
+      }
+    })
+  );
+
+  transactions.sort((a, b) => b.transaction_date.localeCompare(a.transaction_date));
+
+  const cutoff90d = Date.now() - 90 * 86_400_000;
+  let buyUsd90d = 0;
+  let sellUsd90d = 0;
+  const uniqueBuyers = new Set<string>();
+  const uniqueSellers = new Set<string>();
+  for (const tx of transactions) {
+    const ts = Date.parse(tx.transaction_date || tx.filing_date);
+    if (!Number.isFinite(ts) || ts < cutoff90d) continue;
+    if (tx.code === "P") {
+      buyUsd90d += tx.value_usd;
+      uniqueBuyers.add(tx.owner_name);
+    } else if (tx.code === "S") {
+      sellUsd90d += tx.value_usd;
+      uniqueSellers.add(tx.owner_name);
+    }
+  }
+
+  let signalBadge = "NEUTRAL INSIDER FLOW";
+  let signalTone = "neutral";
+  if (uniqueBuyers.size >= 2 && buyUsd90d > 100_000) {
+    signalBadge = "CLUSTER INSIDER BUYING";
+    signalTone = "bullish";
+  } else if (buyUsd90d > sellUsd90d && buyUsd90d > 50_000) {
+    signalBadge = "NET INSIDER ACCUMULATION";
+    signalTone = "bullish";
+  } else if (sellUsd90d > 5_000_000 && buyUsd90d === 0) {
+    signalBadge = "HEAVY INSIDER SELLING";
+    signalTone = "warning";
+  }
+
+  const data = {
+    symbol,
+    cik,
+    company_name: String(sub?.name || companyName),
+    fetched_at: new Date().toISOString(),
+    summary: {
+      open_market_buy_usd_90d: Math.round(buyUsd90d),
+      open_market_sell_usd_90d: Math.round(sellUsd90d),
+      net_flow_usd_90d: Math.round(buyUsd90d - sellUsd90d),
+      unique_buyers_90d: uniqueBuyers.size,
+      unique_sellers_90d: uniqueSellers.size,
+      signal_badge: signalBadge,
+      signal_tone: signalTone,
+    },
+    transactions: transactions.slice(0, 25),
+  };
+  insiderCache.set(cik, { ts: Date.now(), data });
+  return data;
+}
+
+async function fetchReverse13fHolders(
+  symbolRaw: string,
+  companyHint = ""
+): Promise<Record<string, unknown>> {
+  const resolved = await resolveTickerToCik(symbolRaw);
+  const symbol = resolved?.symbol || symbolRaw.toUpperCase();
+  const baseName = (companyHint || resolved?.companyName || symbol)
+    .replace(/\b(INC|CORP|CORPORATION|CO|PLC|LTD|HOLDINGS|GROUP|NV)\b\.?/gi, "")
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .join(" ");
+
+  if (!baseName) return { symbol, holders: [] };
+  const startDt = new Date(Date.now() - 180 * 86_400_000).toISOString().slice(0, 10);
+  const endDt = new Date().toISOString().slice(0, 10);
+  const url = `https://efts.sec.gov/LATEST/search-index?q=${encodeURIComponent(
+    `"${baseName}"`
+  )}&forms=13F-HR&dateRange=custom&startdt=${startDt}&enddt=${endDt}&size=25`;
+
+  const resp = await fetch(url, { headers: SEC_HEADERS, signal: AbortSignal.timeout(7500) });
+  if (!resp.ok) return { symbol, query: baseName, holders: [] };
+  const json = await resp.json();
+  const seen = new Set<string>();
+  const holders = [];
+  for (const h of json?.hits?.hits || []) {
+    const src = h?._source;
+    const rawCik = Array.isArray(src?.ciks) ? src.ciks[0] : null;
+    if (!rawCik) continue;
+    const cik = padCik(rawCik);
+    if (seen.has(cik)) continue;
+    seen.add(cik);
+    const rawName = Array.isArray(src?.display_names) ? String(src.display_names[0] || "") : "";
+    const cleanName = rawName.replace(/\s*\(CIK\s*\d+\)\s*$/i, "").trim() || `CIK ${cik}`;
+    holders.push({
+      cik,
+      institution_name: cleanName,
+      category: inferInstitutionCategoryLabel(cleanName, src?.form || "13F-HR"),
+      filing_date: String(src?.file_date || ""),
+      location: Array.isArray(src?.biz_locations) ? String(src.biz_locations[0] || "") : "",
+    });
+  }
+  return {
+    symbol,
+    query: baseName,
+    total_filers_matched: Number(json?.hits?.total?.value || holders.length),
+    holders: holders.slice(0, 18),
   };
 }
 
@@ -1812,6 +2450,36 @@ Deno.serve(async (req: Request) => {
         url.searchParams.get("q") ||
         "";
       const data = await fetchLiveCompanyFilings(target);
+      return new Response(JSON.stringify(data), { headers: CORS_HEADERS });
+    }
+
+    if (action === "xbrl_financials") {
+      const target =
+        url.searchParams.get("symbol") ||
+        url.searchParams.get("cik") ||
+        url.searchParams.get("q") ||
+        "";
+      const data = await fetchLiveXbrlFinancials(target);
+      return new Response(JSON.stringify(data), { headers: CORS_HEADERS });
+    }
+
+    if (action === "insider_flow") {
+      const target =
+        url.searchParams.get("symbol") ||
+        url.searchParams.get("cik") ||
+        url.searchParams.get("q") ||
+        "";
+      const data = await fetchLiveInsiderFlow(target);
+      return new Response(JSON.stringify(data), { headers: CORS_HEADERS });
+    }
+
+    if (action === "reverse_13f") {
+      const target =
+        url.searchParams.get("symbol") ||
+        url.searchParams.get("cik") ||
+        "";
+      const hint = url.searchParams.get("q") || "";
+      const data = await fetchReverse13fHolders(target, hint);
       return new Response(JSON.stringify(data), { headers: CORS_HEADERS });
     }
 

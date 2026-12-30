@@ -9,13 +9,13 @@ This document defines the architecture invariants, review rubrics, and `$0.00` f
 OxideQuant compiles a single pure-Rust quantitative core across three execution targets:
 
 1. **`crates/oxide-core`** — Pure Rust quantitative engine:
-   - Causal `T+1` next-bar-open backtester (`backtest.rs`), 8 quantitative strategies (`strategies.rs`), 4 position-sizing engines (`ATR Stop Parity`, `Annualized Vol Target`, `Empirical Half-Kelly`, `95% CVaR Parity`), Almgren-Chriss square-root market-impact friction, walk-forward `70/30` OOS optimizer (`optimizer.rs`), 6-method Markowitz & Shrinkage portfolio allocator (`portfolio.rs`), 10-discipline cross-sectional screener (`screener.rs`), 4-pane technical + Support/Resistance dossier builder (`investor_hub.rs`), event-driven paper execution engine (`broker.rs`), and 12 self-auditing mathematical invariants (`validation.rs`).
+   - Causal `T+1` next-bar-open backtester (`backtest.rs`) supporting both Long-Only and collateralized Long/Short with daily borrow carry, 8 quantitative strategies (`strategies.rs`), 4 position-sizing engines (`ATR Stop Parity`, `Annualized Vol Target`, `Empirical Half-Kelly`, `95% CVaR Parity`), Almgren-Chriss square-root market-impact friction, walk-forward `70/30` OOS optimizer (`optimizer.rs`), 6-method Markowitz & Shrinkage portfolio allocator with Real 2000/2008/2020/2022 Historical Crisis Replay (`portfolio.rs`), 2-stage DCF & Reverse-DCF solver (`valuation.rs`), 1–40Y DRIP/DCA income simulator (`income.rs`), 2–5 ticker rebased comparator (`comparator.rs`), 10-discipline cross-sectional screener (`screener.rs`), 4-pane technical + Support/Resistance dossier builder (`investor_hub.rs`), event-driven paper execution engine with discretionary market orders (`broker.rs`), and 18 self-auditing mathematical invariants (`validation.rs`).
 2. **`crates/oxide-wasm` + `cloudflare/`** — Edge WebAssembly Worker & 24/7 Stateful Paper Broker:
-   - `cloudflare/worker.mjs` serves `web/` static assets and `/api/*` endpoints, verifies `ES256` (ECDSA P-256 via JWKS) and `HS256` session tokens, enforces streaming `2 MB` request bounds (`readBoundedJson`), and validates Turnstile tokens server-side.
-   - `cloudflare/brokerDO.mjs` runs per-desk 24/7 stateful paper execution with WebSocket hibernation and free-tier idle quota throttling.
+   - `cloudflare/worker.mjs` serves `web/` static assets and `/api/*` endpoints (`/api/market-pulse`, `/api/watchlist-quotes`, `/api/candles`, `/api/intel`, quant & broker endpoints), verifies `ES256` (ECDSA P-256 via JWKS) and `HS256` session tokens, enforces streaming `2 MB` request bounds (`readBoundedJson`), runs a `*/15 * * * *` cron heartbeat (`<10%` of free KV list budget), and validates Turnstile tokens server-side.
+   - `cloudflare/brokerDO.mjs` runs per-desk 24/7 stateful paper execution with WebSocket hibernation, discretionary manual orders, and `>= 120s` unattended free-tier idle quota throttling.
 3. **`crates/oxide-server`** — Native Tokio/Axum multi-desk server with full API & WebSocket parity.
-4. **`web/`** — Zero-bundler ES-module single-page router (`web/src/router.js` + lazy-loaded route controllers under `web/src/pages/`) with 3 progressive workspace modes (`Investor Hub`, `Advanced Mode`, `Pure Quant Lab`).
-5. **`supabase/`** — Managed Auth + Postgres RLS migrations (`supabase/migrations/`) + `live-intel` Deno Edge Function (`supabase/functions/live-intel/index.ts`).
+4. **`web/`** — Zero-bundler ES-module single-page router (`web/src/router.js` + lazy-loaded route controllers including `homePage.js`, `investorPage.js`, `portfolioPage.js`, `workspacePage.js`) with unified task-based navigation, toggleable `Quant Lab` tools, responsive mobile layout (`390×844`), and automatic Browser WASM offload for multi-decade backtests / 8-model Arena / 54-grid WFO.
+5. **`supabase/`** — Managed Auth + Postgres RLS migrations (`supabase/migrations/`, including `portfolio_lots`, `price_alerts`, `investment_journal`, `saved_valuations`) + `live-intel` Deno Edge Function (`supabase/functions/live-intel/index.ts`) handling heavy 5–25 MB SEC EDGAR XBRL `companyfacts` distillation, Form 4 insider XML parsing, and Reverse-13F holder indexing within Supabase's 2,000 ms free CPU ceiling.
 
 ---
 
@@ -25,7 +25,7 @@ Every pull request must pass all four specialist review angles below (enforced a
 
 ### Agent Angle A — Quantitative Causality & Tri-Runtime Parity
 - **Zero Look-Ahead Bias**: Strategy signals computed at bar `t` close must **never** fill at bar `t` close. Entries and signal exits stage into the pending order book and fill at bar `t+1` open plus half-spread and square-root market impact.
-- **Ledger Reconciliation**: `initial_capital + sum(closed_trade_net_pnl) == final_equity` must hold within `1e-5` (verified by `test_end_of_test_close_reconciles_trade_ledger_with_final_equity` and the 12-point `/api/validate` suite). Terminal price charts must filter synthetic `"End-of-test mark-to-market close"` accounting entries out of live sell-arrow markers.
+- **Ledger Reconciliation**: `initial_capital + sum(closed_trade_net_pnl) == final_equity` must hold within `1e-5` (verified by `test_end_of_test_close_reconciles_trade_ledger_with_final_equity` and the 18-point `/api/validate` suite). Terminal price charts must filter synthetic `"End-of-test mark-to-market close"` accounting entries out of live sell-arrow markers.
 - **Missing Fundamentals Neutrality**: When an instrument has valid OHLCV bars (`n >= 35`) without equity earnings ratios (custom CSV imports, `STRESS-*` scenarios, commodity trusts), assign neutral `50.0` valuation/profitability grades rather than optimistic defaults or zeroing out the dossier; reserve `"INSUFFICIENT DATA" (0.0)` strictly for missing/short price series.
 - **Tri-Runtime Market Data Parity**: Intraday bar transformations (such as session-safe `4h` aggregation from `60M` equity bars that never merges across UTC trading days or Friday-to-Monday weekends) must remain identical across `web/src/services/liveIntel.js`, `cloudflare/marketData.mjs`, and `crates/oxide-server/src/market_provider.rs`.
 
@@ -45,7 +45,7 @@ Every pull request must pass all four specialist review angles below (enforced a
 - **Zero Paid Services or Add-Ons**: Every cloud component must run 100% within free plans (`Cloudflare Workers Free`, `Supabase Free`, `GitHub Free` on public repos, and keyless public market data feeds). Never add paid bindings (`R2`, `Queues`, `Vectorize`, `Hyperdrive`, paid AI/LLM API keys, or paid GitHub runners).
 - **Subrequest & Quota Protection**:
   - Keep Cloudflare Worker subrequests `<= 25` per invocation (well under the `50` subrequests/request `Workers Free` hard cap).
-  - Keep unattended background Durable Object alarms throttled to `>= 60,000 ms` when `connected_websockets === 0` and auto-pause idle desks after `12 hours` without client activity.
+  - Keep unattended background Durable Object alarms throttled to `>= 120,000 ms` when `connected_websockets === 0`, keep scheduled cron heartbeat at `*/15 * * * *`, and auto-pause idle desks after `12 hours` without client activity.
   - Isolate PR preview deployments (`OXIDE_ENV === "preview"`) with `preview_<alias>_` desk prefixes and skip KV writes on previews so preview testing never consumes free daily KV write quotas or mutates production state.
 
 ---

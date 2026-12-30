@@ -11,8 +11,9 @@ use crate::prng::DeterministicRng;
 use crate::stress_scenarios::generate_stress_scenario_candles;
 use crate::types::{
     Candle, EngineValidationReport, EquityPoint, ExecutionRiskConfig, StrategyId,
-    StrategyParameters, ValidationCheckResult,
+    StrategyParameters, TradeDirectionMode, ValidationCheckResult,
 };
+use crate::valuation::{compute_dcf_and_reverse_dcf, DcfRequest};
 
 /// Run all 16 industry-standard quantitative engine validation audits:
 /// 1. Strict Causality / Zero Look-Ahead Invariant (truncation vs future shock mutation)
@@ -49,6 +50,8 @@ pub fn run_engine_validation_suite() -> EngineValidationReport {
         check_cash_sweep_ledger_conservation(),
         check_hrp_and_minvar_covariance_optimality(),
         check_purged_walk_forward_zero_oos_guard(),
+        check_reverse_dcf_roundtrip_and_monotonicity(),
+        check_long_short_capital_conservation(),
     ];
 
     let passed_count = checks.iter().filter(|c| c.passed).count();
@@ -722,6 +725,7 @@ fn check_purged_walk_forward_zero_oos_guard() -> ValidationCheckResult {
         bars_held: 4,
         entry_reason: "IS test".to_string(),
         exit_reason: "IS exit".to_string(),
+        is_short: false,
     }];
 
     let wf = compute_walk_forward(
@@ -751,12 +755,92 @@ fn check_purged_walk_forward_zero_oos_guard() -> ValidationCheckResult {
     }
 }
 
+fn check_reverse_dcf_roundtrip_and_monotonicity() -> ValidationCheckResult {
+    let base = DcfRequest {
+        symbol: "SYNTH_VAL".to_string(),
+        current_price: 180.0,
+        fcf_ttm: 12_000_000_000.0,
+        cash_and_equivalents: 25_000_000_000.0,
+        total_debt: 10_000_000_000.0,
+        diluted_shares: 1_000_000_000.0,
+        wacc_pct: 9.0,
+        fcf_growth_pct: 10.0,
+        terminal_growth_pct: 2.5,
+        target_margin_of_safety_pct: 20.0,
+    };
+    let rep = compute_dcf_and_reverse_dcf(&base);
+    let implied = rep.reverse_dcf_implied_cagr_pct.unwrap_or(-99.0);
+    let check_rep = compute_dcf_and_reverse_dcf(&DcfRequest {
+        fcf_growth_pct: implied,
+        ..base.clone()
+    });
+    let hi_wacc = compute_dcf_and_reverse_dcf(&DcfRequest {
+        wacc_pct: 11.0,
+        ..base.clone()
+    });
+    let err_pct =
+        ((check_rep.fair_value_per_share - base.current_price).abs() / base.current_price) * 100.0;
+    let passed = err_pct < 0.25 && hi_wacc.fair_value_per_share < rep.fair_value_per_share;
+
+    ValidationCheckResult {
+        id: "reverse_dcf_roundtrip_and_monotonicity".to_string(),
+        name: "Reverse-DCF Bisection Round-Trip & WACC Monotonicity".to_string(),
+        category: "Intrinsic Valuation".to_string(),
+        passed,
+        measured_value: format!(
+            "Implied CAGR = {implied:.2}% -> Fair ${:.2} vs Spot ${:.2} (err={err_pct:.3}%)",
+            check_rep.fair_value_per_share, base.current_price
+        ),
+        standard_requirement:
+            "Reverse-DCF growth rate must reproduce spot price within 0.25% and higher WACC must strictly lower fair value"
+                .to_string(),
+    }
+}
+
+fn check_long_short_capital_conservation() -> ValidationCheckResult {
+    let bars = generate_stress_scenario_candles("STRESS-CRASH", "1d", 260, 77, 1_765_000_000);
+    let params = StrategyParameters::default();
+    let risk = ExecutionRiskConfig {
+        trade_direction_mode: TradeDirectionMode::LongShort,
+        risk_free_rate_pct: 0.0,
+        max_drawdown_circuit_breaker_pct: 80.0,
+        ..ExecutionRiskConfig::default()
+    };
+    let bt = run_backtest(
+        "SYNTH_LS",
+        "1d",
+        "Audit",
+        &bars,
+        StrategyId::EmaRegime,
+        &params,
+        &risk,
+    );
+    let sum_net_pnl: f64 = bt.trades.iter().map(|t| t.net_pnl).sum();
+    let expected = risk.initial_capital + sum_net_pnl;
+    let diff = (bt.metrics.final_equity - expected).abs();
+    let short_trades = bt.trades.iter().filter(|t| t.is_short).count();
+    let passed = diff < 2.50 && short_trades > 0;
+
+    ValidationCheckResult {
+        id: "long_short_capital_conservation".to_string(),
+        name: "Long/Short Double-Entry Collateral & Borrow Conservation".to_string(),
+        category: "Execution Microstructure".to_string(),
+        passed,
+        measured_value: format!(
+            "{short_trades} short trades executed | Ledger Drift = ${diff:.2}"
+        ),
+        standard_requirement:
+            "Collateralized short positions + borrow costs must conserve initial + sum(net_pnl) == final_equity"
+                .to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_all_sixteen_industry_standard_validations_pass() {
+    fn test_all_eighteen_industry_standard_validations_pass() {
         let report = run_engine_validation_suite();
         for check in &report.checks {
             assert!(
@@ -766,6 +850,6 @@ mod tests {
             );
         }
         assert!(report.all_passed);
-        assert_eq!(report.total_checks, 16);
+        assert_eq!(report.total_checks, 18);
     }
 }

@@ -131,6 +131,28 @@ export const state = {
   wasmLiveLoopTimer: null,
   serverPollTimer: null,
 
+  // v6.0 Live Market Pulse, Watchlist Quotes, XBRL, Insiders & User Hub Stores
+  marketPulse: null,
+  marketPulseFetchedAt: 0,
+  marketStatus: null,
+  liveRiskFreeRatePct: 4.25,
+  watchlistQuotes: new Map(),
+  xbrlCache: new Map(),
+  insiderFlowCache: new Map(),
+  reverse13fCache: new Map(),
+  quantLabExpanded:
+    localStorage.getItem("oxide_quant_lab_open_v6") === "1" || savedExpMode === "quant",
+  investorActiveSubtab: "overview",
+  portfolioActiveSubtab: "optimizer",
+  portfolioBuilderExpanded: false,
+  portfolioLots: loadJsonStorage("oxide_portfolio_lots_v6", []),
+  priceAlerts: loadJsonStorage("oxide_price_alerts_v6", []),
+  investmentJournal: loadJsonStorage("oxide_investment_journal_v6", []),
+  savedValuations: loadJsonStorage("oxide_saved_valuations_v6", []),
+  triggeredAlerts: [],
+  alertWebhookUrl: localStorage.getItem("oxide_alert_webhook_v6") || "",
+  tradeDirectionMode: savedPrefs?.trade_direction_mode || "long_only",
+
   // Live market universe & SEC 13F state
   liveUniverse: null,
   remoteSearchResults: [],
@@ -175,7 +197,7 @@ export const state = {
   savedPortfolios: loadJsonStorage("oxide_saved_portfolios_v3", []),
 
   // Routing & Layout
-  activeRoute: "investor",
+  activeRoute: "home",
   railCollapsed: false,
   theme: localStorage.getItem("oxide_theme_v3") || "dark",
   colorblindSafe: Boolean(savedPrefs?.colorblind_safe),
@@ -304,8 +326,13 @@ export function notifyStore(topic = "update") {
 
 export function buildRiskPayload() {
   const fee = Number(state.risk.commission_bps);
+  const liveRf = Number.isFinite(state.liveRiskFreeRatePct)
+    ? state.liveRiskFreeRatePct
+    : state.risk.risk_free_rate_pct;
   return {
     ...state.risk,
+    risk_free_rate_pct: Number(liveRf) || 4.0,
+    trade_direction_mode: state.tradeDirectionMode || "long_only",
     spread_bps: fee > 0 ? 1.5 : 0.0,
     slippage_bps: fee > 0 ? 1.5 : 0.0,
     market_impact_coeff: fee > 0 ? 12.0 : 0.0,

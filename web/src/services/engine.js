@@ -125,6 +125,37 @@ export function disconnectBrokerWebSocket() {
   state.brokerWsConnected = false;
 }
 
+let browserWasmPromise = null;
+
+async function ensureBrowserWasm() {
+  if (state.wasm) return state.wasm;
+  if (!browserWasmPromise) {
+    const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.0.0", import.meta.url).href;
+    browserWasmPromise = import(wasmEntryUrl)
+      .then(async (mod) => {
+        await mod.default();
+        state.wasm = mod;
+        return mod;
+      })
+      .catch((err) => {
+        browserWasmPromise = null;
+        throw err;
+      });
+  }
+  return browserWasmPromise;
+}
+
+async function fetchEdgeCandlesForOffload(symbol, timeframe, limit) {
+  const qs = new URLSearchParams({
+    symbol,
+    timeframe,
+    limit: String(limit),
+  });
+  if (state.seed) qs.set("seed", String(state.seed));
+  if (state.twelveDataKey) qs.set("twelve_data_key", state.twelveDataKey);
+  return fetchJson(`${ASSET_PREFIX}api/candles?${qs.toString()}`);
+}
+
 export async function initRuntimeEngine() {
   try {
     const ctrl = new AbortController();
@@ -160,7 +191,7 @@ export async function initRuntimeEngine() {
     }
   } catch (_) {}
 
-  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=5.1.2", import.meta.url).href;
+  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.0.0", import.meta.url).href;
   const [wasmMod, liveUni] = await Promise.all([
     import(wasmEntryUrl),
     fetchLiveMarketUniverse(),
@@ -272,7 +303,12 @@ export async function executeBacktest() {
   const risk = buildRiskPayload();
   let resData;
 
-  if (state.runtimeMode === "server") {
+  const offloadHeavyToBrowser =
+    state.runtimeMode === "server" &&
+    state.isCloudflareEdge &&
+    (state.limit > 1260 || (state.customCandles && state.customCandles.length > 1260));
+
+  if (state.runtimeMode === "server" && !offloadHeavyToBrowser) {
     resData = await fetchJson(`${ASSET_PREFIX}api/backtest`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -290,15 +326,18 @@ export async function executeBacktest() {
       }),
     });
   } else {
+    const wasm = await ensureBrowserWasm();
     let candles = state.customCandles;
     let source = state.customSource || "Imported OHLCV CSV";
     if (!candles || candles.length < 30) {
-      const ds = await loadWasmMarketDataset(state.symbol, state.timeframe, state.limit);
+      const ds = offloadHeavyToBrowser
+        ? await fetchEdgeCandlesForOffload(state.symbol, state.timeframe, state.limit)
+        : await loadWasmMarketDataset(state.symbol, state.timeframe, state.limit);
       candles = ds.candles;
       source = ds.source;
     }
     resData = JSON.parse(
-      state.wasm.wasm_run_backtest_json(
+      wasm.wasm_run_backtest_json(
         JSON.stringify({
           symbol: state.symbol,
           timeframe: state.timeframe,
@@ -342,7 +381,12 @@ export async function executeArenaComparison() {
   const risk = buildRiskPayload();
   let cmp;
 
-  if (state.runtimeMode === "server") {
+  const offloadHeavyToBrowser =
+    state.runtimeMode === "server" &&
+    state.isCloudflareEdge &&
+    (state.limit > 756 || (state.customCandles && state.customCandles.length > 756));
+
+  if (state.runtimeMode === "server" && !offloadHeavyToBrowser) {
     cmp = await fetchJson(`${ASSET_PREFIX}api/compare`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -358,15 +402,18 @@ export async function executeArenaComparison() {
       }),
     });
   } else {
+    const wasm = await ensureBrowserWasm();
     let candles = state.customCandles;
     let source = state.customSource || "Imported OHLCV CSV";
     if (!candles || candles.length < 30) {
-      const ds = await loadWasmMarketDataset(state.symbol, state.timeframe, state.limit);
+      const ds = offloadHeavyToBrowser
+        ? await fetchEdgeCandlesForOffload(state.symbol, state.timeframe, state.limit)
+        : await loadWasmMarketDataset(state.symbol, state.timeframe, state.limit);
       candles = ds.candles;
       source = ds.source;
     }
     cmp = JSON.parse(
-      state.wasm.wasm_compare_strategies_json(
+      wasm.wasm_compare_strategies_json(
         JSON.stringify({
           symbol: state.symbol,
           timeframe: state.timeframe,
@@ -391,7 +438,10 @@ export async function executeOptimizer() {
   const risk = buildRiskPayload();
   let report;
 
-  if (state.runtimeMode === "server") {
+  const offloadHeavyToBrowser =
+    state.runtimeMode === "server" && state.isCloudflareEdge;
+
+  if (state.runtimeMode === "server" && !offloadHeavyToBrowser) {
     report = await fetchJson(`${ASSET_PREFIX}api/optimize`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -408,13 +458,17 @@ export async function executeOptimizer() {
       }),
     });
   } else {
+    const wasm = await ensureBrowserWasm();
     let candles = state.customCandles;
     if (!candles || candles.length < 50) {
-      const ds = await loadWasmMarketDataset(state.symbol, state.timeframe, state.limit);
+      const optLim = Math.min(2520, Math.max(252, state.limit || 1260));
+      const ds = offloadHeavyToBrowser
+        ? await fetchEdgeCandlesForOffload(state.symbol, state.timeframe, optLim)
+        : await loadWasmMarketDataset(state.symbol, state.timeframe, optLim);
       candles = ds.candles;
     }
     report = JSON.parse(
-      state.wasm.wasm_optimize_strategy_json(
+      wasm.wasm_optimize_strategy_json(
         JSON.stringify({
           symbol: state.symbol,
           candles,
@@ -841,9 +895,93 @@ export async function sendBrokerControl(payload) {
     syncWasmLiveTimer();
   } else if (payload.action === "step") {
     state.liveSnapshot = JSON.parse(state.wasmBroker.step_simulated(true));
+  } else if (payload.action === "manual_order") {
+    state.liveSnapshot = JSON.parse(
+      state.wasmBroker.place_manual_order(
+        String(payload.manual_side || "buy"),
+        Number(payload.manual_notional_usd) || 2000
+      )
+    );
   } else if (payload.action === "flatten") {
     state.liveSnapshot = JSON.parse(state.wasmBroker.flatten());
   }
   updateHeaderBrokerPill();
   notifyStore("broker");
+}
+
+export async function executeDcfValuation(payload) {
+  if (state.runtimeMode === "server" && !state.isCloudflareEdge) {
+    return fetchJson(`${ASSET_PREFIX}api/valuation/dcf`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  }
+  try {
+    const wasm = await ensureBrowserWasm();
+    return JSON.parse(wasm.wasm_compute_dcf_json(JSON.stringify(payload)));
+  } catch (_) {
+    return fetchJson(`${ASSET_PREFIX}api/valuation/dcf`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  }
+}
+
+export async function executeDripProjection(payload) {
+  if (state.runtimeMode === "server" && !state.isCloudflareEdge) {
+    return fetchJson(`${ASSET_PREFIX}api/income/drip`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  }
+  try {
+    const wasm = await ensureBrowserWasm();
+    return JSON.parse(wasm.wasm_compute_drip_json(JSON.stringify(payload)));
+  } catch (_) {
+    return fetchJson(`${ASSET_PREFIX}api/income/drip`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  }
+}
+
+export async function executeRelativeComparator(symbols, limit = 1260) {
+  const unique = Array.from(
+    new Set((symbols || []).map((s) => String(s || "").trim().toUpperCase()).filter(Boolean))
+  ).slice(0, 5);
+  if (unique.length < 2) throw new Error("Add at least 2 tickers to compare.");
+  const rf = Number(state.liveRiskFreeRatePct) || 4.0;
+
+  if (state.runtimeMode === "server") {
+    return fetchJson(`${ASSET_PREFIX}api/compare/tickers`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        symbols: unique,
+        limit,
+        risk_free_rate_pct: rf,
+        twelve_data_key: state.twelveDataKey || null,
+      }),
+    });
+  }
+  const wasm = await ensureBrowserWasm();
+  const datasets = await Promise.all(
+    unique.map((sym) => loadWasmMarketDataset(sym, "1d", limit))
+  );
+  return JSON.parse(
+    wasm.wasm_run_comparator_json(
+      JSON.stringify({
+        assets: datasets.map((ds) => ({
+          symbol: ds.symbol,
+          name: getInstrumentMeta(ds.symbol).name,
+          candles: ds.candles,
+        })),
+        risk_free_rate_pct: rf,
+      })
+    )
+  );
 }

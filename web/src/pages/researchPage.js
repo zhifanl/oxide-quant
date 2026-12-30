@@ -31,6 +31,23 @@ export function createPageController({ navigateTo }) {
   let unsubStore = null;
   let onResize = null;
   let aiBriefCtrl = null;
+  let arenaSortCol = "sharpe_ratio";
+  let arenaSortDir = "desc";
+
+  function optimizerParamHeaderLabel(strategyId) {
+    if (strategyId === "bb_rsi_reversion" || strategyId === "vwap_institutional") {
+      return "Parameters (BB Period / Std Dev / ATR Stop / RSI OS)";
+    }
+    if (strategyId === "donchian_turtle") {
+      return "Parameters (Donchian Channel / Macro SMA / ATR Stop)";
+    }
+    return "Parameters (Fast / Slow EMA / ATR Stop / RSI OS)";
+  }
+
+  function arenaSortVal(entry, col) {
+    if (col === "oos_sharpe") return Number(entry.oos_sharpe ?? -999);
+    return Number(entry.metrics?.[col] ?? -999);
+  }
 
   function formatCandidateParams(strategyId, c) {
     const p = c.params || {};
@@ -44,6 +61,7 @@ export function createPageController({ navigateTo }) {
   }
 
   function template() {
+    const strategies = state.catalog?.strategies || [];
     return `
       <section class="route-view active">
         <div class="section-hero">
@@ -54,7 +72,17 @@ export function createPageController({ navigateTo }) {
               state.symbol || "—"
             )}</strong>, optimize a <strong>54-combination hyperparameter grid strictly on 70% In-Sample bars</strong>, inspect <strong>Gross-to-Net execution friction drag</strong>, and verify unseen <strong>30% Out-of-Sample generalization</strong>.</p>
           </div>
-          <div class="hero-actions">
+          <div class="hero-actions" style="flex-wrap:wrap;">
+            <select id="research-strategy-select" class="select-input" title="Active strategy for Walk-Forward Optimizer &amp; Diagnostics" style="min-width:205px;">
+              ${strategies
+                .map(
+                  (s) =>
+                    `<option value="${escapeHtml(s.id)}" ${
+                      s.id === state.strategyId ? "selected" : ""
+                    }>${escapeHtml(s.name)}</option>`
+                )
+                .join("")}
+            </select>
             <button type="button" class="btn-outline" id="btn-research-change-sym">
               <svg class="icon-14"><use href="#ic-search"></use></svg>
               <span>Change Security</span>
@@ -90,16 +118,16 @@ export function createPageController({ navigateTo }) {
                 <tr>
                   <th>Rank</th>
                   <th>Strategy &amp; Category</th>
-                  <th class="num-col">Net Return</th>
-                  <th class="num-col">Alpha</th>
-                  <th class="num-col">Sharpe</th>
-                  <th class="num-col">Omega</th>
-                  <th class="num-col">DSR %</th>
-                  <th class="num-col">OOS Sharpe</th>
-                  <th class="num-col">Max DD</th>
-                  <th class="num-col">Win Rate</th>
-                  <th class="num-col">Profit Factor</th>
-                  <th class="num-col">Trades</th>
+                  <th class="num-col sortable-col" data-acol="total_return_pct" data-label="Net Return">Net Return</th>
+                  <th class="num-col sortable-col" data-acol="alpha_pct" data-label="Alpha">Alpha</th>
+                  <th class="num-col sortable-col is-sorted" data-acol="sharpe_ratio" data-label="Sharpe">Sharpe ↓</th>
+                  <th class="num-col sortable-col" data-acol="omega_ratio" data-label="Omega">Omega</th>
+                  <th class="num-col sortable-col" data-acol="deflated_sharpe_pct" data-label="DSR %">DSR %</th>
+                  <th class="num-col sortable-col" data-acol="oos_sharpe" data-label="OOS Sharpe">OOS Sharpe</th>
+                  <th class="num-col sortable-col" data-acol="max_drawdown_pct" data-label="Max DD">Max DD</th>
+                  <th class="num-col sortable-col" data-acol="win_rate_pct" data-label="Win Rate">Win Rate</th>
+                  <th class="num-col sortable-col" data-acol="profit_factor" data-label="Profit Factor">Profit Factor</th>
+                  <th class="num-col sortable-col" data-acol="total_trades" data-label="Trades">Trades</th>
                   <th>Select</th>
                 </tr>
               </thead>
@@ -159,7 +187,7 @@ export function createPageController({ navigateTo }) {
               <thead>
                 <tr>
                   <th>Rank</th>
-                  <th>Parameters (Fast / Slow EMA / ATR Stop / RSI OS)</th>
+                  <th id="opt-params-col-header">${escapeHtml(optimizerParamHeaderLabel(state.strategyId))}</th>
                   <th class="num-col">IS Score</th>
                   <th class="num-col">IS Return</th>
                   <th class="num-col">IS Max DD</th>
@@ -279,7 +307,18 @@ export function createPageController({ navigateTo }) {
 
     const tbody = $("arena-tbody");
     tbody.innerHTML = "";
-    (cmp.entries || []).forEach((e, idx) => {
+    document.querySelectorAll("th.sortable-col[data-acol]").forEach((th) => {
+      const col = th.dataset.acol;
+      const base = th.dataset.label || th.textContent;
+      const active = col === arenaSortCol;
+      th.classList.toggle("is-sorted", active);
+      th.textContent = active ? `${base} ${arenaSortDir === "asc" ? "↑" : "↓"}` : base;
+    });
+    const sortedEntries = [...(cmp.entries || [])].sort((a, b) => {
+      const diff = arenaSortVal(a, arenaSortCol) - arenaSortVal(b, arenaSortCol);
+      return arenaSortDir === "asc" ? diff : -diff;
+    });
+    sortedEntries.forEach((e, idx) => {
       const m = e.metrics;
       const cls = m.total_return_pct >= 0 ? "positive" : "negative";
       const tr = document.createElement("tr");
@@ -401,6 +440,9 @@ export function createPageController({ navigateTo }) {
           : "badge-fail";
       const tr = document.createElement("tr");
       const stratId = report.strategy_id || state.strategyId;
+      if ($("opt-params-col-header")) {
+        $("opt-params-col-header").textContent = optimizerParamHeaderLabel(stratId);
+      }
       tr.innerHTML = `
         <td class="mono-val">#${c.rank}</td>
         <td class="mono-val">${escapeHtml(formatCandidateParams(stratId, c))}</td>
@@ -469,12 +511,49 @@ export function createPageController({ navigateTo }) {
       };
       window.addEventListener("resize", onResize);
 
+      $("research-strategy-select")?.addEventListener("change", async (e) => {
+        state.strategyId = e.target.value;
+        state.backtestResult = null;
+        state.optimizerReport = null;
+        if ($("opt-params-col-header")) {
+          $("opt-params-col-header").textContent = optimizerParamHeaderLabel(state.strategyId);
+        }
+        if ($("optimizer-tbody")) {
+          $("optimizer-tbody").innerHTML = `<tr><td colspan="9" class="empty-cell">Click "Run 54-Grid Optimizer" to optimize ${escapeHtml(
+            e.target.selectedOptions[0]?.textContent || state.strategyId
+          )} on 70% In-Sample bars.</td></tr>`;
+        }
+        try {
+          const res = await executeBacktest();
+          renderBacktestDiagnostics(res);
+          showToast(`Switched active research model to ${res.strategy_name}`);
+        } catch (err) {
+          showToast(`Strategy diagnostic error: ${err?.message || err}`);
+        }
+      });
+
+      outlet.querySelectorAll("th.sortable-col[data-acol]").forEach((th) => {
+        th.addEventListener("click", () => {
+          const col = th.dataset.acol;
+          if (arenaSortCol === col) {
+            arenaSortDir = arenaSortDir === "desc" ? "asc" : "desc";
+          } else {
+            arenaSortCol = col;
+            arenaSortDir = col === "max_drawdown_pct" ? "asc" : "desc";
+          }
+          if (state.arenaResult) renderArena(state.arenaResult);
+        });
+      });
+
       $("btn-research-change-sym").addEventListener("click", () => openCommandModal("primary"));
       $("btn-refresh-arena").addEventListener("click", async () => {
         $("btn-refresh-arena").disabled = true;
         try {
           const cmp = await executeArenaComparison();
           renderArena(cmp);
+          showToast(`Updated 8-strategy comparison on ${state.symbol}`);
+        } catch (err) {
+          showToast(`Arena error: ${err?.message || err}`);
         } finally {
           if ($("btn-refresh-arena")) $("btn-refresh-arena").disabled = false;
         }
@@ -512,17 +591,20 @@ export function createPageController({ navigateTo }) {
         }
       });
 
-      await Promise.all([
-        state.backtestResult?.symbol === state.symbol
-          ? Promise.resolve(state.backtestResult)
-          : executeBacktest(),
-        state.arenaResult?.symbol === state.symbol
-          ? Promise.resolve(state.arenaResult)
-          : executeArenaComparison(),
-      ]);
-
-      renderArena(state.arenaResult);
-      renderBacktestDiagnostics(state.backtestResult);
+      try {
+        await Promise.all([
+          state.backtestResult?.symbol === state.symbol
+            ? Promise.resolve(state.backtestResult)
+            : executeBacktest(),
+          state.arenaResult?.symbol === state.symbol
+            ? Promise.resolve(state.arenaResult)
+            : executeArenaComparison(),
+        ]);
+        renderArena(state.arenaResult);
+        renderBacktestDiagnostics(state.backtestResult);
+      } catch (err) {
+        showToast(`Research load error: ${err?.message || err}`);
+      }
       if (state.optimizerReport?.symbol === state.symbol) {
         renderOptimizerCandidates(state.optimizerReport);
       }
@@ -534,9 +616,13 @@ export function createPageController({ navigateTo }) {
       if ($("optimizer-tbody")) {
         $("optimizer-tbody").innerHTML = `<tr><td colspan="9" class="empty-cell">Click "Run 54-Grid Optimizer" to search 54 parameter combinations on 70% In-Sample bars and validate on unseen 30% Out-of-Sample bars.</td></tr>`;
       }
-      await Promise.all([executeBacktest(), executeArenaComparison()]);
-      renderArena(state.arenaResult);
-      renderBacktestDiagnostics(state.backtestResult);
+      try {
+        await Promise.all([executeBacktest(), executeArenaComparison()]);
+        renderArena(state.arenaResult);
+        renderBacktestDiagnostics(state.backtestResult);
+      } catch (err) {
+        showToast(`Research update error: ${err?.message || err}`);
+      }
     },
 
     unmount() {

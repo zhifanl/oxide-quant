@@ -12,7 +12,7 @@ use assets::{
     serve_supabase_js,
 };
 use axum::{
-    extract::State,
+    extract::{Query, State},
     http::{HeaderValue, Method, StatusCode},
     middleware as axum_mw,
     response::{IntoResponse, Response},
@@ -27,6 +27,11 @@ use middleware::security_and_telemetry_middleware;
 use oxide_core::{
     backtest::{compare_all_strategies, run_backtest},
     catalog::{default_catalog, infer_sector_for_symbol},
+    comparator::{
+        run_relative_comparator, ComparatorSeriesInput, RelativeComparatorReport,
+        RelativeComparatorRequest,
+    },
+    income::{compute_drip_income_projection, DripProjectionReport, DripProjectionRequest},
     investor_hub::{
         build_investor_dossier_with_source, evaluate_portfolio_disciplines_with_context,
         InvestorDossierReport, PortfolioDisciplineVerdict, PortfolioFundamentalContext,
@@ -44,6 +49,7 @@ use oxide_core::{
         MarketInstrument, StrategyComparisonResult, StrategyId, StrategyParameters,
     },
     validation::run_engine_validation_suite,
+    valuation::{compute_dcf_and_reverse_dcf, DcfReport, DcfRequest},
 };
 use sec_edgar::api_intel;
 use serde::{Deserialize, Serialize};
@@ -214,6 +220,35 @@ struct PortfolioDisciplinesRequest {
 }
 
 #[derive(Deserialize)]
+struct CandlesQuery {
+    #[serde(default)]
+    symbol: String,
+    #[serde(default = "default_timeframe")]
+    timeframe: String,
+    #[serde(default = "default_limit")]
+    limit: usize,
+    seed: Option<u64>,
+    twelve_data_key: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CompareTickersRequest {
+    symbols: Vec<String>,
+    #[serde(default = "default_compare_limit")]
+    limit: usize,
+    #[serde(default = "default_rf_pct")]
+    risk_free_rate_pct: f64,
+    twelve_data_key: Option<String>,
+}
+
+fn default_compare_limit() -> usize {
+    1260
+}
+fn default_rf_pct() -> f64 {
+    4.0
+}
+
+#[derive(Deserialize)]
 struct TurnstileVerifyRequest {
     #[serde(rename = "cf-turnstile-response", default)]
     cf_turnstile_response: String,
@@ -334,6 +369,10 @@ async fn main() {
         .route("/api/ai/insight", post(api_ai_insight))
         .route("/api/turnstile/verify", post(api_turnstile_verify))
         .route("/api/catalog", get(api_catalog))
+        .route("/api/candles", get(api_candles))
+        .route("/api/valuation/dcf", post(api_valuation_dcf))
+        .route("/api/income/drip", post(api_income_drip))
+        .route("/api/compare/tickers", post(api_compare_tickers))
         .route(
             "/api/disciplines/portfolio",
             post(api_portfolio_disciplines),
@@ -642,6 +681,98 @@ async fn api_catalog(State(state): State<AppState>) -> Json<CatalogResponse> {
     let live_universe = fetch_live_universe(&state.http_client).await;
     cat.instruments = live_universe.instruments;
     Json(cat)
+}
+
+async fn api_candles(
+    State(state): State<AppState>,
+    Query(q): Query<CandlesQuery>,
+) -> Json<serde_json::Value> {
+    let sym = resolve_symbol_or_live_default(&state.http_client, &q.symbol).await;
+    let lim = q.limit.clamp(60, 12_000);
+    let ds = load_market_candles(
+        &state.http_client,
+        &sym,
+        &q.timeframe,
+        lim,
+        q.seed,
+        q.twelve_data_key.as_deref(),
+    )
+    .await;
+    Json(serde_json::json!({
+        "symbol": ds.symbol,
+        "timeframe": ds.timeframe,
+        "source": ds.source,
+        "candles": ds.candles,
+    }))
+}
+
+async fn api_valuation_dcf(Json(req): Json<DcfRequest>) -> Json<DcfReport> {
+    Json(compute_dcf_and_reverse_dcf(&req))
+}
+
+async fn api_income_drip(Json(req): Json<DripProjectionRequest>) -> Json<DripProjectionReport> {
+    Json(compute_drip_income_projection(&req))
+}
+
+async fn api_compare_tickers(
+    State(state): State<AppState>,
+    Json(req): Json<CompareTickersRequest>,
+) -> Result<Json<RelativeComparatorReport>, (StatusCode, Json<serde_json::Value>)> {
+    let mut seen = HashSet::new();
+    let syms: Vec<String> = req
+        .symbols
+        .into_iter()
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+        .take(5)
+        .collect();
+    if syms.len() < 2 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Select at least 2 distinct tickers to compare." })),
+        ));
+    }
+    let lim = req.limit.clamp(60, 5_000);
+    let mut set = JoinSet::new();
+    for (idx, sym) in syms.into_iter().enumerate() {
+        let client = state.http_client.clone();
+        let td = req.twelve_data_key.clone();
+        set.spawn(async move {
+            let ds = load_market_candles(&client, &sym, "1d", lim, None, td.as_deref()).await;
+            (idx, ds)
+        });
+    }
+    let mut loaded = Vec::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok(pair) = res {
+            loaded.push(pair);
+        }
+    }
+    loaded.sort_by_key(|(idx, _)| *idx);
+    let assets: Vec<ComparatorSeriesInput> = loaded
+        .into_iter()
+        .map(|(_, ds)| ComparatorSeriesInput {
+            name: ds.symbol.clone(),
+            symbol: ds.symbol,
+            candles: ds.candles,
+        })
+        .collect();
+    let rf = req.risk_free_rate_pct;
+    let rep = tokio::task::spawn_blocking(move || {
+        run_relative_comparator(&RelativeComparatorRequest {
+            assets,
+            risk_free_rate_pct: rf,
+        })
+    })
+    .await
+    .map_err(|_| internal_task_error("compare_tickers"))?
+    .map_err(|msg| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": msg })),
+        )
+    })?;
+    Ok(Json(rep))
 }
 
 async fn api_portfolio_disciplines(

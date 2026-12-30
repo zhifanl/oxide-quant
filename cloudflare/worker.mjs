@@ -8,7 +8,9 @@ import {
   fetchCachedIntel,
   fetchEdgeBatchFundamentals,
   fetchEdgeFundamentals,
+  fetchEdgeMarketPulse,
   fetchEdgeNews,
+  fetchEdgeWatchlistQuotes,
   isCryptoSymbol,
   loadEdgeMarketCandles,
 } from "./marketData.mjs";
@@ -457,7 +459,7 @@ export default {
           {
             status: "ok",
             engine: "cloudflare-edge-rust-wasm",
-            version: "5.1.2",
+            version: "6.0.0",
             edge_colo: colo,
             turnstile_sitekey: tsEnabled ? env.TURNSTILE_SITEKEY : null,
             capabilities: {
@@ -469,7 +471,8 @@ export default {
               market_sectors: 12,
               quant_strategies: 8,
               factor_disciplines: 10,
-              validation_invariants: 16,
+              validation_invariants: 18,
+              browser_wasm_offload: true,
             },
           },
           200,
@@ -498,6 +501,41 @@ export default {
         return replyJson(data, status, {
           "X-Oxide-Edge-Cache": cacheStatus,
           "X-Oxide-Colo": colo,
+        });
+      }
+
+      // 2b. Live Macro Pulse, Yield Curve & 11-Sector Heatmap (Edge-Cached 90s, 0 KV writes)
+      if (path === "/api/market-pulse" && request.method === "GET") {
+        const pulse = await fetchEdgeMarketPulse(ctx);
+        return replyJson(pulse, 200, { "X-Oxide-Colo": colo });
+      }
+
+      // 2c. Batched Watchlist Live Quotes, Extended Hours, Catalyst Dates & Optional Sparklines
+      if (path === "/api/watchlist-quotes" && request.method === "POST") {
+        const body = await readBoundedJson(request);
+        const includeSpark = Boolean(body.include_sparklines);
+        const wasmForSpark = includeSpark ? getWasm() : null;
+        const result = await fetchEdgeWatchlistQuotes(
+          wasmForSpark,
+          body.symbols || [],
+          includeSpark,
+          ctx
+        );
+        return replyJson(result, 200, { "X-Oxide-Colo": colo });
+      }
+
+      // 2d. Edge-Cached Raw OHLCV Candles Endpoint (allows Browser WASM to offload 12,000-bar compute at 0ms CF CPU)
+      if (path === "/api/candles" && request.method === "GET") {
+        const wasm = getWasm();
+        const symbol = await resolveSymbolOrDefault(env, ctx, url.searchParams.get("symbol"));
+        const tf = url.searchParams.get("timeframe") || "1d";
+        const limit = Math.max(60, Math.min(12_000, Number(url.searchParams.get("limit")) || 2_520));
+        const seed = Number(url.searchParams.get("seed")) || 0;
+        const tdKey = url.searchParams.get("twelve_data_key") || "";
+        const ds = await loadEdgeMarketCandles(wasm, symbol, tf, limit, seed, ctx, tdKey, false);
+        return replyJson(ds, 200, {
+          "X-Oxide-Colo": colo,
+          "Cache-Control": "public, max-age=60",
         });
       }
 
@@ -610,6 +648,50 @@ export default {
         return replyRawJson(wasm.wasm_run_validation_suite_json(), 200, {
           "X-Oxide-Colo": colo,
         });
+      }
+
+      if (path === "/api/valuation/dcf" && request.method === "POST") {
+        const req = await readBoundedJson(request);
+        return replyRawJson(wasm.wasm_compute_dcf_json(JSON.stringify(req)), 200, {
+          "X-Oxide-Colo": colo,
+        });
+      }
+
+      if (path === "/api/income/drip" && request.method === "POST") {
+        const req = await readBoundedJson(request);
+        return replyRawJson(wasm.wasm_compute_drip_json(JSON.stringify(req)), 200, {
+          "X-Oxide-Colo": colo,
+        });
+      }
+
+      if (path === "/api/compare/tickers" && request.method === "POST") {
+        const req = await readBoundedJson(request);
+        const syms = Array.from(
+          new Set(
+            (req.symbols || [])
+              .map((s) => String(s || "").trim().toUpperCase())
+              .filter(Boolean)
+          )
+        ).slice(0, 5);
+        if (syms.length < 2) {
+          return replyJson({ error: "Select at least 2 tickers to compare." }, 400);
+        }
+        const limit = Math.max(60, Math.min(5_000, Number(req.limit) || 1_260));
+        const { map } = await getLiveUniverseMap(env, ctx);
+        const datasets = await Promise.all(
+          syms.map((s) => loadEdgeMarketCandles(wasm, s, "1d", limit, 0, ctx, req.twelve_data_key))
+        );
+        const cmpJson = wasm.wasm_run_comparator_json(
+          JSON.stringify({
+            assets: datasets.map((ds) => ({
+              symbol: ds.symbol,
+              name: inferMeta(ds.symbol, map).name,
+              candles: ds.candles,
+            })),
+            risk_free_rate_pct: Number(req.risk_free_rate_pct) || 4.0,
+          })
+        );
+        return replyRawJson(cmpJson, 200, { "X-Oxide-Colo": colo });
       }
 
       if (
@@ -847,7 +929,7 @@ export default {
     }
   },
 
-  // Phase 2: Scheduled Cron Trigger (every 5 minutes) — warms SEC market universe in KV & keeps 24/7 autonomous DO desks alive
+  // Scheduled Cron Trigger (every 15 minutes — <10% of Free Plan 1k/day KV list quota)
   async scheduled(controller, env, ctx) {
     console.log(
       JSON.stringify({

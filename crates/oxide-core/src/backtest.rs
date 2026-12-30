@@ -7,8 +7,9 @@ use crate::indicators::{build_indicators, estimate_hurst_exponent, estimate_ou_h
 use crate::strategies::{evaluate_signal, strategy_catalog};
 use crate::types::{
     AssetSector, BacktestResult, Candle, EquityPoint, ExecutionRiskConfig, IndicatorPoint,
-    OpenPosition, PendingOrder, PerformanceMetrics, PositionSizingMode, SignalAction,
-    StrategyComparisonEntry, StrategyComparisonResult, StrategyId, StrategyParameters, TradeRecord,
+    MarketRegime, OpenPosition, PendingOrder, PerformanceMetrics, PositionSizingMode, SignalAction,
+    StrategyComparisonEntry, StrategyComparisonResult, StrategyId, StrategyParameters,
+    TradeDirectionMode, TradeRecord,
 };
 
 /// Institutional Position Sizing supporting 3 methodologies:
@@ -407,6 +408,8 @@ fn simulate_execution_loop_from(
         .map(|c| c.close.max(1e-9))
         .unwrap_or(1.0);
     let bars_per_year = infer_bars_per_year(symbol, candles);
+    let short_borrow_per_bar =
+        (risk.short_borrow_bps.max(0.0) / 10_000.0) / bars_per_year.max(12.0);
     let cash_sweep_rate = if risk.risk_free_rate_pct > 0.0 {
         (1.0 + risk.risk_free_rate_pct / 100.0).powf(1.0 / bars_per_year.max(12.0)) - 1.0
     } else {
@@ -433,28 +436,62 @@ fn simulate_execution_loop_from(
             match order {
                 PendingOrder::ExitLong { reason, .. } => {
                     if let Some(pos) = open_pos.take() {
-                        let exit_impact_bps = estimate_execution_friction_bps(
-                            pos.quantity,
-                            candle.open,
-                            ref_volume,
-                            prev_atr,
-                            risk,
-                        );
-                        let fill_exit =
-                            candle.open * (1.0 - (exit_impact_bps / 10_000.0).clamp(0.0, 0.05));
-                        finalize_exit(
-                            &mut cash,
-                            &mut total_fees_usd,
-                            &mut trades,
-                            strategy_id,
-                            pos,
-                            candle.timestamp,
-                            idx,
-                            fill_exit,
-                            fee_rate,
-                            exit_impact_bps,
-                            format!("{reason} (Filled T+1 Open)"),
-                        );
+                        if !pos.is_short {
+                            let exit_impact_bps = estimate_execution_friction_bps(
+                                pos.quantity,
+                                candle.open,
+                                ref_volume,
+                                prev_atr,
+                                risk,
+                            );
+                            let fill_exit =
+                                candle.open * (1.0 - (exit_impact_bps / 10_000.0).clamp(0.0, 0.05));
+                            finalize_exit(
+                                &mut cash,
+                                &mut total_fees_usd,
+                                &mut trades,
+                                strategy_id,
+                                pos,
+                                candle.timestamp,
+                                idx,
+                                fill_exit,
+                                fee_rate,
+                                exit_impact_bps,
+                                format!("{reason} (Filled T+1 Open)"),
+                            );
+                        } else {
+                            open_pos = Some(pos);
+                        }
+                    }
+                }
+                PendingOrder::ExitShort { reason, .. } => {
+                    if let Some(pos) = open_pos.take() {
+                        if pos.is_short {
+                            let exit_impact_bps = estimate_execution_friction_bps(
+                                pos.quantity,
+                                candle.open,
+                                ref_volume,
+                                prev_atr,
+                                risk,
+                            );
+                            let fill_exit =
+                                candle.open * (1.0 + (exit_impact_bps / 10_000.0).clamp(0.0, 0.05));
+                            finalize_exit(
+                                &mut cash,
+                                &mut total_fees_usd,
+                                &mut trades,
+                                strategy_id,
+                                pos,
+                                candle.timestamp,
+                                idx,
+                                fill_exit,
+                                fee_rate,
+                                exit_impact_bps,
+                                format!("{reason} (Short Cover T+1 Open)"),
+                            );
+                        } else {
+                            open_pos = Some(pos);
+                        }
                     }
                 }
                 PendingOrder::EnterLong {
@@ -516,6 +553,76 @@ fn simulate_execution_loop_from(
                                 entry_commission,
                                 entry_impact_bps,
                                 entry_reason: reason,
+                                is_short: false,
+                            });
+                        }
+                    }
+                }
+                PendingOrder::EnterShort {
+                    signal_time,
+                    signal_atr,
+                    reason,
+                    stop_atr_multiplier,
+                    target_atr_multiplier,
+                    trailing_stop,
+                    ..
+                } => {
+                    if open_pos.is_none() && !circuit_breaker_triggered {
+                        let (est_qty, _) = calculate_position_size_for_mode(
+                            cash,
+                            candle.open,
+                            signal_atr,
+                            stop_atr_multiplier,
+                            bars_per_year,
+                            &trades,
+                            risk,
+                        );
+                        let entry_impact_bps = estimate_execution_friction_bps(
+                            est_qty,
+                            candle.open,
+                            ref_volume,
+                            Some(signal_atr),
+                            risk,
+                        );
+                        let fill_entry =
+                            candle.open * (1.0 - (entry_impact_bps / 10_000.0).clamp(0.0, 0.05));
+                        let (qty, _) = calculate_position_size_for_mode(
+                            cash,
+                            fill_entry,
+                            signal_atr,
+                            stop_atr_multiplier,
+                            bars_per_year,
+                            &trades,
+                            risk,
+                        );
+                        let notional = qty * fill_entry;
+                        let entry_commission = notional * fee_rate;
+                        let stop_dist = (signal_atr * stop_atr_multiplier)
+                            .max(fill_entry * 0.004)
+                            .max(1e-9);
+                        let stop_loss = fill_entry + stop_dist;
+
+                        if qty > 0.0 && notional + entry_commission <= cash && notional >= 10.0 {
+                            // 1x fully collateralized short: lock notional + commission from cash
+                            cash -= notional + entry_commission;
+                            total_fees_usd += entry_commission;
+                            let take_profit = target_atr_multiplier
+                                .map(|m| (fill_entry - m * signal_atr).max(fill_entry * 0.15));
+                            open_pos = Some(OpenPosition {
+                                signal_time,
+                                entry_time: candle.timestamp,
+                                entry_bar: idx,
+                                entry_price: fill_entry,
+                                quantity: qty,
+                                stop_loss,
+                                take_profit,
+                                highest_price: fill_entry, // tracks lowest price for short trailing
+                                trailing_stop,
+                                stop_atr_multiplier,
+                                entry_commission,
+                                entry_impact_bps,
+                                entry_reason: reason,
+                                is_short: true,
                             });
                         }
                     }
@@ -526,6 +633,12 @@ fn simulate_execution_loop_from(
         // STEP 2: Intrabar protective Stop-Loss & Take-Profit with PESSIMISTIC tie-breaking
         if let Some(mut pos) = open_pos.take() {
             bars_in_market += 1;
+            if pos.is_short && short_borrow_per_bar > 0.0 && pos.entry_bar < idx {
+                let borrow_fee = pos.quantity * candle.close * short_borrow_per_bar;
+                cash -= borrow_fee;
+                total_fees_usd += borrow_fee;
+                pos.entry_commission += borrow_fee;
+            }
             let mut closed_info: Option<(f64, f64, String)> = None;
             let exit_impact_bps = estimate_execution_friction_bps(
                 pos.quantity,
@@ -536,42 +649,81 @@ fn simulate_execution_loop_from(
             );
             let slip_frac = (exit_impact_bps / 10_000.0).clamp(0.0, 0.05);
 
-            // Check gap-open through take-profit first; otherwise test stop-loss BEFORE take-profit
-            if pos.entry_bar < idx {
-                if let Some(tp) = pos.take_profit {
-                    if candle.open >= tp {
-                        let fill_exit = candle.open * (1.0 - (half_spread_bps / 10_000.0));
-                        closed_info = Some((
-                            fill_exit,
-                            half_spread_bps,
-                            format!("Gap-open above take-profit target @ {:.2}", tp),
-                        ));
+            if !pos.is_short {
+                if pos.entry_bar < idx {
+                    if let Some(tp) = pos.take_profit {
+                        if candle.open >= tp {
+                            let fill_exit = candle.open * (1.0 - (half_spread_bps / 10_000.0));
+                            closed_info = Some((
+                                fill_exit,
+                                half_spread_bps,
+                                format!("Gap-open above take-profit target @ {:.2}", tp),
+                            ));
+                        }
                     }
                 }
-            }
-
-            if closed_info.is_none() {
-                if candle.low <= pos.stop_loss {
-                    let raw_exit = if pos.entry_bar < idx && candle.open < pos.stop_loss {
-                        candle.open
-                    } else {
-                        pos.stop_loss
-                    };
-                    let fill_exit = raw_exit * (1.0 - slip_frac);
-                    let label = if pos.trailing_stop && pos.stop_loss > pos.entry_price {
-                        format!("Trailing ATR profit-lock stop hit @ {:.2}", pos.stop_loss)
-                    } else {
-                        format!("Protective ATR stop-loss hit @ {:.2}", pos.stop_loss)
-                    };
-                    closed_info = Some((fill_exit, exit_impact_bps, label));
-                } else if let Some(tp) = pos.take_profit {
-                    if candle.high >= tp {
-                        let fill_exit = tp * (1.0 - (half_spread_bps / 10_000.0));
-                        closed_info = Some((
-                            fill_exit,
-                            half_spread_bps,
-                            format!("Take-profit ATR target reached @ {:.2}", tp),
-                        ));
+                if closed_info.is_none() {
+                    if candle.low <= pos.stop_loss {
+                        let raw_exit = if pos.entry_bar < idx && candle.open < pos.stop_loss {
+                            candle.open
+                        } else {
+                            pos.stop_loss
+                        };
+                        let fill_exit = raw_exit * (1.0 - slip_frac);
+                        let label = if pos.trailing_stop && pos.stop_loss > pos.entry_price {
+                            format!("Trailing ATR profit-lock stop hit @ {:.2}", pos.stop_loss)
+                        } else {
+                            format!("Protective ATR stop-loss hit @ {:.2}", pos.stop_loss)
+                        };
+                        closed_info = Some((fill_exit, exit_impact_bps, label));
+                    } else if let Some(tp) = pos.take_profit {
+                        if candle.high >= tp {
+                            let fill_exit = tp * (1.0 - (half_spread_bps / 10_000.0));
+                            closed_info = Some((
+                                fill_exit,
+                                half_spread_bps,
+                                format!("Take-profit ATR target reached @ {:.2}", tp),
+                            ));
+                        }
+                    }
+                }
+            } else {
+                // Short position intrabar protection: stop-loss is ABOVE entry, take-profit is BELOW entry
+                if pos.entry_bar < idx {
+                    if let Some(tp) = pos.take_profit {
+                        if candle.open <= tp {
+                            let fill_exit = candle.open * (1.0 + (half_spread_bps / 10_000.0));
+                            closed_info = Some((
+                                fill_exit,
+                                half_spread_bps,
+                                format!("Short gap-open below take-profit target @ {:.2}", tp),
+                            ));
+                        }
+                    }
+                }
+                if closed_info.is_none() {
+                    if candle.high >= pos.stop_loss {
+                        let raw_exit = if pos.entry_bar < idx && candle.open > pos.stop_loss {
+                            candle.open
+                        } else {
+                            pos.stop_loss
+                        };
+                        let fill_exit = raw_exit * (1.0 + slip_frac);
+                        let label = if pos.trailing_stop && pos.stop_loss < pos.entry_price {
+                            format!("Short trailing ATR profit-lock stop @ {:.2}", pos.stop_loss)
+                        } else {
+                            format!("Short protective ATR stop-loss hit @ {:.2}", pos.stop_loss)
+                        };
+                        closed_info = Some((fill_exit, exit_impact_bps, label));
+                    } else if let Some(tp) = pos.take_profit {
+                        if candle.low <= tp {
+                            let fill_exit = tp * (1.0 + (half_spread_bps / 10_000.0));
+                            closed_info = Some((
+                                fill_exit,
+                                half_spread_bps,
+                                format!("Short take-profit target reached @ {:.2}", tp),
+                            ));
+                        }
                     }
                 }
             }
@@ -591,19 +743,38 @@ fn simulate_execution_loop_from(
                     exit_reason,
                 );
             } else {
-                let observed_high = if pos.entry_bar == idx {
-                    candle.close
+                if !pos.is_short {
+                    let observed_high = if pos.entry_bar == idx {
+                        candle.close
+                    } else {
+                        candle.high
+                    };
+                    if observed_high > pos.highest_price {
+                        pos.highest_price = observed_high;
+                    }
+                    if pos.trailing_stop {
+                        if let Some(atr) = ind.atr {
+                            let candidate_stop = pos.highest_price - pos.stop_atr_multiplier * atr;
+                            if candidate_stop > pos.stop_loss {
+                                pos.stop_loss = candidate_stop;
+                            }
+                        }
+                    }
                 } else {
-                    candle.high
-                };
-                if observed_high > pos.highest_price {
-                    pos.highest_price = observed_high;
-                }
-                if pos.trailing_stop {
-                    if let Some(atr) = ind.atr {
-                        let candidate_stop = pos.highest_price - pos.stop_atr_multiplier * atr;
-                        if candidate_stop > pos.stop_loss {
-                            pos.stop_loss = candidate_stop;
+                    let observed_low = if pos.entry_bar == idx {
+                        candle.close
+                    } else {
+                        candle.low
+                    };
+                    if observed_low < pos.highest_price {
+                        pos.highest_price = observed_low;
+                    }
+                    if pos.trailing_stop {
+                        if let Some(atr) = ind.atr {
+                            let candidate_stop = pos.highest_price + pos.stop_atr_multiplier * atr;
+                            if candidate_stop < pos.stop_loss {
+                                pos.stop_loss = candidate_stop;
+                            }
                         }
                     }
                 }
@@ -613,54 +784,102 @@ fn simulate_execution_loop_from(
 
         // STEP 3: Evaluate strategy signal at bar `idx` CLOSE -> Queue for `idx + 1` OPEN
         if idx + 1 < candles.len() {
-            let signal = evaluate_signal(
-                strategy_id,
-                idx,
-                candles,
-                indicators,
-                params,
-                risk,
-                open_pos.as_ref(),
-            );
-
-            match signal {
-                SignalAction::ExitLong { reason } => {
-                    if open_pos.is_some() {
-                        pending_order = Some(PendingOrder::ExitLong {
-                            signal_time: candle.timestamp,
-                            reason,
-                        });
-                    }
+            let allow_short = risk.trade_direction_mode == TradeDirectionMode::LongShort;
+            if let Some(pos) = open_pos.as_ref().filter(|p| p.is_short) {
+                // Short exit rule: trend recovers above slow EMA, RSI oversold bounce, or bull regime flip
+                let ema_slow = ind.ema_slow.unwrap_or(candle.close);
+                let rsi_v = ind.rsi.unwrap_or(50.0);
+                if ind.regime == MarketRegime::TrendingBull
+                    || candle.close > ema_slow
+                    || rsi_v <= params.rsi_oversold
+                {
+                    let _ = pos;
+                    pending_order = Some(PendingOrder::ExitShort {
+                        signal_time: candle.timestamp,
+                        reason: "Bear trend exhausted / macro recovery cover".to_string(),
+                    });
                 }
-                SignalAction::EnterLong {
-                    reason,
-                    confidence,
-                    stop_atr_multiplier,
-                    target_atr_multiplier,
-                    trailing_stop,
-                } => {
-                    if open_pos.is_none() && !circuit_breaker_triggered {
-                        if let Some(atr) = ind.atr {
-                            pending_order = Some(PendingOrder::EnterLong {
+            } else {
+                let signal = evaluate_signal(
+                    strategy_id,
+                    idx,
+                    candles,
+                    indicators,
+                    params,
+                    risk,
+                    open_pos.as_ref(),
+                );
+
+                match signal {
+                    SignalAction::ExitLong { reason } => {
+                        if open_pos.is_some() {
+                            pending_order = Some(PendingOrder::ExitLong {
                                 signal_time: candle.timestamp,
-                                signal_atr: atr,
                                 reason,
-                                confidence,
-                                stop_atr_multiplier,
-                                target_atr_multiplier,
-                                trailing_stop,
                             });
                         }
                     }
+                    SignalAction::EnterLong {
+                        reason,
+                        confidence,
+                        stop_atr_multiplier,
+                        target_atr_multiplier,
+                        trailing_stop,
+                    } => {
+                        if open_pos.is_none() && !circuit_breaker_triggered {
+                            if let Some(atr) = ind.atr {
+                                pending_order = Some(PendingOrder::EnterLong {
+                                    signal_time: candle.timestamp,
+                                    signal_atr: atr,
+                                    reason,
+                                    confidence,
+                                    stop_atr_multiplier,
+                                    target_atr_multiplier,
+                                    trailing_stop,
+                                });
+                            }
+                        }
+                    }
+                    SignalAction::Hold => {
+                        if allow_short && open_pos.is_none() && !circuit_breaker_triggered {
+                            if let (Some(atr), Some(ef), Some(es), Some(rsi_v)) =
+                                (ind.atr, ind.ema_fast, ind.ema_slow, ind.rsi)
+                            {
+                                if ind.regime == MarketRegime::TrendingBear
+                                    && ef < es
+                                    && candle.close < ef
+                                    && rsi_v < 48.0
+                                    && rsi_v > params.rsi_oversold + 4.0
+                                {
+                                    pending_order = Some(PendingOrder::EnterShort {
+                                        signal_time: candle.timestamp,
+                                        signal_atr: atr,
+                                        reason: "Causal Bear-Regime Trend Short (EMA Fast < Slow)"
+                                            .to_string(),
+                                        confidence: 0.72,
+                                        stop_atr_multiplier: risk.atr_stop_multiplier,
+                                        target_atr_multiplier: risk.take_profit_atr_multiplier,
+                                        trailing_stop: true,
+                                    });
+                                }
+                            }
+                        }
+                    }
                 }
-                SignalAction::Hold => {}
             }
         }
 
         // STEP 4: Mark-to-market portfolio valuation & Max-Drawdown Circuit Breaker
         let mut position_value = open_pos
             .as_ref()
-            .map(|p| p.quantity * candle.close)
+            .map(|p| {
+                if p.is_short {
+                    (p.quantity * p.entry_price + p.quantity * (p.entry_price - candle.close))
+                        .max(0.0)
+                } else {
+                    p.quantity * candle.close
+                }
+            })
             .unwrap_or(0.0);
         let mut equity = cash + position_value;
         if equity > peak_equity {
@@ -686,7 +905,12 @@ fn simulate_execution_loop_from(
                     ind.atr,
                     risk,
                 );
-                let fill_exit = candle.close * (1.0 - (impact_bps / 10_000.0).clamp(0.0, 0.05));
+                let slip = (impact_bps / 10_000.0).clamp(0.0, 0.05);
+                let fill_exit = if pos.is_short {
+                    candle.close * (1.0 + slip)
+                } else {
+                    candle.close * (1.0 - slip)
+                };
                 finalize_exit(
                     &mut cash,
                     &mut total_fees_usd,
@@ -726,7 +950,12 @@ fn simulate_execution_loop_from(
                     ind.atr,
                     risk,
                 );
-                let fill_exit = candle.close * (1.0 - (impact_bps / 10_000.0).clamp(0.0, 0.05));
+                let slip = (impact_bps / 10_000.0).clamp(0.0, 0.05);
+                let fill_exit = if pos.is_short {
+                    candle.close * (1.0 + slip)
+                } else {
+                    candle.close * (1.0 - slip)
+                };
                 finalize_exit(
                     &mut cash,
                     &mut total_fees_usd,
@@ -788,13 +1017,21 @@ fn finalize_exit(
     exit_impact_bps: f64,
     exit_reason: String,
 ) {
+    let entry_notional = pos.quantity * pos.entry_price;
     let gross_proceeds = pos.quantity * exit_price;
     let exit_fee = gross_proceeds * fee_rate;
-    *cash += gross_proceeds - exit_fee;
+    let gross_pnl = if pos.is_short {
+        entry_notional - gross_proceeds
+    } else {
+        gross_proceeds - entry_notional
+    };
+    if pos.is_short {
+        *cash += entry_notional + gross_pnl - exit_fee;
+    } else {
+        *cash += gross_proceeds - exit_fee;
+    }
     *total_fees_usd += exit_fee;
 
-    let entry_notional = pos.quantity * pos.entry_price;
-    let gross_pnl = gross_proceeds - entry_notional;
     let fees_paid = pos.entry_commission + exit_fee;
     let net_pnl = gross_pnl - fees_paid;
     let return_pct = if entry_notional > 0.0 {
@@ -821,6 +1058,7 @@ fn finalize_exit(
         bars_held: exit_bar.saturating_sub(pos.entry_bar).max(1),
         entry_reason: pos.entry_reason,
         exit_reason,
+        is_short: pos.is_short,
     });
 }
 

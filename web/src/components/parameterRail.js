@@ -127,6 +127,14 @@ export function mountParameterRail(sidebarEl, onRunBacktest) {
         <button type="button" class="text-action" id="btn-reset-params">Reset</button>
       </div>
       <div class="mb-10">
+        <span class="field-label">Execution Direction</span>
+        <div class="seg-control" id="direction-mode-group">
+          <button type="button" class="seg-item ${(state.tradeDirectionMode || "long_only") === "long_only" ? "active" : ""}" data-dir="long_only">Long Only</button>
+          <button type="button" class="seg-item ${state.tradeDirectionMode === "long_short" ? "active" : ""}" data-dir="long_short">Long / Short</button>
+        </div>
+      </div>
+
+      <div class="mb-10">
         <span class="field-label">Position Sizing Engine</span>
         <div class="seg-control" id="sizing-mode-group">
           <button type="button" class="seg-item ${state.risk.position_sizing_mode === "atr_risk_parity" ? "active" : ""}" data-sizing="atr_risk_parity">ATR</button>
@@ -286,6 +294,16 @@ export function mountParameterRail(sidebarEl, onRunBacktest) {
       const val = $("input-custom-ticker").value.trim().toUpperCase();
       if (val) await selectPrimarySymbol(val);
     }
+  });
+
+  sidebarEl.querySelectorAll("#direction-mode-group .seg-item").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      state.tradeDirectionMode = btn.dataset.dir || "long_only";
+      sidebarEl
+        .querySelectorAll("#direction-mode-group .seg-item")
+        .forEach((b) => b.classList.toggle("active", b === btn));
+      await onRunBacktest();
+    });
   });
 
   sidebarEl.querySelectorAll("#tf-group .seg-item").forEach((btn) => {

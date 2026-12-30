@@ -134,7 +134,16 @@ export function createPageController({ navigateTo }) {
   let onResize = null;
   let switchingMarket = false;
   let autoSyncedUntouchedDesk = false;
-  let showExplainer = localStorage.getItem("oxide_broker_guide_collapsed") !== "1";
+  let showExplainer = localStorage.getItem("oxide_broker_guide_expanded") === "1";
+
+  async function safeBrokerControl(payload, okToast = "") {
+    try {
+      await sendBrokerControl(payload);
+      if (okToast) showToast(okToast);
+    } catch (err) {
+      showToast(`Paper Broker error: ${err?.message || err}`);
+    }
+  }
 
   function getQuickSwitchSymbols(activeDeskSym) {
     const out = [];
@@ -180,6 +189,8 @@ export function createPageController({ navigateTo }) {
         strategy_id: strat,
       });
       showToast(`Paper Broker armed on ${cleanSym} (${effectiveTf})`);
+    } catch (err) {
+      showToast(`Failed to arm ${cleanSym}: ${err?.message || err}`);
     } finally {
       switchingMarket = false;
     }
@@ -350,6 +361,16 @@ export function createPageController({ navigateTo }) {
                 <span>Reset Desk</span>
               </button>
             </div>
+          </div>
+
+          <div style="padding:10px 16px;border-top:1px solid var(--border-subtle);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;background:var(--bg-elevated);">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="field-label" style="margin:0;">DISCRETIONARY PAPER ORDER TICKET</span>
+              <input type="number" id="input-broker-manual-usd" class="text-input mono-val" value="2500" min="50" max="100000" step="250" style="width:110px;height:28px;" title="Notional USD size for manual market buy" />
+              <button type="button" class="btn-primary xs" id="btn-broker-manual-buy">Market Buy (Spot)</button>
+              <button type="button" class="btn-danger-tonal xs" id="btn-broker-manual-sell">Market Sell / Close</button>
+            </div>
+            <span style="font-size:11px;color:var(--text-muted);">Manual orders apply identical spread, slippage &amp; automatic ATR trailing stop protection</span>
           </div>
 
           <div style="padding:12px 16px;border-top:1px solid var(--border-subtle);background:var(--bg-canvas);">
@@ -812,7 +833,7 @@ export function createPageController({ navigateTo }) {
 
       $("btn-broker-toggle-guide").addEventListener("click", () => {
         showExplainer = !showExplainer;
-        localStorage.setItem("oxide_broker_guide_collapsed", showExplainer ? "0" : "1");
+        localStorage.setItem("oxide_broker_guide_expanded", showExplainer ? "1" : "0");
         if ($("broker-explainer-card")) $("broker-explainer-card").hidden = !showExplainer;
         $("btn-broker-toggle-guide").querySelector("span").textContent = showExplainer
           ? "Hide How It Works"
@@ -839,26 +860,41 @@ export function createPageController({ navigateTo }) {
           ...(loadJsonStorage("oxide_prefs_v3", {}) || {}),
           default_strategy: nextStrat,
         });
-        await sendBrokerControl({
-          action: "configure",
-          strategy_id: nextStrat,
-        });
-        showToast(`Switched Paper Broker strategy to ${e.target.selectedOptions[0]?.textContent || nextStrat}`);
+        await safeBrokerControl(
+          { action: "configure", strategy_id: nextStrat },
+          `Switched Paper Broker strategy to ${e.target.selectedOptions[0]?.textContent || nextStrat}`
+        );
       });
 
       $("btn-live-toggle").addEventListener("click", () =>
-        sendBrokerControl({ action: state.liveSnapshot?.running ? "pause" : "start" })
+        safeBrokerControl({ action: state.liveSnapshot?.running ? "pause" : "start" })
       );
-      $("btn-live-step").addEventListener("click", () => sendBrokerControl({ action: "step" }));
+      $("btn-live-step").addEventListener("click", () => safeBrokerControl({ action: "step" }));
       $("btn-live-flatten").addEventListener("click", () =>
-        sendBrokerControl({ action: "flatten" })
+        safeBrokerControl({ action: "flatten" }, "Flattened open position to 100% cash")
       );
       $("btn-live-reset").addEventListener("click", () =>
-        sendBrokerControl({
-          action: "reset",
-          symbol: state.liveSnapshot?.symbol || state.symbol,
-          timeframe: state.liveSnapshot?.timeframe || "1h",
-        })
+        safeBrokerControl(
+          {
+            action: "reset",
+            symbol: state.liveSnapshot?.symbol || state.symbol,
+            timeframe: state.liveSnapshot?.timeframe || "1h",
+          },
+          "Paper Execution Desk reset"
+        )
+      );
+      $("btn-broker-manual-buy")?.addEventListener("click", () => {
+        const usd = Math.max(50, Number($("input-broker-manual-usd")?.value) || 2500);
+        safeBrokerControl(
+          { action: "manual_order", manual_side: "buy", manual_notional_usd: usd },
+          `Submitted manual Market Buy ($${usd.toLocaleString()})`
+        );
+      });
+      $("btn-broker-manual-sell")?.addEventListener("click", () =>
+        safeBrokerControl(
+          { action: "manual_order", manual_side: "sell", manual_notional_usd: 0 },
+          "Submitted manual Market Sell / Close"
+        )
       );
       $("btn-live-sync-cloud").addEventListener("click", () =>
         syncPaperBrokerToCloud(navigateTo)
@@ -869,7 +905,7 @@ export function createPageController({ navigateTo }) {
           outlet
             .querySelectorAll("#live-feed-group .seg-item")
             .forEach((b) => b.classList.toggle("active", b === btn));
-          sendBrokerControl({ action: "configure", feed_mode: btn.dataset.feed });
+          safeBrokerControl({ action: "configure", feed_mode: btn.dataset.feed });
         });
       });
 
@@ -878,7 +914,7 @@ export function createPageController({ navigateTo }) {
           outlet
             .querySelectorAll("#live-speed-group .seg-item")
             .forEach((b) => b.classList.toggle("active", b === btn));
-          sendBrokerControl({ action: "configure", speed_multiplier: Number(btn.dataset.speed) });
+          safeBrokerControl({ action: "configure", speed_multiplier: Number(btn.dataset.speed) });
         });
       });
 
@@ -887,7 +923,7 @@ export function createPageController({ navigateTo }) {
           outlet
             .querySelectorAll("#edge-auto-interval-group .seg-item")
             .forEach((b) => b.classList.toggle("active", b === btn));
-          sendBrokerControl({
+          safeBrokerControl({
             action: "configure",
             autonomous_interval_ms: Number(btn.dataset.automs),
           });

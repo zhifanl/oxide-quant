@@ -618,6 +618,7 @@ impl PaperBroker {
                                     entry_commission: fee,
                                     entry_impact_bps: impact_bps,
                                     entry_reason: reason.clone(),
+                                    is_short: false,
                                 });
                                 self.push_log(
                                     "buy",
@@ -635,6 +636,7 @@ impl PaperBroker {
                             }
                         }
                     }
+                    PendingOrder::EnterShort { .. } | PendingOrder::ExitShort { .. } => {}
                 }
             }
         }
@@ -812,6 +814,66 @@ impl PaperBroker {
         }
     }
 
+    pub fn place_manual_order(&mut self, side: &str, notional_usd: f64) -> bool {
+        let Some(candle) = self.candles.last().copied() else {
+            return false;
+        };
+        let side_low = side.trim().to_ascii_lowercase();
+        if side_low == "sell" || side_low == "close" || side_low == "flatten" {
+            return self.flatten_position();
+        }
+        if side_low != "buy" || self.open_position.is_some() {
+            return false;
+        }
+        let idx = self.candles.len().saturating_sub(1);
+        let fee_rate = (self.risk.commission_bps / 10_000.0).max(0.0);
+        let impact_bps = (0.5 * self.risk.spread_bps + self.risk.slippage_bps).max(0.0);
+        let fill = candle.close * (1.0 + (impact_bps / 10_000.0).clamp(0.0, 0.05));
+        let budget = notional_usd
+            .clamp(25.0, self.cash / (1.0 + fee_rate))
+            .max(0.0);
+        if budget < 25.0 || fill <= 0.0 {
+            return false;
+        }
+        let qty = budget / fill;
+        let fee = budget * fee_rate;
+        if budget + fee > self.cash {
+            return false;
+        }
+        let atr = self
+            .indicators
+            .last()
+            .and_then(|i| i.atr)
+            .unwrap_or(fill * 0.02);
+        let stop_loss = (fill - atr * self.risk.atr_stop_multiplier).max(fill * 0.05);
+        let tp = self.risk.take_profit_atr_multiplier.map(|m| fill + m * atr);
+        self.cash -= budget + fee;
+        self.open_position = Some(OpenPosition {
+            signal_time: candle.timestamp,
+            entry_time: candle.timestamp,
+            entry_bar: idx,
+            entry_price: fill,
+            quantity: qty,
+            stop_loss,
+            take_profit: tp,
+            highest_price: fill,
+            trailing_stop: true,
+            stop_atr_multiplier: self.risk.atr_stop_multiplier,
+            entry_commission: fee,
+            entry_impact_bps: impact_bps,
+            entry_reason: "Manual Operator Market Buy".to_string(),
+            is_short: false,
+        });
+        self.push_log(
+            "buy",
+            format!(
+                "MANUAL ORDER: BUY {:.4} {} @ ${:.2} (${:.0}) | ATR Stop ${:.2}",
+                qty, self.symbol, fill, budget, stop_loss
+            ),
+        );
+        true
+    }
+
     pub fn flatten_position(&mut self) -> bool {
         self.pending_order = None;
         let Some(candle) = self.candles.last().copied() else {
@@ -879,6 +941,7 @@ impl PaperBroker {
             bars_held: exit_bar.saturating_sub(pos.entry_bar).max(1),
             entry_reason: pos.entry_reason,
             exit_reason: reason.clone(),
+            is_short: pos.is_short,
         });
 
         let sign = if net_pnl >= 0.0 { "+" } else { "" };
@@ -1020,6 +1083,7 @@ mod tests {
             entry_commission: 0.4,
             entry_impact_bps: 3.0,
             entry_reason: "test entry".to_string(),
+            is_short: false,
         });
         broker.candles.clear();
         assert!(!broker.flatten_position());
@@ -1044,6 +1108,7 @@ mod tests {
             entry_commission: 0.4,
             entry_impact_bps: 3.0,
             entry_reason: "test entry".to_string(),
+            is_short: false,
         });
         assert!(broker.flatten_position());
         assert!(broker.open_position.is_none());

@@ -3,14 +3,23 @@ import { getLwc, tvThemeOptions } from "../charts/theme.js";
 import { mountAiBriefCard } from "../components/aiBriefCard.js";
 import { openCommandModal } from "../components/commandModal.js";
 import { addSymbolToPortfolio } from "../components/shell.js";
-import { savePortfolioSnapshot } from "../services/cloudSync.js";
-import { executePortfolio, executePortfolioDisciplines } from "../services/engine.js";
-import { getInstrumentMeta } from "../services/liveIntel.js";
-import { saveJsonStorage, state, subscribeStore } from "../store.js";
+import {
+  deletePortfolioLot,
+  persistPortfolioLot,
+  savePortfolioSnapshot,
+} from "../services/cloudSync.js";
+import {
+  executeDripProjection,
+  executePortfolio,
+  executePortfolioDisciplines,
+} from "../services/engine.js";
+import { fetchWatchlistQuotes, getInstrumentMeta } from "../services/liveIntel.js";
+import { ALLOC_LABELS, saveJsonStorage, state, subscribeStore } from "../store.js";
 import {
   $,
   escapeHtml,
   fmtPct,
+  fmtPrice,
   fmtUsd,
   negAlpha,
   negHex,
@@ -20,52 +29,132 @@ import {
 } from "../utils/format.js";
 
 const ALLOC_CARDS = [
-  [
-    "max_sharpe",
-    "Markowitz Max-Sharpe (Tangency)",
-    "Solves Ledoit-Wolf shrunk covariance on 70% training history for maximum excess Sharpe",
-  ],
-  [
-    "min_variance",
-    "Global Minimum-Variance",
-    "Minimizes total portfolio variance w'Sw on the bounded long-only simplex",
-  ],
-  [
-    "hierarchical_risk_parity",
-    "Hierarchical Risk Parity (HRP)",
-    "López de Prado tree-clustered quasi-diagonalization & recursive bisection — zero matrix inversion",
-  ],
-  [
-    "inverse_volatility",
-    "Inverse-Volatility Risk Parity",
-    "Weights each sleeve inversely to annualized volatility to equalize risk contribution",
-  ],
-  [
-    "inverse_cvar",
-    "Tail-Risk 95% CVaR Parity",
-    "Weights sleeves inversely to empirical 95% Expected Shortfall on 70% training history",
-  ],
-  [
-    "momentum_tilted",
-    "Momentum-Tilted Risk Parity",
-    "Overweights trailing 60-day relative strength leaders scaled by inverse volatility",
-  ],
-  [
-    "equal_weight",
-    "Equal-Weight Rebalanced (1/N)",
-    "Uniform target weight across every selected constituent",
-  ],
-  [
-    "custom_weights",
-    "Custom Target Weights",
-    "Specify your own target allocation % per security (auto-normalized to 100%) with scheduled rebalancing",
-  ],
-  [
-    "strategy_overlay",
-    "Active Strategy Sleeve Overlay",
-    "Executes the active Rust quant model independently on every constituent sleeve",
-  ],
+  ["max_sharpe", "Markowitz Max-Sharpe (Tangency)", "Ledoit-Wolf shrunk covariance on 70% training history for peak excess Sharpe"],
+  ["min_variance", "Global Minimum-Variance", "Minimizes total portfolio variance w'Sw on the bounded long-only simplex"],
+  ["hierarchical_risk_parity", "Hierarchical Risk Parity (HRP)", "López de Prado tree-clustered recursive bisection — zero matrix inversion"],
+  ["inverse_volatility", "Inverse-Volatility Risk Parity", "Weights each sleeve inversely to annualized volatility to equalize risk"],
+  ["inverse_cvar", "Tail-Risk 95% CVaR Parity", "Weights sleeves inversely to empirical 95% Expected Shortfall"],
+  ["momentum_tilted", "Momentum-Tilted Risk Parity", "Overweights trailing 60-day relative strength leaders scaled by inverse vol"],
+  ["equal_weight", "Equal-Weight Rebalanced (1/N)", "Uniform target weight across every selected constituent"],
+  ["custom_weights", "Custom Target Weights", "Specify your own target allocation % per security (auto-normalized to 100%)"],
+  ["strategy_overlay", "Active Strategy Sleeve Overlay", "Executes the active Rust quant model independently on every sleeve"],
 ];
+
+function aggregateHoldingsFromLots(lots) {
+  const bySym = new Map();
+  const recentBuys30d = new Set();
+  const nowMs = Date.now();
+
+  const sorted = [...(lots || [])].sort((a, b) =>
+    String(a.trade_date || "").localeCompare(String(b.trade_date || ""))
+  );
+
+  for (const lot of sorted) {
+    const sym = String(lot.symbol || "").trim().toUpperCase();
+    if (!sym) continue;
+    const qty = Number(lot.shares) || 0;
+    const cost = Number(lot.cost_basis_per_share) || 0;
+    const ts = Date.parse(lot.trade_date || lot.created_at || "");
+    const ageDays = Number.isFinite(ts) ? Math.max(0, Math.floor((nowMs - ts) / 86_400_000)) : 0;
+    if ((lot.side === "buy" || lot.side === "drip") && ageDays <= 30) {
+      recentBuys30d.add(sym);
+    }
+
+    const cur = bySym.get(sym) || {
+      symbol: sym,
+      shares: 0,
+      totalCost: 0,
+      oldestDays: 0,
+      longTermShares: 0,
+      shortTermShares: 0,
+      lotCount: 0,
+    };
+
+    if (lot.side === "sell") {
+      if (cur.shares > 0) {
+        const avg = cur.totalCost / cur.shares;
+        const sold = Math.min(cur.shares, qty);
+        cur.shares -= sold;
+        cur.totalCost -= sold * avg;
+        const ltSub = Math.min(cur.longTermShares, sold);
+        cur.longTermShares -= ltSub;
+        cur.shortTermShares = Math.max(0, cur.shortTermShares - (sold - ltSub));
+      }
+    } else {
+      cur.shares += qty;
+      cur.totalCost += qty * cost;
+      cur.oldestDays = Math.max(cur.oldestDays, ageDays);
+      if (ageDays >= 365) cur.longTermShares += qty;
+      else cur.shortTermShares += qty;
+      cur.lotCount += 1;
+    }
+    bySym.set(sym, cur);
+  }
+
+  const positions = [];
+  let totalMarketVal = 0;
+  let totalCostBasis = 0;
+  let totalDayPnl = 0;
+  let estAnnualDiv = 0;
+
+  for (const pos of bySym.values()) {
+    if (pos.shares <= 1e-8) continue;
+    const q = state.watchlistQuotes.get(pos.symbol);
+    const avgCost = pos.totalCost / pos.shares;
+    const livePx = q?.last ?? avgCost;
+    const mktVal = pos.shares * livePx;
+    const unrealUsd = mktVal - pos.totalCost;
+    const unrealPct = pos.totalCost > 0 ? (unrealUsd / pos.totalCost) * 100 : 0;
+    const dayChgPct = q?.change_pct ?? 0;
+    const prevPx = livePx / (1 + dayChgPct / 100);
+    const dayPnl = q?.change_pct != null ? pos.shares * (livePx - prevPx) : 0;
+    const divYield = q?.dividend_yield_pct ?? 0;
+    const annDiv = mktVal * (divYield / 100);
+
+    totalMarketVal += mktVal;
+    totalCostBasis += pos.totalCost;
+    totalDayPnl += dayPnl;
+    estAnnualDiv += annDiv;
+
+    positions.push({
+      ...pos,
+      name: q?.name || getInstrumentMeta(pos.symbol).name,
+      avgCost,
+      livePx,
+      mktVal,
+      unrealUsd,
+      unrealPct,
+      dayPnl,
+      dayChgPct,
+      divYield,
+      annDiv,
+      divExDate: q?.div_ex_date || null,
+      washSaleRisk: recentBuys30d.has(pos.symbol),
+      taxBucket:
+        pos.longTermShares > 0 && pos.shortTermShares > 0
+          ? "Mixed ST/LT"
+          : pos.longTermShares > 0
+          ? "Long-Term (>=1Y)"
+          : "Short-Term (<1Y)",
+    });
+  }
+
+  positions.sort((a, b) => b.mktVal - a.mktVal);
+  for (const p of positions) {
+    p.weightPct = totalMarketVal > 0 ? (p.mktVal / totalMarketVal) * 100 : 0;
+  }
+
+  return {
+    positions,
+    totalMarketVal,
+    totalCostBasis,
+    totalUnrealUsd: totalMarketVal - totalCostBasis,
+    totalUnrealPct: totalCostBasis > 0 ? ((totalMarketVal - totalCostBasis) / totalCostBasis) * 100 : 0,
+    totalDayPnl,
+    estAnnualDiv,
+    blendedYieldPct: totalMarketVal > 0 ? (estAnnualDiv / totalMarketVal) * 100 : 0,
+  };
+}
 
 export function createPageController({ navigateTo, setExperienceMode }) {
   let chart = null;
@@ -76,15 +165,25 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   let unsubStore = null;
   let onResize = null;
   let aiBriefCtrl = null;
+  let attrSortCol = "weight_pct";
+  let attrSortDir = "desc";
+
+  function activeTab() {
+    return state.portfolioActiveSubtab || "optimizer";
+  }
 
   function template() {
+    const tab = activeTab();
+    const builderOpen = Boolean(state.portfolioBuilderExpanded);
+    const modeLabel = ALLOC_LABELS[state.portfolioMode] || state.portfolioMode;
+    const lotsCount = (state.portfolioLots || []).length;
     return `
       <section class="route-view active">
         <div class="section-hero">
           <div>
-            <div class="route-breadcrumb">ADVANCED &amp; QUANT / PORTFOLIO STUDIO</div>
-            <h2>Multi-Asset Portfolio &amp; Markowitz Efficient Frontier Studio</h2>
-            <p>Optimize cross-asset allocations across <strong>any live SEC-listed equities, open-end mutual funds, ETFs, digital assets, or live SEC 13F institutional sleeves</strong> using <strong>Markowitz Max-Sharpe, Global Minimum-Variance, and Risk-Parity</strong> solvers.</p>
+            <div class="route-breadcrumb">PORTFOLIO HUB / REAL HOLDINGS, OPTIMIZER &amp; INCOME</div>
+            <h2>Portfolio Holdings, Markowitz Frontier, Crisis Replay &amp; DRIP Studio</h2>
+            <p>Track real tax-lot holdings with <strong>cost basis, ST/LT capital gains &amp; Tax-Loss Harvesting</strong>, optimize baskets on the <strong>Ledoit-Wolf Efficient Frontier</strong>, replay <strong>actual 2000/2008/2020/2022 crises</strong>, and model <strong>5–30Y DRIP income</strong>.</p>
           </div>
           <div class="hero-actions">
             <button type="button" class="btn-outline" id="btn-port-audit-masters">
@@ -97,199 +196,482 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             </button>
             <button type="button" class="btn-primary" id="btn-run-portfolio">
               <svg class="icon-15"><use href="#ic-pie"></use></svg>
-              <span>Run Portfolio Solver</span>
+              <span>Run Solver</span>
             </button>
           </div>
         </div>
 
-        <div class="surface-card">
-          <div class="portfolio-config-grid">
-            <div>
-              <span class="field-label">Live Discovered &amp; SEC 13F Dynamic Basket Templates</span>
-              <div class="preset-pills" id="portfolio-presets"></div>
+        <!-- 3 Clean Portfolio Hub Sub-Tabs -->
+        <div class="page-subtabs" id="port-subtabs" role="tablist">
+          <button type="button" class="subtab-btn ${tab === "optimizer" ? "active" : ""}" data-ptab="optimizer">Optimizer, Frontier &amp; Crisis Replay</button>
+          <button type="button" class="subtab-btn ${tab === "holdings" ? "active" : ""}" data-ptab="holdings">My Holdings, P&amp;L &amp; Tax-Loss (${lotsCount})</button>
+          <button type="button" class="subtab-btn ${tab === "income" ? "active" : ""}" data-ptab="income">Dividends &amp; DRIP Income Lab</button>
+        </div>
 
-              <div class="mt-12">
-                <span class="field-label">Selected Portfolio Constituents (2 to 10 Live Securities)</span>
-                <div class="basket-tags" id="portfolio-basket-tags"></div>
+        <!-- ==================== TAB 1: OPTIMIZER, FRONTIER & CRISIS REPLAY ==================== -->
+        <div data-ptab-pane="optimizer" style="display:${tab === "optimizer" ? "flex" : "none"};flex-direction:column;gap:14px;">
+          <!-- Collapsible Compact Summary Bar so KPIs + Chart sit IMMEDIATELY Above the Fold -->
+          <div class="surface-card">
+            <div class="collapsible-bar">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="pill-tag mono-val" id="port-summary-mode">${escapeHtml(modeLabel)}</span>
+                <span class="mono-val" id="port-summary-syms" style="font-size:12px;font-weight:600;">${escapeHtml(
+                  (state.portfolioSymbols || []).join(" · ")
+                )}</span>
+                <span style="font-size:11.5px;color:var(--text-muted);" id="port-summary-meta">Rebalance: ${escapeHtml(
+                  state.portfolioCadence
+                )} · Horizon: ${state.limit >= 10000 ? "MAX" : `${Math.round((state.limit || 2520) / 252)}Y`}</span>
               </div>
-
-              <div class="basket-add-row mt-10">
-                <input type="text" id="input-portfolio-add" class="text-input" placeholder="Add any live symbol..." maxlength="16" />
-                <button type="button" class="btn-tonal" id="btn-portfolio-add-sym">Add Security</button>
-                <button type="button" class="btn-outline" id="btn-portfolio-pick-catalog">Search Live Universe</button>
+              <div style="display:flex;align-items:center;gap:7px;">
+                <button type="button" class="btn-outline xs" id="btn-portfolio-pick-catalog-top">+ Add Ticker</button>
+                <button type="button" class="btn-tonal xs" id="btn-toggle-port-builder">${
+                  builderOpen ? "Hide Basket & Method Builder" : "Configure Basket & Methodology"
+                }</button>
               </div>
+            </div>
 
-              <div class="mt-12" id="portfolio-custom-weights-box" ${
-                state.portfolioMode === "custom_weights" ? "" : "hidden"
-              } style="padding:11px 12px;border-radius:var(--radius-sm);background:var(--bg-elevated);border:1px solid var(--border-subtle);">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
-                  <span class="field-label" style="margin:0">CUSTOM TARGET WEIGHTS (AUTO-NORMALIZED TO 100%)</span>
-                  <div style="display:flex;align-items:center;gap:6px;">
-                    <span class="mono-val" id="port-custom-sum-pill" style="font-size:11px;color:var(--accent-primary)">Sum: 100%</span>
-                    <button type="button" class="btn-outline xs" id="btn-port-equalize-custom">Equalize</button>
-                    <button type="button" class="btn-tonal xs" id="btn-port-apply-custom">Apply Weights</button>
+            <div class="portfolio-config-grid" id="portfolio-builder-drawer" ${builderOpen ? "" : "hidden"} style="border-top:1px solid var(--border-subtle);">
+              <div>
+                <span class="field-label">Live Discovered &amp; SEC 13F Dynamic Basket Templates</span>
+                <div class="preset-pills" id="portfolio-presets"></div>
+
+                <div class="mt-12">
+                  <span class="field-label">Selected Portfolio Constituents (2 to 10 Live Securities)</span>
+                  <div class="basket-tags" id="portfolio-basket-tags"></div>
+                </div>
+
+                <div class="basket-add-row mt-10">
+                  <input type="text" id="input-portfolio-add" class="text-input" placeholder="Add any live symbol..." maxlength="16" />
+                  <button type="button" class="btn-tonal" id="btn-portfolio-add-sym">Add Security</button>
+                  <button type="button" class="btn-outline" id="btn-portfolio-pick-catalog">Search Universe</button>
+                </div>
+
+                <div class="mt-12" id="portfolio-custom-weights-box" ${
+                  state.portfolioMode === "custom_weights" ? "" : "hidden"
+                } style="padding:11px 12px;border-radius:var(--radius-sm);background:var(--bg-elevated);border:1px solid var(--border-subtle);">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+                    <span class="field-label" style="margin:0">CUSTOM TARGET WEIGHTS (AUTO-NORMALIZED TO 100%)</span>
+                    <div style="display:flex;align-items:center;gap:6px;">
+                      <span class="mono-val" id="port-custom-sum-pill" style="font-size:11px;color:var(--accent-primary)">Sum: 100%</span>
+                      <button type="button" class="btn-outline xs" id="btn-port-equalize-custom">Equalize</button>
+                      <button type="button" class="btn-tonal xs" id="btn-port-apply-custom">Apply Weights</button>
+                    </div>
+                  </div>
+                  <div id="portfolio-custom-weights-inputs" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;"></div>
+                </div>
+
+                <div class="mt-12">
+                  <span class="field-label">Rebalancing Schedule &amp; Turnover Modeling</span>
+                  <div class="seg-control" id="portfolio-cadence-group">
+                    ${[
+                      ["monthly", "Monthly (21D)"],
+                      ["quarterly", "Quarterly (63D)"],
+                      ["drift_threshold", "5% Drift Band"],
+                      ["daily", "Daily"],
+                    ]
+                      .map(
+                        ([val, label]) =>
+                          `<button type="button" class="seg-item ${state.portfolioCadence === val ? "active" : ""}" data-cadence="${val}">${label}</button>`
+                      )
+                      .join("")}
                   </div>
                 </div>
-                <div id="portfolio-custom-weights-inputs" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;"></div>
-              </div>
 
-              <div class="mt-12">
-                <span class="field-label">Rebalancing Schedule &amp; Turnover Modeling</span>
-                <div class="seg-control" id="portfolio-cadence-group">
-                  ${[
-                    ["monthly", "Monthly (21D)"],
-                    ["quarterly", "Quarterly (63D)"],
-                    ["drift_threshold", "5% Drift Band"],
-                    ["daily", "Daily"],
-                  ]
-                    .map(
-                      ([val, label]) =>
-                        `<button type="button" class="seg-item ${
-                          state.portfolioCadence === val ? "active" : ""
-                        }" data-cadence="${val}">${label}</button>`
-                    )
-                    .join("")}
+                <div class="mt-12">
+                  <span class="field-label">Historical Sample Horizon (Use 10Y / MAX for 2008 &amp; 2000 Crisis Replay)</span>
+                  <div class="seg-control" id="portfolio-depth-group">
+                    ${[
+                      [252, "1Y"],
+                      [756, "3Y"],
+                      [1260, "5Y"],
+                      [2520, "10Y"],
+                      [12000, "MAX"],
+                    ]
+                      .map(
+                        ([lim, label]) =>
+                          `<button type="button" class="seg-item ${
+                            (lim === 12000 ? state.limit >= 10000 : state.limit === lim) ? "active" : ""
+                          }" data-plimit="${lim}">${label}</button>`
+                      )
+                      .join("")}
+                  </div>
                 </div>
               </div>
 
-              <div class="mt-12">
-                <span class="field-label">Historical Sample Horizon</span>
-                <div class="seg-control" id="portfolio-depth-group">
-                  ${[
-                    [252, "1Y"],
-                    [756, "3Y"],
-                    [1260, "5Y"],
-                    [2520, "10Y"],
-                    [12000, "MAX"],
-                  ]
-                    .map(
-                      ([lim, label]) =>
-                        `<button type="button" class="seg-item ${
-                          (lim === 12000 ? state.limit >= 10000 : state.limit === lim) ? "active" : ""
-                        }" data-plimit="${lim}">${label}</button>`
-                    )
-                    .join("")}
+              <div>
+                <span class="field-label">Optimization &amp; Allocation Methodology</span>
+                <div class="alloc-cards three-rows" id="portfolio-mode-cards">
+                  ${ALLOC_CARDS.map(
+                    ([key, title, desc]) => `
+                    <button type="button" class="alloc-card ${state.portfolioMode === key ? "active" : ""}" data-alloc="${key}">
+                      <strong>${escapeHtml(title)}</strong>
+                      <span>${escapeHtml(desc)}</span>
+                    </button>`
+                  ).join("")}
                 </div>
               </div>
             </div>
-
-            <div>
-              <span class="field-label">Optimization &amp; Allocation Methodology</span>
-              <div class="alloc-cards three-rows" id="portfolio-mode-cards">
-                ${ALLOC_CARDS.map(
-                  ([key, title, desc]) => `
-                  <button type="button" class="alloc-card ${
-                    state.portfolioMode === key ? "active" : ""
-                  }" data-alloc="${key}">
-                    <strong>${escapeHtml(title)}</strong>
-                    <span>${escapeHtml(desc)}</span>
-                  </button>`
-                ).join("")}
-              </div>
-            </div>
           </div>
-        </div>
 
-        <div class="kpi-grid">
-          <div class="kpi-card"><div class="kpi-label">Portfolio Net Return</div><div class="kpi-value" id="port-kpi-ret">—</div><div class="kpi-sub" id="port-kpi-eq">Final Equity: —</div></div>
-          <div class="kpi-card"><div class="kpi-label">Portfolio Excess Sharpe</div><div class="kpi-value" id="port-kpi-sharpe">—</div><div class="kpi-sub" id="port-kpi-sortino">Sortino: — | Calmar: —</div></div>
-          <div class="kpi-card"><div class="kpi-label">Portfolio Volatility</div><div class="kpi-value" id="port-kpi-vol">—</div><div class="kpi-sub" id="port-kpi-wvol">Weighted Asset Vol: —</div></div>
-          <div class="kpi-card"><div class="kpi-label">Diversification Benefit</div><div class="kpi-value positive" id="port-kpi-div">—</div><div class="kpi-sub">Volatility reduction via imperfect correlation</div></div>
-          <div class="kpi-card"><div class="kpi-label">Portfolio Max Drawdown</div><div class="kpi-value negative" id="port-kpi-dd">—</div><div class="kpi-sub" id="port-kpi-cvar">95% Tail CVaR: —</div></div>
-          <div class="kpi-card"><div class="kpi-label">Rebalances &amp; Turnover Cost</div><div class="kpi-value" id="port-kpi-bars">—</div><div class="kpi-sub" id="port-kpi-cagr">Turnover Friction: —</div></div>
-        </div>
-
-        <div id="port-ai-brief-slot"></div>
-
-        <div class="surface-card">
-          <div class="card-header" style="flex-wrap:wrap;gap:8px;">
-            <div>
-              <h2 class="card-title">Weighted Portfolio Fundamentals &amp; Effective Diversification</h2>
-              <span class="card-subtitle">Harmonic valuation average, observed fundamental coverage &amp; Herfindahl effective constituents (1 / HHI)</span>
-            </div>
-            <span class="pill-tag mono-val" id="port-fund-cov-pill">Evaluating...</span>
+          <div class="kpi-grid">
+            <div class="kpi-card"><div class="kpi-label">Portfolio Net Return</div><div class="kpi-value" id="port-kpi-ret">—</div><div class="kpi-sub" id="port-kpi-eq">Final Equity: —</div></div>
+            <div class="kpi-card"><div class="kpi-label">Portfolio Excess Sharpe</div><div class="kpi-value" id="port-kpi-sharpe">—</div><div class="kpi-sub" id="port-kpi-sortino">Sortino: — | Calmar: —</div></div>
+            <div class="kpi-card"><div class="kpi-label">Portfolio Volatility</div><div class="kpi-value" id="port-kpi-vol">—</div><div class="kpi-sub" id="port-kpi-wvol">Weighted Asset Vol: —</div></div>
+            <div class="kpi-card"><div class="kpi-label">Diversification Benefit</div><div class="kpi-value positive" id="port-kpi-div">—</div><div class="kpi-sub">Volatility reduction via imperfect correlation</div></div>
+            <div class="kpi-card"><div class="kpi-label">Portfolio Max Drawdown</div><div class="kpi-value negative" id="port-kpi-dd">—</div><div class="kpi-sub" id="port-kpi-cvar">95% Tail CVaR: —</div></div>
+            <div class="kpi-card"><div class="kpi-label">Rebalances &amp; Turnover Cost</div><div class="kpi-value" id="port-kpi-bars">—</div><div class="kpi-sub" id="port-kpi-cagr">Turnover Friction: —</div></div>
           </div>
-          <div class="kpi-grid" id="port-fundamentals-strip" style="padding:12px 15px;"></div>
-        </div>
 
-        <div class="surface-card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">Portfolio Cumulative Equity vs. Equal-Weight Buy &amp; Hold &amp; Drawdown</h2>
-              <div class="legend-strip">
-                <span class="leg-chip"><i class="dot dot-primary"></i>Allocated Portfolio Equity</span>
-                <span class="leg-chip"><i class="dot dot-muted"></i>1/N Buy &amp; Hold Benchmark</span>
-                <span class="leg-chip"><i class="dot dot-neg"></i>Portfolio Underwater Drawdown %</span>
-              </div>
-            </div>
-          </div>
-          <div class="tv-chart-wrap medium-height">
-            <div id="tv-portfolio-chart" class="tv-container"></div>
-          </div>
-        </div>
-
-        <div class="grid-2col-balanced">
-          <div class="surface-card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">Markowitz Efficient Frontier &amp; Risk-Return Scatter</h2>
-                <span class="card-subtitle">14-point long-only shrunk covariance frontier vs. Min-Variance, Tangency Max-Sharpe, HRP &amp; Active Portfolio</span>
-              </div>
-            </div>
-            <div class="canvas-wrap" style="height:265px;">
-              <canvas id="canvas-frontier"></canvas>
-            </div>
-          </div>
+          <div id="port-ai-brief-slot"></div>
 
           <div class="surface-card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">Crisis &amp; Correlation Contagion Stress-Test Scenarios</h2>
-                <span class="card-subtitle">Empirical portfolio shock simulation across beta drawdown, 0.85 correlation contagion &amp; 2x volatility</span>
+                <h2 class="card-title">Portfolio Cumulative Equity vs. 1/N Benchmark &amp; Underwater Drawdown</h2>
+                <div class="legend-strip">
+                  <span class="leg-chip"><i class="dot dot-primary"></i>Allocated Portfolio Equity</span>
+                  <span class="leg-chip"><i class="dot dot-muted"></i>1/N Buy &amp; Hold Benchmark</span>
+                  <span class="leg-chip"><i class="dot dot-neg"></i>Underwater Drawdown %</span>
+                </div>
               </div>
             </div>
-            <div style="padding:12px 15px;display:flex;flex-direction:column;gap:10px;" id="port-stress-list"></div>
+            <div class="tv-chart-wrap medium-height">
+              <div id="tv-portfolio-chart" class="tv-container"></div>
+            </div>
           </div>
-        </div>
 
-        <div class="grid-2col-balanced">
-          <div class="surface-card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">Constituent Capital Weight vs. Marginal Risk Contribution (MCTR)</h2>
-                <span class="card-subtitle">Blue bar = Capital Weight % · Amber bar = Share of Total Portfolio Volatility %</span>
+          <div class="grid-2col-balanced">
+            <div class="surface-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Markowitz Efficient Frontier &amp; Risk-Return Scatter</h2>
+                  <span class="card-subtitle">Ledoit-Wolf shrunk covariance frontier vs. Min-Variance, Tangency Max-Sharpe, HRP &amp; Active Portfolio</span>
+                </div>
+              </div>
+              <div class="canvas-wrap" style="height:265px;">
+                <canvas id="canvas-frontier"></canvas>
               </div>
             </div>
-            <div class="table-scroll">
+
+            <div class="surface-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Real Historical Crisis Replay &amp; Forward Stress Tests</h2>
+                  <span class="card-subtitle">Actual realized drawdowns &amp; recovery sessions across 2000/2008/2020/2022 + parametric contagion shocks</span>
+                </div>
+              </div>
+              <div style="padding:12px 15px;display:flex;flex-direction:column;gap:9px;max-height:295px;overflow-y:auto;" id="port-stress-list"></div>
+            </div>
+          </div>
+
+          <!-- Actionable Rebalance Trade Sheet -->
+          <div class="surface-card">
+            <div class="card-header" style="flex-wrap:wrap;gap:8px;">
+              <div>
+                <div class="route-breadcrumb">ACTIONABLE ORDER GENERATOR</div>
+                <h2 class="card-title">Exact Rebalance Trade Sheet (Target Capital &rarr; Exact Shares to Buy / Sell)</h2>
+                <span class="card-subtitle">Computes exact dollar &amp; share trades against your real holdings (or target portfolio capital) to hit solved optimal weights</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span class="field-label" style="margin:0">TARGET CAPITAL ($)</span>
+                <input type="number" id="input-rebal-capital" class="text-input mono-val" value="${
+                  state.risk.initial_capital || 10000
+                }" min="100" step="1000" style="width:120px;height:28px;" />
+              </div>
+            </div>
+            <div class="table-scroll compact">
               <table class="quant-table">
                 <thead>
                   <tr>
                     <th>Symbol</th>
-                    <th>Security &amp; Universe</th>
-                    <th class="num-col">Cap Wt vs Risk %</th>
-                    <th class="num-col">Sleeve Ret</th>
-                    <th class="num-col">Ann. Vol</th>
-                    <th class="num-col">Sharpe</th>
-                    <th class="num-col">Ret Contrib</th>
+                    <th class="num-col">Live Price</th>
+                    <th class="num-col">Current Value</th>
+                    <th class="num-col">Target Wt %</th>
+                    <th class="num-col">Target Value</th>
+                    <th class="num-col">Action &amp; Delta ($)</th>
+                    <th class="num-col">Est. Shares</th>
                   </tr>
                 </thead>
-                <tbody id="portfolio-attr-tbody"></tbody>
+                <tbody id="port-rebal-tbody">
+                  <tr><td colspan="7" class="empty-cell">Run Portfolio Solver to generate exact rebalance trades...</td></tr>
+                </tbody>
               </table>
             </div>
           </div>
 
           <div class="surface-card">
-            <div class="card-header">
+            <div class="card-header" style="flex-wrap:wrap;gap:8px;">
               <div>
-                <h2 class="card-title">Cross-Asset Pearson Correlation Matrix</h2>
-                <span class="card-subtitle">Daily return correlation across aligned UTC market sessions (-1.00 to +1.00)</span>
+                <h2 class="card-title">Weighted Portfolio Fundamentals &amp; Effective Diversification</h2>
+                <span class="card-subtitle">Harmonic valuation average, observed fundamental coverage &amp; Herfindahl effective constituents (1 / HHI)</span>
+              </div>
+              <span class="pill-tag mono-val" id="port-fund-cov-pill">Evaluating...</span>
+            </div>
+            <div class="kpi-grid" id="port-fundamentals-strip" style="padding:12px 15px;"></div>
+          </div>
+
+          <div class="grid-2col-balanced">
+            <div class="surface-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Constituent Capital Weight vs. Marginal Risk Contribution (MCTR)</h2>
+                  <span class="card-subtitle">Click column headers to sort · Click any row to open full Research Dossier</span>
+                </div>
+              </div>
+              <div class="table-scroll">
+                <table class="quant-table interactive-rows">
+                  <thead>
+                    <tr>
+                      <th>Symbol</th>
+                      <th>Security &amp; Universe</th>
+                      <th class="num-col sortable-col is-sorted" data-atcol="weight_pct" data-label="Cap Wt vs Risk %">Cap Wt vs Risk % ↓</th>
+                      <th class="num-col sortable-col" data-atcol="asset_return_pct" data-label="Sleeve Ret">Sleeve Ret</th>
+                      <th class="num-col sortable-col" data-atcol="annualized_volatility_pct" data-label="Ann. Vol">Ann. Vol</th>
+                      <th class="num-col sortable-col" data-atcol="standalone_sharpe" data-label="Sharpe">Sharpe</th>
+                      <th class="num-col sortable-col" data-atcol="return_contribution_pct" data-label="Ret Contrib">Ret Contrib</th>
+                    </tr>
+                  </thead>
+                  <tbody id="portfolio-attr-tbody"></tbody>
+                </table>
               </div>
             </div>
-            <div class="corr-matrix-wrap" id="portfolio-corr-wrap"></div>
+
+            <div class="surface-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Cross-Asset Pearson Correlation Matrix</h2>
+                  <span class="card-subtitle">Daily return correlation across aligned UTC market sessions (-1.00 to +1.00)</span>
+                </div>
+              </div>
+              <div class="corr-matrix-wrap" id="portfolio-corr-wrap"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ==================== TAB 2: MY HOLDINGS, P&L & TAX-LOSS HARVESTING ==================== -->
+        <div data-ptab-pane="holdings" style="display:${tab === "holdings" ? "flex" : "none"};flex-direction:column;gap:14px;">
+          <div class="kpi-grid four-col" id="holdings-kpi-strip">
+            <div class="kpi-card"><div class="kpi-label">Total Market Value</div><div class="kpi-value" id="hold-kpi-val">$0.00</div><div class="kpi-sub" id="hold-kpi-cost">Cost Basis: $0.00</div></div>
+            <div class="kpi-card"><div class="kpi-label">Total Unrealized P&amp;L</div><div class="kpi-value" id="hold-kpi-unreal">$0.00</div><div class="kpi-sub" id="hold-kpi-unreal-pct">0.00% overall return</div></div>
+            <div class="kpi-card"><div class="kpi-label">Today's Live P&amp;L</div><div class="kpi-value" id="hold-kpi-day">$0.00</div><div class="kpi-sub">Intraday change on live quotes</div></div>
+            <div class="kpi-card"><div class="kpi-label">Est. Annual Dividends</div><div class="kpi-value positive" id="hold-kpi-div">$0/yr</div><div class="kpi-sub" id="hold-kpi-yield">Blended Yield: 0.00%</div></div>
+          </div>
+
+          <div class="surface-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Record Buy, Sell, or DRIP Tax Lot</h2>
+                <span class="card-subtitle">Synced automatically across devices when signed in · Or bulk-import CSV (<code>symbol,shares,cost,date</code>)</span>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <label class="btn-outline xs" style="cursor:pointer;">
+                  <svg class="icon-13"><use href="#ic-upload"></use></svg>
+                  <span>Import CSV Lots</span>
+                  <input type="file" id="input-lots-csv" accept=".csv,text/csv" hidden />
+                </label>
+                <button type="button" class="btn-tonal xs" id="btn-send-lots-to-opt">Send Real Weights to Optimizer &amp; Crisis Replay</button>
+              </div>
+            </div>
+            <form id="form-add-lot" style="padding:14px 16px;" class="holdings-form-grid">
+              <div>
+                <label class="field-label" for="lot-sym">Symbol</label>
+                <input type="text" id="lot-sym" class="text-input mono-val" placeholder="e.g. AAPL" required maxlength="16" />
+              </div>
+              <div>
+                <label class="field-label" for="lot-side">Side</label>
+                <select id="lot-side" class="select-input" style="width:100%;">
+                  <option value="buy">Buy</option>
+                  <option value="drip">DRIP Reinvest</option>
+                  <option value="sell">Sell</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="lot-shares">Shares</label>
+                <input type="number" step="0.0001" min="0.0001" id="lot-shares" class="text-input mono-val" placeholder="10" required />
+              </div>
+              <div>
+                <label class="field-label" for="lot-cost">Price / Share ($)</label>
+                <input type="number" step="0.01" min="0" id="lot-cost" class="text-input mono-val" placeholder="185.50" required />
+              </div>
+              <div>
+                <label class="field-label" for="lot-date">Trade Date</label>
+                <input type="date" id="lot-date" class="text-input mono-val" value="${new Date().toISOString().slice(0, 10)}" required />
+              </div>
+              <div>
+                <button type="submit" class="btn-primary full-width">Add Tax Lot</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="surface-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Consolidated Holdings, Cost Basis &amp; Capital Gains Tax Status</h2>
+                <span class="card-subtitle">Click any ticker to inspect full dossier · Short-Term (&lt;365d) vs. Long-Term (&gt;=365d) classification</span>
+              </div>
+            </div>
+            <div class="table-scroll">
+              <table class="quant-table interactive-rows">
+                <thead>
+                  <tr>
+                    <th>Symbol</th>
+                    <th>Security</th>
+                    <th class="num-col">Shares</th>
+                    <th class="num-col">Avg Cost</th>
+                    <th class="num-col">Live Price</th>
+                    <th class="num-col">Market Value</th>
+                    <th class="num-col">Weight</th>
+                    <th class="num-col">Unrealized P&amp;L</th>
+                    <th>Tax Term</th>
+                  </tr>
+                </thead>
+                <tbody id="holdings-positions-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="grid-2col-balanced">
+            <div class="surface-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Tax-Loss Harvesting Scanner &amp; 30-Day Wash-Sale Guard</h2>
+                  <span class="card-subtitle">Flags unrealized losses &gt; $100 and checks if you bought shares within the last 30 days</span>
+                </div>
+              </div>
+              <div style="padding:12px 15px;display:flex;flex-direction:column;gap:8px;" id="holdings-tlh-list"></div>
+            </div>
+
+            <div class="surface-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Recorded Tax-Lot Ledger</h2>
+                  <span class="card-subtitle">Individual transactions (Buy / Sell / DRIP)</span>
+                </div>
+              </div>
+              <div class="table-scroll compact">
+                <table class="quant-table">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Symbol</th>
+                      <th>Side</th>
+                      <th class="num-col">Shares</th>
+                      <th class="num-col">Cost</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody id="holdings-lots-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ==================== TAB 3: DIVIDENDS & DRIP INCOME LAB ==================== -->
+        <div data-ptab-pane="income" style="display:${tab === "income" ? "flex" : "none"};flex-direction:column;gap:14px;">
+          <div class="surface-card">
+            <div class="card-header">
+              <div>
+                <div class="route-breadcrumb">RUST / WASM COMPOUND INCOME SIMULATOR</div>
+                <h2 class="card-title">Dividend Reinvestment (DRIP) &amp; Dollar-Cost Averaging Wealth Lab</h2>
+                <span class="card-subtitle">Models 5 to 30 years of quarterly dividend reinvestment, dividend growth, monthly DCA, and Yield-on-Cost (YoC)</span>
+              </div>
+              <span class="badge badge-pass mono-val" id="drip-safety-badge">BLENDED INCOME</span>
+            </div>
+
+            <div class="dcf-layout-grid">
+              <div style="display:flex;flex-direction:column;gap:10px;">
+                <div class="param-control">
+                  <div class="param-row"><span>Starting Capital ($)</span><output id="out-drip-init">$25,000</output></div>
+                  <input type="range" id="in-drip-init" min="1000" max="500000" step="1000" value="25000" />
+                </div>
+                <div class="param-control">
+                  <div class="param-row"><span>Monthly DCA Contribution ($)</span><output id="out-drip-dca">$500/mo</output></div>
+                  <input type="range" id="in-drip-dca" min="0" max="10000" step="100" value="500" />
+                </div>
+                <div class="param-control">
+                  <div class="param-row"><span>Starting Dividend Yield (%)</span><output id="out-drip-yield">3.2%</output></div>
+                  <input type="range" id="in-drip-yield" min="0.5" max="10.0" step="0.1" value="3.2" />
+                </div>
+                <div class="param-control">
+                  <div class="param-row"><span>Annual Dividend Growth (%)</span><output id="out-drip-divg">7.0%</output></div>
+                  <input type="range" id="in-drip-divg" min="0" max="15.0" step="0.5" value="7.0" />
+                </div>
+                <div class="param-control">
+                  <div class="param-row"><span>Annual Price Appreciation (%)</span><output id="out-drip-pxg">6.0%</output></div>
+                  <input type="range" id="in-drip-pxg" min="0" max="14.0" step="0.5" value="6.0" />
+                </div>
+                <div class="param-control">
+                  <div class="param-row"><span>Compounding Horizon (Years)</span><output id="out-drip-yrs">20 Years</output></div>
+                  <input type="range" id="in-drip-yrs" min="5" max="30" step="1" value="20" />
+                </div>
+                <div class="param-control">
+                  <div class="param-row"><span>Dividend Tax Drag (%)</span><output id="out-drip-tax">15%</output></div>
+                  <input type="range" id="in-drip-tax" min="0" max="37" step="1" value="15" />
+                </div>
+              </div>
+
+              <div style="display:flex;flex-direction:column;gap:12px;">
+                <div class="kpi-grid four-col">
+                  <div class="kpi-card"><div class="kpi-label">Final Value (With DRIP)</div><div class="kpi-value positive" id="drip-kpi-val">—</div><div class="kpi-sub" id="drip-kpi-bonus">DRIP Bonus: —</div></div>
+                  <div class="kpi-card"><div class="kpi-label">Final Annual Dividends</div><div class="kpi-value" id="drip-kpi-ann">—</div><div class="kpi-sub" id="drip-kpi-mo">Monthly: —</div></div>
+                  <div class="kpi-card"><div class="kpi-label">Final Yield-on-Cost</div><div class="kpi-value positive" id="drip-kpi-yoc">—</div><div class="kpi-sub">Annual income / total contributed</div></div>
+                  <div class="kpi-card"><div class="kpi-label">Total Contributed</div><div class="kpi-value" id="drip-kpi-contrib">—</div><div class="kpi-sub" id="drip-kpi-cumdiv">Cumulative Divs: —</div></div>
+                </div>
+
+                <div class="table-scroll compact">
+                  <table class="quant-table">
+                    <thead>
+                      <tr>
+                        <th>Year</th>
+                        <th class="num-col">Contributed</th>
+                        <th class="num-col">Value (DRIP)</th>
+                        <th class="num-col">Value (No DRIP)</th>
+                        <th class="num-col">Annual Div</th>
+                        <th class="num-col">Monthly Div</th>
+                        <th class="num-col">Yield-on-Cost</th>
+                      </tr>
+                    </thead>
+                    <tbody id="drip-schedule-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </section>
     `;
+  }
+
+  function syncSummaryBar() {
+    if ($("port-summary-mode")) {
+      $("port-summary-mode").textContent = ALLOC_LABELS[state.portfolioMode] || state.portfolioMode;
+    }
+    if ($("port-summary-syms")) {
+      $("port-summary-syms").textContent = (state.portfolioSymbols || []).join(" · ");
+    }
+    if ($("port-summary-meta")) {
+      const hLbl = state.limit >= 10000 ? "MAX" : `${Math.round((state.limit || 2520) / 252)}Y`;
+      $("port-summary-meta").textContent = `Rebalance: ${state.portfolioCadence} · Horizon: ${hLbl}`;
+    }
+  }
+
+  function switchSubtab(nextTab) {
+    state.portfolioActiveSubtab = nextTab;
+    document.querySelectorAll("#port-subtabs .subtab-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.ptab === nextTab);
+    });
+    document.querySelectorAll("[data-ptab-pane]").forEach((p) => {
+      p.style.display = p.dataset.ptabPane === nextTab ? "flex" : "none";
+    });
+    if (nextTab === "optimizer") {
+      requestAnimationFrame(() => onResize?.());
+    } else if (nextTab === "holdings") {
+      refreshHoldingsView();
+    } else if (nextTab === "income") {
+      syncDripFromHoldings();
+      recomputeDrip();
+    }
   }
 
   function renderPresets() {
@@ -318,63 +700,36 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
     const presets = [];
     if (state.liveUniverse?.default_portfolio?.length >= 2) {
-      presets.push({
-        label: "Live Core ETFs & Funds",
-        syms: state.liveUniverse.default_portfolio.slice(0, 6),
-      });
+      presets.push({ label: "Live Core ETFs & Funds", syms: state.liveUniverse.default_portfolio.slice(0, 6) });
     }
-    if (techSemis.length >= 3) {
-      presets.push({ label: "Live Tech & Semi Leaders", syms: techSemis.slice(0, 6) });
-    } else if (equities.length >= 4) {
-      presets.push({ label: "Live Top SEC Equities", syms: equities.slice(0, 6) });
-    }
-    if (healthFin.length >= 3) {
-      presets.push({ label: "Live Healthcare & Financials", syms: healthFin.slice(0, 6) });
-    }
+    if (techSemis.length >= 3) presets.push({ label: "Live Tech & Semis", syms: techSemis.slice(0, 6) });
+    else if (equities.length >= 4) presets.push({ label: "Live Top Equities", syms: equities.slice(0, 6) });
+    if (healthFin.length >= 3) presets.push({ label: "Live Healthcare & Financials", syms: healthFin.slice(0, 6) });
     if (bondCmds.length >= 2 && etfs.length >= 2) {
-      presets.push({
-        label: "Live All-Weather (Equity + Bond/Gold)",
-        syms: [...etfs.slice(0, 3), ...bondCmds.slice(0, 3)].slice(0, 6),
-      });
+      presets.push({ label: "Live All-Weather (Equity + Bond/Gold)", syms: [...etfs.slice(0, 3), ...bondCmds.slice(0, 3)].slice(0, 6) });
     }
-    if (funds.length >= 2) {
-      presets.push({
-        label: "Live Open-End Mutual Funds",
-        syms: [...funds.slice(0, 4), ...etfs.slice(0, 2)].slice(0, 6),
-      });
-    }
+    if (funds.length >= 2) presets.push({ label: "Live Mutual Funds", syms: [...funds.slice(0, 4), ...etfs.slice(0, 2)].slice(0, 6) });
     if (etfs.length >= 2 && cryptos.length >= 1) {
-      presets.push({
-        label: "Live Multi-Asset + Crypto",
-        syms: [...etfs.slice(0, 2), ...bondCmds.slice(0, 1), ...equities.slice(0, 2), ...cryptos.slice(0, 2)].slice(0, 7),
-      });
+      presets.push({ label: "Live Multi-Asset + Crypto", syms: [...etfs.slice(0, 2), ...bondCmds.slice(0, 1), ...equities.slice(0, 2), ...cryptos.slice(0, 2)].slice(0, 7) });
     }
     if (state.active13fReport?.holdings?.length >= 2) {
-      const hSyms = state.active13fReport.holdings
-        .map((h) => h.symbol)
-        .filter((s) => /^[A-Z.\-]{1,6}$/.test(s))
-        .slice(0, 6);
-      if (hSyms.length >= 2) {
-        presets.push({
-          label: `Live 13F: ${state.active13fReport.institution_name.slice(0, 24)}`,
-          syms: hSyms,
-        });
-      }
+      const hSyms = state.active13fReport.holdings.map((h) => h.symbol).filter((s) => /^[A-Z.\-]{1,6}$/.test(s)).slice(0, 6);
+      if (hSyms.length >= 2) presets.push({ label: `13F: ${state.active13fReport.institution_name.slice(0, 22)}`, syms: hSyms });
     }
 
     const curKey = state.portfolioSymbols.join(",");
     wrap.innerHTML = "";
     for (const p of presets) {
-      const key = p.syms.join(",");
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = `preset-chip ${curKey === key ? "active" : ""}`;
+      btn.className = `preset-chip ${curKey === p.syms.join(",") ? "active" : ""}`;
       btn.textContent = p.label;
       btn.title = p.syms.join(", ");
       btn.addEventListener("click", async () => {
         state.portfolioSymbols = [...p.syms];
         renderPresets();
         renderBasketTags();
+        syncSummaryBar();
         await runSolver();
       });
       wrap.appendChild(btn);
@@ -392,15 +747,17 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       tag.innerHTML = `
         <strong>${escapeHtml(sym)}</strong>
         <span>${escapeHtml(meta.universe)}</span>
-        <button type="button" class="basket-remove" title="Remove ${escapeHtml(sym)}">
-          <svg class="icon-13"><use href="#ic-close"></use></svg>
-        </button>
+        <button type="button" class="basket-remove" title="Remove ${escapeHtml(sym)}"><svg class="icon-13"><use href="#ic-close"></use></svg></button>
       `;
       tag.querySelector(".basket-remove").addEventListener("click", async () => {
-        if (state.portfolioSymbols.length <= 2) return;
+        if (state.portfolioSymbols.length <= 2) {
+          showToast("Keep at least 2 securities in the portfolio solver");
+          return;
+        }
         state.portfolioSymbols = state.portfolioSymbols.filter((s) => s !== sym);
         renderPresets();
         renderBasketTags();
+        syncSummaryBar();
         await runSolver();
       });
       wrap.appendChild(tag);
@@ -413,7 +770,6 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     if (!box || !grid) return;
     box.hidden = state.portfolioMode !== "custom_weights";
     if (box.hidden) return;
-
     const syms = state.portfolioSymbols || [];
     const eqWt = syms.length > 0 ? Number((100 / syms.length).toFixed(1)) : 0;
     const cw = state.portfolioCustomWeights || {};
@@ -423,26 +779,17 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         return `
           <div style="display:flex;flex-direction:column;gap:3px;">
             <label class="field-label" style="margin:0;font-size:10.5px;">${escapeHtml(s)} (%)</label>
-            <input type="number" class="text-input mono-val" data-cw-sym="${escapeHtml(
-              s
-            )}" value="${val}" min="0" max="100" step="1" style="padding:5px 8px;font-size:12px;" />
+            <input type="number" class="text-input mono-val" data-cw-sym="${escapeHtml(s)}" value="${val}" min="0" max="100" step="1" style="padding:5px 8px;font-size:12px;" />
           </div>`;
       })
       .join("");
-
-    const updateSumPill = () => {
+    const updateSum = () => {
       let sum = 0;
-      grid.querySelectorAll("input[data-cw-sym]").forEach((inp) => {
-        sum += Math.max(0, Number(inp.value) || 0);
-      });
-      if ($("port-custom-sum-pill")) {
-        $("port-custom-sum-pill").textContent = `Raw Sum: ${sum.toFixed(1)}% -> Normalized 100%`;
-      }
+      grid.querySelectorAll("input[data-cw-sym]").forEach((inp) => (sum += Math.max(0, Number(inp.value) || 0)));
+      if ($("port-custom-sum-pill")) $("port-custom-sum-pill").textContent = `Raw Sum: ${sum.toFixed(1)}% -> 100%`;
     };
-    grid.querySelectorAll("input[data-cw-sym]").forEach((inp) => {
-      inp.addEventListener("input", updateSumPill);
-    });
-    updateSumPill();
+    grid.querySelectorAll("input[data-cw-sym]").forEach((inp) => inp.addEventListener("input", updateSum));
+    updateSum();
   }
 
   function drawEfficientFrontierCanvas(rep, hoverPtIdx = null) {
@@ -493,13 +840,10 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     }
     for (let g = 0; g <= 4; g++) {
       const xVal = minX + ((maxX - minX) * g) / 4;
-      const x = xAt(xVal);
-      ctx.fillText(`${xVal.toFixed(0)}%`, x - 11, h - 10);
+      ctx.fillText(`${xVal.toFixed(0)}%`, xAt(xVal) - 11, h - 10);
     }
 
-    const curvePts = pts
-      .filter((p) => !p.is_special || p.id.startsWith("ef_"))
-      .sort((a, b) => a.expected_return_pct - b.expected_return_pct);
+    const curvePts = pts.filter((p) => !p.is_special || p.id.startsWith("frontier_")).sort((a, b) => a.expected_return_pct - b.expected_return_pct);
     if (curvePts.length >= 2) {
       ctx.beginPath();
       curvePts.forEach((p, i) => {
@@ -514,7 +858,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     }
 
     const colorForId = (id) => {
-      if (id === "active") return posHex();
+      if (id === "active_portfolio" || id === "active") return posHex();
       if (id === "max_sharpe") return "#f59e0b";
       if (id === "min_variance") return "#38bdf8";
       if (id === "hrp") return "#a78bfa";
@@ -526,7 +870,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       const px = xAt(p.annualized_volatility_pct);
       const py = yAt(p.expected_return_pct);
       const col = colorForId(p.id);
-      const rad = p.id === "active" ? 6.5 : p.is_special ? 5.0 : 3.0;
+      const rad = p.id.startsWith("active") ? 6.5 : p.is_special ? 5.0 : 3.0;
       ctx.beginPath();
       ctx.arc(px, py, hoverPtIdx === idx ? rad + 2.2 : rad, 0, Math.PI * 2);
       ctx.fillStyle = col;
@@ -537,18 +881,17 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         ctx.stroke();
         ctx.fillStyle = isLight ? "#111827" : "#eef1f6";
         ctx.font = "600 10px 'IBM Plex Mono', monospace";
-        const shortLbl =
-          p.id === "active"
-            ? "ACTIVE"
-            : p.id === "max_sharpe"
-            ? "MAX SR"
-            : p.id === "min_variance"
-            ? "MIN VAR"
-            : p.id === "hrp"
-            ? "HRP"
-            : p.id === "equal_weight"
-            ? "1/N"
-            : "";
+        const shortLbl = p.id.startsWith("active")
+          ? "ACTIVE"
+          : p.id === "max_sharpe"
+          ? "MAX SR"
+          : p.id === "min_variance"
+          ? "MIN VAR"
+          : p.id === "hrp"
+          ? "HRP"
+          : p.id === "equal_weight"
+          ? "1/N"
+          : "";
         if (shortLbl) ctx.fillText(shortLbl, Math.min(w - 52, px + 8), Math.max(14, py - 5));
       }
       return { idx, px, py, p };
@@ -587,13 +930,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         drawEfficientFrontierCanvas(st.rep, best.idx);
         const pt = best.p;
         tip.hidden = false;
-        tip.innerHTML = `
-          <div style="font-weight:700">${escapeHtml(pt.label)}</div>
-          <div>Ann. Return: <strong>${fmtPct(pt.expected_return_pct)}</strong> · Vol: <strong>${pt.annualized_volatility_pct.toFixed(2)}%</strong></div>
-          <div>Sharpe Ratio: <strong>${pt.sharpe_ratio.toFixed(2)}</strong></div>
-        `;
-        const leftPx = Math.min(r.width - tip.offsetWidth - 8, Math.max(8, best.px + 12));
-        tip.style.left = `${leftPx}px`;
+        tip.innerHTML = `<div style="font-weight:700">${escapeHtml(pt.label)}</div><div>Ann. Return: <strong>${fmtPct(pt.expected_return_pct)}</strong> · Vol: <strong>${pt.annualized_volatility_pct.toFixed(2)}%</strong></div><div>Sharpe Ratio: <strong>${pt.sharpe_ratio.toFixed(2)}</strong></div>`;
+        tip.style.left = `${Math.min(r.width - tip.offsetWidth - 8, Math.max(8, best.px + 12))}px`;
         tip.style.top = `${Math.max(8, Math.min(r.height - 64, best.py - 28))}px`;
       });
       canvas.addEventListener("mouseleave", () => {
@@ -604,15 +942,94 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     }
   }
 
+  function renderRebalanceSheet(rep) {
+    const tbody = $("port-rebal-tbody");
+    if (!tbody || !rep?.attributions?.length) return;
+    const agg = aggregateHoldingsFromLots(state.portfolioLots);
+    const heldMap = new Map(agg.positions.map((p) => [p.symbol, p]));
+    const targetCap = Math.max(
+      100,
+      Number($("input-rebal-capital")?.value) || agg.totalMarketVal || state.risk.initial_capital || 10000
+    );
+
+    tbody.innerHTML = rep.attributions
+      .map((a) => {
+        const held = heldMap.get(a.symbol);
+        const q = state.watchlistQuotes.get(a.symbol);
+        const px = q?.last ?? held?.livePx ?? null;
+        const curVal = held?.mktVal ?? 0;
+        const targetVal = targetCap * (a.weight_pct / 100);
+        const deltaUsd = targetVal - curVal;
+        const estShares = px && px > 0 ? Math.abs(deltaUsd) / px : null;
+        const actionCls = deltaUsd > 10 ? "badge-pass" : deltaUsd < -10 ? "badge-fail" : "";
+        const actionTxt = deltaUsd > 10 ? "BUY" : deltaUsd < -10 ? "SELL" : "HOLD";
+        return `
+          <tr>
+            <td class="mono-val" style="font-weight:700">${escapeHtml(a.symbol)}</td>
+            <td class="num-col mono-val">${px != null ? fmtPrice(px) : "—"}</td>
+            <td class="num-col mono-val">${fmtUsd(curVal, 2)}</td>
+            <td class="num-col mono-val" style="font-weight:600">${a.weight_pct.toFixed(1)}%</td>
+            <td class="num-col mono-val">${fmtUsd(targetVal, 2)}</td>
+            <td class="num-col mono-val"><span class="badge ${actionCls}">${actionTxt}</span> ${deltaUsd >= 0 ? "+" : ""}${fmtUsd(deltaUsd, 0)}</td>
+            <td class="num-col mono-val">${estShares != null ? estShares.toFixed(2) : "—"}</td>
+          </tr>`;
+      })
+      .join("");
+  }
+
+  function renderAttributionTable(rep) {
+    const tbody = $("portfolio-attr-tbody");
+    if (!tbody || !rep?.attributions) return;
+    document.querySelectorAll("th.sortable-col[data-atcol]").forEach((th) => {
+      const col = th.dataset.atcol;
+      const base = th.dataset.label || th.textContent;
+      const active = col === attrSortCol;
+      th.classList.toggle("is-sorted", active);
+      th.textContent = active ? `${base} ${attrSortDir === "asc" ? "↑" : "↓"}` : base;
+    });
+    const rows = [...rep.attributions].sort((a, b) => {
+      const va = Number(a[attrSortCol] ?? 0);
+      const vb = Number(b[attrSortCol] ?? 0);
+      return attrSortDir === "asc" ? va - vb : vb - va;
+    });
+    tbody.innerHTML = rows
+      .map((a) => {
+        const retCls = a.asset_return_pct >= 0 ? "positive" : "negative";
+        const cCls = a.return_contribution_pct >= 0 ? "positive" : "negative";
+        const rPct = Number(a.risk_contribution_pct ?? a.weight_pct);
+        const riskHeavy = rPct > a.weight_pct + 8;
+        return `
+          <tr data-attr-sym="${escapeHtml(a.symbol)}">
+            <td class="mono-val" style="font-weight:600">${escapeHtml(a.symbol)}</td>
+            <td><div>${escapeHtml(a.name)}</div><div style="font-size:10.5px;color:var(--text-muted)">${escapeHtml(a.sector_label)}</div></td>
+            <td class="num-col">
+              <div class="dual-weight-wrap">
+                <div class="mono-val" style="display:flex;justify-content:space-between;font-size:11px;">
+                  <span style="font-weight:600">${a.weight_pct.toFixed(1)}%</span>
+                  <span style="color:${riskHeavy ? "var(--warn-color)" : "var(--text-secondary)"}">Risk ${rPct.toFixed(1)}%</span>
+                </div>
+                <div class="dual-weight-track"><div class="dual-weight-fill" style="width:${Math.min(100, a.weight_pct).toFixed(1)}%;background:var(--accent-primary)"></div></div>
+                <div class="dual-weight-track"><div class="dual-weight-fill" style="width:${Math.min(100, Math.max(0, rPct)).toFixed(1)}%;background:${riskHeavy ? "var(--warn-color)" : "#a78bfa"}"></div></div>
+              </div>
+            </td>
+            <td class="num-col ${retCls}">${fmtPct(a.asset_return_pct)}</td>
+            <td class="num-col">${a.annualized_volatility_pct.toFixed(1)}%</td>
+            <td class="num-col">${a.standalone_sharpe.toFixed(2)}</td>
+            <td class="num-col ${cCls}" style="font-weight:600">${fmtPct(a.return_contribution_pct)}</td>
+          </tr>`;
+      })
+      .join("");
+    tbody.querySelectorAll("tr[data-attr-sym]").forEach((tr) => {
+      tr.addEventListener("click", () => navigateTo("investor", { symbol: tr.dataset.attrSym }));
+    });
+  }
+
   function renderCorrelation(rep) {
     const wrap = $("portfolio-corr-wrap");
     const syms = rep?.symbols;
     const mat = rep?.correlation_matrix;
     if (!wrap || !syms?.length || !mat) return;
-
-    let html = `<table class="corr-table"><thead><tr><th></th>${syms
-      .map((s) => `<th>${escapeHtml(s)}</th>`)
-      .join("")}</tr></thead><tbody>`;
+    let html = `<table class="corr-table"><thead><tr><th></th>${syms.map((s) => `<th>${escapeHtml(s)}</th>`).join("")}</tr></thead><tbody>`;
     for (let i = 0; i < syms.length; i++) {
       html += `<tr><th style="text-align:left">${escapeHtml(syms[i])}</th>`;
       for (let j = 0; j < syms.length; j++) {
@@ -637,81 +1054,37 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
   function renderReport(rep) {
     if (!rep || !$("port-kpi-ret")) return;
+    syncSummaryBar();
     const m = rep.metrics;
     const retEl = $("port-kpi-ret");
     retEl.textContent = fmtPct(m.total_return_pct);
     retEl.className = `kpi-value ${m.total_return_pct >= 0 ? "positive" : "negative"}`;
-    $("port-kpi-eq").textContent = `Final Equity: ${fmtUsd(m.final_equity, 0)} (1/N B&H: ${fmtPct(
-      m.benchmark_return_pct
-    )})`;
+    $("port-kpi-eq").textContent = `Final Equity: ${fmtUsd(m.final_equity, 0)} (1/N B&H: ${fmtPct(m.benchmark_return_pct)})`;
     $("port-kpi-sharpe").textContent = m.sharpe_ratio.toFixed(2);
-    $("port-kpi-sortino").textContent = `Sortino: ${m.sortino_ratio.toFixed(2)} | Calmar: ${m.calmar_ratio.toFixed(
-      2
-    )}`;
+    $("port-kpi-sortino").textContent = `Sortino: ${m.sortino_ratio.toFixed(2)} | Calmar: ${m.calmar_ratio.toFixed(2)}`;
     $("port-kpi-vol").textContent = `${m.annualized_volatility_pct.toFixed(2)}%`;
     $("port-kpi-wvol").textContent = `Standalone Weighted Vol: ${rep.weighted_avg_asset_vol_pct.toFixed(2)}%`;
     $("port-kpi-div").textContent = `-${rep.diversification_benefit_pct.toFixed(1)}% Vol`;
     $("port-kpi-dd").textContent = `-${Math.abs(m.max_drawdown_pct).toFixed(2)}%`;
     $("port-kpi-cvar").textContent = `95% Tail CVaR: -${Math.abs(m.cvar_95_pct).toFixed(2)}%`;
     $("port-kpi-bars").textContent = `${rep.total_rebalances ?? 0} Rebalances (${rep.aligned_bars}D)`;
-    $("port-kpi-cagr").textContent = `Turnover Cost: ${fmtUsd(
-      rep.turnover_fees_usd ?? m.total_fees_usd,
-      2
-    )} | CAGR: ${fmtPct(m.cagr_pct)}`;
+    $("port-kpi-cagr").textContent = `Turnover Cost: ${fmtUsd(rep.turnover_fees_usd ?? m.total_fees_usd, 2)} | CAGR: ${fmtPct(m.cagr_pct)}`;
 
     if (chart) {
-      eqSeries.applyOptions({
-        lineColor: posHex(),
-        topColor: posAlpha(0.24),
-        bottomColor: posAlpha(0.01),
-      });
-      ddSeries.applyOptions({
-        lineColor: negHex(),
-        topColor: negAlpha(0.04),
-        bottomColor: negAlpha(0.3),
-      });
+      eqSeries.applyOptions({ lineColor: posHex(), topColor: posAlpha(0.24), bottomColor: posAlpha(0.01) });
+      ddSeries.applyOptions({ lineColor: negHex(), topColor: negAlpha(0.04), bottomColor: negAlpha(0.3) });
       eqSeries.setData(rep.equity_curve.map((e) => ({ time: e.timestamp, value: e.equity })));
       benchSeries.setData(rep.equity_curve.map((e) => ({ time: e.timestamp, value: e.benchmark_equity })));
       ddSeries.setData(rep.equity_curve.map((e) => ({ time: e.timestamp, value: -e.drawdown_pct })));
       chart.timeScale().fitContent();
     }
 
-    $("portfolio-attr-tbody").innerHTML = (rep.attributions || [])
-      .map((a) => {
-        const retCls = a.asset_return_pct >= 0 ? "positive" : "negative";
-        const cCls = a.return_contribution_pct >= 0 ? "positive" : "negative";
-        const rPct = Number(a.risk_contribution_pct ?? a.weight_pct);
-        const riskHeavy = rPct > a.weight_pct + 8;
-        return `
-          <tr>
-            <td class="mono-val" style="font-weight:600">${escapeHtml(a.symbol)}</td>
-            <td>
-              <div>${escapeHtml(a.name)}</div>
-              <div style="font-size:10.5px;color:var(--text-muted)">${escapeHtml(a.sector_label)}</div>
-            </td>
-            <td class="num-col">
-              <div class="dual-weight-wrap">
-                <div class="mono-val" style="display:flex;justify-content:space-between;font-size:11px;">
-                  <span style="font-weight:600">${a.weight_pct.toFixed(1)}%</span>
-                  <span style="color:${riskHeavy ? "var(--warn-color)" : "var(--text-secondary)"}" title="Marginal Share of Total Portfolio Volatility">Risk ${rPct.toFixed(1)}%</span>
-                </div>
-                <div class="dual-weight-track"><div class="dual-weight-fill" style="width:${Math.min(100, a.weight_pct).toFixed(1)}%;background:var(--accent-primary)"></div></div>
-                <div class="dual-weight-track"><div class="dual-weight-fill" style="width:${Math.min(100, Math.max(0, rPct)).toFixed(1)}%;background:${riskHeavy ? "var(--warn-color)" : "#a78bfa"}"></div></div>
-              </div>
-            </td>
-            <td class="num-col ${retCls}">${fmtPct(a.asset_return_pct)}</td>
-            <td class="num-col">${a.annualized_volatility_pct.toFixed(1)}%</td>
-            <td class="num-col">${a.standalone_sharpe.toFixed(2)}</td>
-            <td class="num-col ${cCls}" style="font-weight:600">${fmtPct(a.return_contribution_pct)}</td>
-          </tr>`;
-      })
-      .join("");
+    renderAttributionTable(rep);
+    renderRebalanceSheet(rep);
 
     const pf = rep.portfolio_fundamentals || {};
     if ($("port-fund-cov-pill")) {
-      $("port-fund-cov-pill").textContent = `Fundamental Coverage: ${(
-        pf.fundamental_coverage_pct ?? 0
-      ).toFixed(0)}% · Effective N: ${(pf.effective_constituents ?? rep.symbols.length).toFixed(2)}`;
+      $("port-fund-cov-pill").textContent = `Fundamental Coverage: ${(pf.fundamental_coverage_pct ?? 0).toFixed(0)}% · Effective N: ${(pf.effective_constituents ?? rep.symbols.length).toFixed(2)}`;
     }
     if ($("port-fundamentals-strip")) {
       const fItems = [
@@ -723,10 +1096,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         ["Effective Sleeves (1/HHI)", `${(pf.effective_constituents ?? rep.symbols.length).toFixed(2)} / ${rep.symbols.length}`, `HHI ${(pf.hhi_concentration ?? 0).toFixed(0)}`],
       ];
       $("port-fundamentals-strip").innerHTML = fItems
-        .map(
-          ([lbl, val, sub]) =>
-            `<div class="kpi-card"><div class="kpi-label">${escapeHtml(lbl)}</div><div class="kpi-value">${escapeHtml(val)}</div><div class="kpi-sub">${escapeHtml(sub)}</div></div>`
-        )
+        .map(([lbl, val, sub]) => `<div class="kpi-card"><div class="kpi-label">${escapeHtml(lbl)}</div><div class="kpi-value">${escapeHtml(val)}</div><div class="kpi-sub">${escapeHtml(sub)}</div></div>`)
         .join("");
     }
 
@@ -735,15 +1105,24 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       $("port-stress-list").innerHTML = (rep.stress_scenarios || [])
         .map((sc) => {
           const usdShock = (initCap * sc.estimated_return_shock_pct) / 100;
+          const isHist = Boolean(sc.is_historical_replay);
+          const tagHtml = isHist
+            ? `<span class="badge badge-pass">REAL REPLAY</span>`
+            : `<span class="badge">PARAMETRIC</span>`;
+          const recHtml =
+            sc.recovery_days != null ? ` · Recovery: ${sc.recovery_days} sessions` : "";
           return `
             <div class="pc-verdict-card">
               <div class="pc-head" style="flex-wrap:wrap;gap:6px;">
-                <strong>${escapeHtml(sc.name)}</strong>
-                <span class="badge badge-warn mono-val">${fmtPct(sc.estimated_return_shock_pct)} (${fmtUsd(usdShock, 0)})</span>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  ${tagHtml}
+                  <strong>${escapeHtml(sc.name)}</strong>
+                </div>
+                <span class="badge ${sc.estimated_return_shock_pct >= 0 ? "badge-pass" : "badge-warn"} mono-val">${fmtPct(sc.estimated_return_shock_pct)} (${fmtUsd(usdShock, 0)})</span>
               </div>
               <div class="pc-feedback" style="margin-top:4px;">${escapeHtml(sc.description)}</div>
               <div class="mono-val" style="font-size:11px;color:var(--text-muted);margin-top:4px;">
-                Stressed Ann. Vol: ${sc.stressed_volatility_pct.toFixed(1)}% · Est. Tail Drawdown: -${Math.abs(sc.estimated_max_drawdown_pct).toFixed(1)}%
+                Window Vol: ${sc.stressed_volatility_pct.toFixed(1)}% · Peak-to-Trough Max DD: -${Math.abs(sc.estimated_max_drawdown_pct).toFixed(1)}%${recHtml}
               </div>
             </div>`;
         })
@@ -755,16 +1134,197 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     aiBriefCtrl?.refresh();
   }
 
+  async function refreshHoldingsView() {
+    const lots = state.portfolioLots || [];
+    const lotSyms = Array.from(new Set(lots.map((l) => String(l.symbol || "").toUpperCase()).filter(Boolean)));
+    if (lotSyms.length) {
+      await fetchWatchlistQuotes(lotSyms, false).catch(() => {});
+    }
+    const agg = aggregateHoldingsFromLots(lots);
+
+    if ($("hold-kpi-val")) $("hold-kpi-val").textContent = fmtUsd(agg.totalMarketVal, 2);
+    if ($("hold-kpi-cost")) $("hold-kpi-cost").textContent = `Cost Basis: ${fmtUsd(agg.totalCostBasis, 2)}`;
+    if ($("hold-kpi-unreal")) {
+      $("hold-kpi-unreal").textContent = `${agg.totalUnrealUsd >= 0 ? "+" : ""}${fmtUsd(agg.totalUnrealUsd, 2)}`;
+      $("hold-kpi-unreal").className = `kpi-value ${agg.totalUnrealUsd >= 0 ? "positive" : "negative"}`;
+    }
+    if ($("hold-kpi-unreal-pct")) $("hold-kpi-unreal-pct").textContent = `${fmtPct(agg.totalUnrealPct)} vs. cost basis`;
+    if ($("hold-kpi-day")) {
+      $("hold-kpi-day").textContent = `${agg.totalDayPnl >= 0 ? "+" : ""}${fmtUsd(agg.totalDayPnl, 2)}`;
+      $("hold-kpi-day").className = `kpi-value ${agg.totalDayPnl >= 0 ? "positive" : "negative"}`;
+    }
+    if ($("hold-kpi-div")) $("hold-kpi-div").textContent = `${fmtUsd(agg.estAnnualDiv, 0)}/yr`;
+    if ($("hold-kpi-yield")) $("hold-kpi-yield").textContent = `Blended Yield: ${agg.blendedYieldPct.toFixed(2)}%`;
+
+    // Update sub-tab badge count
+    const tabBtn = document.querySelector('#port-subtabs .subtab-btn[data-ptab="holdings"]');
+    if (tabBtn) tabBtn.textContent = `My Holdings, P&L & Tax-Loss (${lots.length})`;
+
+    const posTbody = $("holdings-positions-tbody");
+    if (posTbody) {
+      if (!agg.positions.length) {
+        posTbody.innerHTML = `<tr><td colspan="9" class="empty-cell">No holdings recorded yet. Add your first buy/DRIP lot above or import a broker CSV (<code>symbol,shares,cost,date</code>).</td></tr>`;
+      } else {
+        posTbody.innerHTML = agg.positions
+          .map(
+            (p) => `
+            <tr data-hold-sym="${escapeHtml(p.symbol)}">
+              <td class="mono-val" style="font-weight:700">${escapeHtml(p.symbol)}</td>
+              <td>${escapeHtml(p.name)}</td>
+              <td class="num-col mono-val">${p.shares.toFixed(4)}</td>
+              <td class="num-col mono-val">${fmtPrice(p.avgCost)}</td>
+              <td class="num-col mono-val">${fmtPrice(p.livePx)}</td>
+              <td class="num-col mono-val" style="font-weight:600">${fmtUsd(p.mktVal, 2)}</td>
+              <td class="num-col mono-val">${p.weightPct.toFixed(1)}%</td>
+              <td class="num-col mono-val ${p.unrealUsd >= 0 ? "positive" : "negative"}" style="font-weight:600">${p.unrealUsd >= 0 ? "+" : ""}${fmtUsd(p.unrealUsd, 2)} (${fmtPct(p.unrealPct)})</td>
+              <td><span class="badge ${p.taxBucket.includes("Long") ? "badge-pass" : ""}">${escapeHtml(p.taxBucket)}</span></td>
+            </tr>`
+          )
+          .join("");
+        posTbody.querySelectorAll("tr[data-hold-sym]").forEach((tr) => {
+          tr.addEventListener("click", () => navigateTo("investor", { symbol: tr.dataset.holdSym }));
+        });
+      }
+    }
+
+    const tlhEl = $("holdings-tlh-list");
+    if (tlhEl) {
+      const candidates = agg.positions.filter((p) => p.unrealUsd <= -100);
+      if (!candidates.length) {
+        tlhEl.innerHTML = `<div class="empty-cell">No unrealized tax-loss harvesting opportunities (&gt; $100 loss) detected across your current holdings.</div>`;
+      } else {
+        tlhEl.innerHTML = candidates
+          .map(
+            (p) => `
+            <div class="pc-verdict-card">
+              <div class="pc-head">
+                <strong>${escapeHtml(p.symbol)} · Est. Harvestable Loss: <span class="negative">${fmtUsd(p.unrealUsd, 0)}</span></strong>
+                <span class="badge ${p.washSaleRisk ? "badge-fail" : "badge-pass"}">${
+              p.washSaleRisk ? "30D WASH-SALE RISK" : "CLEAN HARVEST"
+            }</span>
+              </div>
+              <div class="pc-feedback">${
+                p.washSaleRisk
+                  ? `A buy/DRIP lot occurred within the past 30 days on ${p.symbol}. Wait until 31 days after your latest buy before realizing this loss to avoid IRS wash-sale disallowance.`
+                  : `No purchases in the past 30 days. Selling offsets realized capital gains; avoid repurchasing substantially identical shares for 30 days.`
+              }</div>
+            </div>`
+          )
+          .join("");
+      }
+    }
+
+    const lotsTbody = $("holdings-lots-tbody");
+    if (lotsTbody) {
+      if (!lots.length) {
+        lotsTbody.innerHTML = `<tr><td colspan="6" class="empty-cell">No tax lots recorded yet.</td></tr>`;
+      } else {
+        lotsTbody.innerHTML = "";
+        for (const lot of lots) {
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td class="mono-val">${escapeHtml(lot.trade_date || "")}</td>
+            <td class="mono-val" style="font-weight:700">${escapeHtml(lot.symbol)}</td>
+            <td><span class="badge ${lot.side === "sell" ? "badge-fail" : "badge-pass"}">${escapeHtml(String(lot.side || "buy").toUpperCase())}</span></td>
+            <td class="num-col mono-val">${Number(lot.shares).toFixed(4)}</td>
+            <td class="num-col mono-val">${fmtPrice(Number(lot.cost_basis_per_share))}</td>
+            <td><button type="button" class="icon-btn xs btn-del-lot" title="Delete lot"><svg class="icon-13"><use href="#ic-trash"></use></svg></button></td>
+          `;
+          tr.querySelector(".btn-del-lot").addEventListener("click", async () => {
+            await deletePortfolioLot(lot.id);
+            showToast(`Removed ${lot.symbol} tax lot`);
+            await refreshHoldingsView();
+          });
+          lotsTbody.appendChild(tr);
+        }
+      }
+    }
+  }
+
+  function syncDripFromHoldings() {
+    const agg = aggregateHoldingsFromLots(state.portfolioLots);
+    if (agg.totalMarketVal >= 1000 && $("in-drip-init")) {
+      $("in-drip-init").value = String(Math.min(500000, Math.round(agg.totalMarketVal / 1000) * 1000));
+    }
+    if (agg.blendedYieldPct >= 0.5 && $("in-drip-yield")) {
+      $("in-drip-yield").value = String(Math.min(10, Number(agg.blendedYieldPct.toFixed(1))));
+    }
+  }
+
+  async function recomputeDrip() {
+    if (!$("in-drip-init")) return;
+    const init = Number($("in-drip-init").value) || 25000;
+    const dca = Number($("in-drip-dca").value) || 0;
+    const yld = Number($("in-drip-yield").value) || 3.2;
+    const divg = Number($("in-drip-divg").value) || 7.0;
+    const pxg = Number($("in-drip-pxg").value) || 6.0;
+    const yrs = Number($("in-drip-yrs").value) || 20;
+    const tax = Number($("in-drip-tax").value) || 15;
+
+    if ($("out-drip-init")) $("out-drip-init").textContent = fmtUsd(init, 0);
+    if ($("out-drip-dca")) $("out-drip-dca").textContent = `${fmtUsd(dca, 0)}/mo`;
+    if ($("out-drip-yield")) $("out-drip-yield").textContent = `${yld.toFixed(1)}%`;
+    if ($("out-drip-divg")) $("out-drip-divg").textContent = `${divg.toFixed(1)}%`;
+    if ($("out-drip-pxg")) $("out-drip-pxg").textContent = `${pxg.toFixed(1)}%`;
+    if ($("out-drip-yrs")) $("out-drip-yrs").textContent = `${yrs} Years`;
+    if ($("out-drip-tax")) $("out-drip-tax").textContent = `${tax}%`;
+
+    try {
+      const rep = await executeDripProjection({
+        initial_investment_usd: init,
+        monthly_contribution_usd: dca,
+        starting_yield_pct: yld,
+        dividend_growth_pct: divg,
+        price_growth_pct: pxg,
+        years: yrs,
+        reinvest_dividends: true,
+        dividend_tax_rate_pct: tax,
+      });
+
+      $("drip-kpi-val").textContent = fmtUsd(rep.final_value_drip_usd, 0);
+      $("drip-kpi-bonus").textContent = `DRIP Compounding Bonus: +${fmtUsd(rep.drip_compounding_bonus_usd, 0)}`;
+      $("drip-kpi-ann").textContent = `${fmtUsd(rep.final_annual_dividend_usd, 0)}/yr`;
+      $("drip-kpi-mo").textContent = `Monthly Passive Income: ${fmtUsd(rep.final_monthly_dividend_usd, 0)}/mo`;
+      $("drip-kpi-yoc").textContent = `${rep.final_yield_on_cost_pct.toFixed(2)}%`;
+      $("drip-kpi-contrib").textContent = fmtUsd(rep.total_contributed_usd, 0);
+      $("drip-kpi-cumdiv").textContent = `Cumulative Divs: ${fmtUsd(rep.cumulative_dividends_usd, 0)}`;
+      if ($("drip-safety-badge")) $("drip-safety-badge").textContent = rep.payout_safety_badge;
+
+      if ($("drip-schedule-tbody")) {
+        $("drip-schedule-tbody").innerHTML = (rep.schedule || [])
+          .map(
+            (r) => `
+            <tr>
+              <td class="mono-val">Year ${r.year}</td>
+              <td class="num-col mono-val">${fmtUsd(r.total_contributed_usd, 0)}</td>
+              <td class="num-col mono-val positive" style="font-weight:600">${fmtUsd(r.portfolio_value_drip_usd, 0)}</td>
+              <td class="num-col mono-val">${fmtUsd(r.portfolio_value_no_drip_usd, 0)}</td>
+              <td class="num-col mono-val">${fmtUsd(r.annual_dividend_usd, 0)}</td>
+              <td class="num-col mono-val">${fmtUsd(r.monthly_dividend_usd, 0)}</td>
+              <td class="num-col mono-val">${r.yield_on_cost_pct.toFixed(2)}%</td>
+            </tr>`
+          )
+          .join("");
+      }
+    } catch (err) {
+      showToast(`DRIP simulation error: ${err?.message || err}`);
+    }
+  }
+
   async function runSolver() {
     if (state.portfolioSymbols.length < 2) return;
     const btn = $("btn-run-portfolio");
     if (btn) btn.disabled = true;
     try {
-      const rep = await executePortfolio();
-      renderReport(rep);
+      const [rep] = await Promise.all([
+        executePortfolio(),
+        fetchWatchlistQuotes(state.portfolioSymbols, false).catch(() => []),
+      ]);
+      if (rep) renderReport(rep);
     } catch (err) {
       if ($("port-kpi-ret")) $("port-kpi-ret").textContent = "Error";
       if ($("port-kpi-eq")) $("port-kpi-eq").textContent = String(err.message || err);
+      showToast(`Portfolio solver error: ${err?.message || err}`);
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -775,9 +1335,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       outlet.innerHTML = template();
       aiBriefCtrl = mountAiBriefCard($("port-ai-brief-slot"), {
         scope: "portfolio",
-        title: "Portfolio Risk Budget, MCTR & Stress-Scenario Co-Analyst",
-        subtitle:
-          "Audits Capital Weight % vs. Marginal Risk Contribution %, Ledoit-Wolf correlation reduction, and crisis stress scenarios",
+        title: "Portfolio Risk Budget, MCTR & Crisis Stress Co-Analyst",
+        subtitle: "Audits Capital Weight % vs. Marginal Risk Contribution %, correlation reduction, and crisis stress scenarios",
         getRawData: () => state.portfolioReport,
         followUpChips: [
           "Capital Weight vs. Risk Contribution",
@@ -785,51 +1344,57 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           "Crisis Stress Scenarios (-20% & 0.85 Corr)",
         ],
       });
+
       const LWC = getLwc();
       const chartEl = $("tv-portfolio-chart");
       chart = LWC.createChart(chartEl, tvThemeOptions(true));
-      eqSeries = chart.addSeries(
-        LWC.AreaSeries,
-        { lineColor: posHex(), topColor: posAlpha(0.24), bottomColor: posAlpha(0.01), lineWidth: 2 },
-        0
-      );
-      benchSeries = chart.addSeries(
-        LWC.LineSeries,
-        { color: "#94a3b8", lineWidth: 1.5, lineStyle: LWC.LineStyle.Dashed, priceLineVisible: false },
-        0
-      );
-      ddSeries = chart.addSeries(
-        LWC.AreaSeries,
-        {
-          lineColor: negHex(),
-          topColor: negAlpha(0.04),
-          bottomColor: negAlpha(0.3),
-          lineWidth: 1.5,
-          invertFilledArea: true,
-        },
-        1
-      );
+      eqSeries = chart.addSeries(LWC.AreaSeries, { lineColor: posHex(), topColor: posAlpha(0.24), bottomColor: posAlpha(0.01), lineWidth: 2 }, 0);
+      benchSeries = chart.addSeries(LWC.LineSeries, { color: "#94a3b8", lineWidth: 1.5, lineStyle: LWC.LineStyle.Dashed, priceLineVisible: false }, 0);
+      ddSeries = chart.addSeries(LWC.AreaSeries, { lineColor: negHex(), topColor: negAlpha(0.04), bottomColor: negAlpha(0.3), lineWidth: 1.5, invertFilledArea: true }, 1);
       if (typeof chart.panes === "function") {
         const panes = chart.panes();
         panes[0]?.setStretchFactor?.(2.5);
         panes[1]?.setStretchFactor?.(1.0);
       }
 
-      detachPinch = attachTwoFingerPinchZoom(
-        chartEl,
-        () => chart,
-        () => state.portfolioReport?.equity_curve?.length || 0
-      );
+      detachPinch = attachTwoFingerPinchZoom(chartEl, () => chart, () => state.portfolioReport?.equity_curve?.length || 0);
 
       onResize = () => {
         if (chart && chartEl.clientWidth > 0 && chartEl.clientHeight > 0) {
           chart.resize(chartEl.clientWidth, chartEl.clientHeight);
         }
-        if (state.portfolioReport) {
-          drawEfficientFrontierCanvas(state.portfolioReport);
-        }
+        if (state.portfolioReport) drawEfficientFrontierCanvas(state.portfolioReport);
       };
       window.addEventListener("resize", onResize);
+
+      outlet.querySelectorAll("#port-subtabs .subtab-btn").forEach((btn) => {
+        btn.addEventListener("click", () => switchSubtab(btn.dataset.ptab));
+      });
+
+      $("btn-toggle-port-builder")?.addEventListener("click", () => {
+        state.portfolioBuilderExpanded = !state.portfolioBuilderExpanded;
+        if ($("portfolio-builder-drawer")) $("portfolio-builder-drawer").hidden = !state.portfolioBuilderExpanded;
+        $("btn-toggle-port-builder").textContent = state.portfolioBuilderExpanded
+          ? "Hide Basket & Method Builder"
+          : "Configure Basket & Methodology";
+      });
+
+      $("btn-portfolio-pick-catalog-top")?.addEventListener("click", () => openCommandModal("portfolio"));
+      $("input-rebal-capital")?.addEventListener("input", () => {
+        if (state.portfolioReport) renderRebalanceSheet(state.portfolioReport);
+      });
+
+      outlet.querySelectorAll("th.sortable-col[data-atcol]").forEach((th) => {
+        th.addEventListener("click", () => {
+          const col = th.dataset.atcol;
+          if (attrSortCol === col) attrSortDir = attrSortDir === "desc" ? "asc" : "desc";
+          else {
+            attrSortCol = col;
+            attrSortDir = col === "annualized_volatility_pct" ? "asc" : "desc";
+          }
+          if (state.portfolioReport) renderAttributionTable(state.portfolioReport);
+        });
+      });
 
       renderPresets();
       renderBasketTags();
@@ -869,7 +1434,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         const val = ($("input-portfolio-add")?.value || "").trim().toUpperCase();
         if (!val) return;
         $("input-portfolio-add").value = "";
-        addSymbolToPortfolio(val);
+        const res = addSymbolToPortfolio(val);
+        if (res.status === "duplicate") showToast(`${val} is already in the portfolio basket`);
+        else if (res.status === "evicted") showToast(`Added ${val} (replaced ${res.evicted})`);
       };
       $("btn-portfolio-add-sym").addEventListener("click", handleManualAdd);
       $("input-portfolio-add").addEventListener("keydown", (e) => {
@@ -879,10 +1446,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       outlet.querySelectorAll("#portfolio-mode-cards .alloc-card").forEach((card) => {
         card.addEventListener("click", async () => {
           state.portfolioMode = card.dataset.alloc;
-          outlet
-            .querySelectorAll("#portfolio-mode-cards .alloc-card")
-            .forEach((c) => c.classList.toggle("active", c === card));
+          outlet.querySelectorAll("#portfolio-mode-cards .alloc-card").forEach((c) => c.classList.toggle("active", c === card));
           renderCustomWeightInputs();
+          syncSummaryBar();
           await runSolver();
         });
       });
@@ -890,9 +1456,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       outlet.querySelectorAll("#portfolio-cadence-group .seg-item").forEach((btn) => {
         btn.addEventListener("click", async () => {
           state.portfolioCadence = btn.dataset.cadence;
-          outlet
-            .querySelectorAll("#portfolio-cadence-group .seg-item")
-            .forEach((b) => b.classList.toggle("active", b === btn));
+          outlet.querySelectorAll("#portfolio-cadence-group .seg-item").forEach((b) => b.classList.toggle("active", b === btn));
+          syncSummaryBar();
           await runSolver();
         });
       });
@@ -900,25 +1465,109 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       outlet.querySelectorAll("#portfolio-depth-group .seg-item").forEach((btn) => {
         btn.addEventListener("click", async () => {
           state.limit = Number(btn.dataset.plimit) || 2520;
-          outlet
-            .querySelectorAll("#portfolio-depth-group .seg-item")
-            .forEach((b) => b.classList.toggle("active", b === btn));
+          outlet.querySelectorAll("#portfolio-depth-group .seg-item").forEach((b) => b.classList.toggle("active", b === btn));
+          syncSummaryBar();
           await runSolver();
         });
       });
+
+      // Holdings Tab Events
+      $("form-add-lot")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const sym = ($("lot-sym")?.value || "").trim().toUpperCase();
+        const side = $("lot-side")?.value || "buy";
+        const shares = Number($("lot-shares")?.value);
+        const cost = Number($("lot-cost")?.value);
+        const tradeDate = $("lot-date")?.value || new Date().toISOString().slice(0, 10);
+        if (!sym || !(shares > 0) || !(cost >= 0)) return;
+        await persistPortfolioLot({ symbol: sym, side, shares, cost_basis_per_share: cost, trade_date: tradeDate });
+        $("lot-sym").value = "";
+        $("lot-shares").value = "";
+        $("lot-cost").value = "";
+        showToast(`Saved ${side.toUpperCase()} lot: ${shares} ${sym} @ ${fmtPrice(cost)}`);
+        await refreshHoldingsView();
+      });
+
+      $("input-lots-csv")?.addEventListener("change", async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          const lines = (await file.text()).trim().split(/\r?\n/).slice(1);
+          let imported = 0;
+          for (const line of lines) {
+            const [rawSym, rawSh, rawCost, rawDate, rawSide] = line.split(",").map((x) => (x || "").trim());
+            const sym = rawSym.toUpperCase();
+            const sh = Number(rawSh);
+            const cost = Number(rawCost);
+            if (!sym || !(sh > 0) || !Number.isFinite(cost)) continue;
+            await persistPortfolioLot({
+              symbol: sym,
+              side: rawSide && ["buy", "sell", "drip"].includes(rawSide.toLowerCase()) ? rawSide.toLowerCase() : "buy",
+              shares: sh,
+              cost_basis_per_share: cost,
+              trade_date: /^\d{4}-\d{2}-\d{2}$/.test(rawDate || "") ? rawDate : new Date().toISOString().slice(0, 10),
+            });
+            imported++;
+          }
+          showToast(`Imported ${imported} tax lot${imported === 1 ? "" : "s"} from CSV`);
+          await refreshHoldingsView();
+        } catch (err) {
+          showToast(`CSV import error: ${err?.message || err}`);
+        } finally {
+          e.target.value = "";
+        }
+      });
+
+      $("btn-send-lots-to-opt")?.addEventListener("click", async () => {
+        const agg = aggregateHoldingsFromLots(state.portfolioLots);
+        if (agg.positions.length < 2) {
+          showToast("Add at least 2 distinct holdings to send your real weights to the Optimizer");
+          return;
+        }
+        const top = agg.positions.slice(0, 10);
+        state.portfolioSymbols = top.map((p) => p.symbol);
+        state.portfolioMode = "custom_weights";
+        const cw = {};
+        for (const p of top) cw[p.symbol] = Number(p.weightPct.toFixed(1));
+        state.portfolioCustomWeights = cw;
+        saveJsonStorage("oxide_custom_weights_v1", cw);
+        if ($("input-rebal-capital")) $("input-rebal-capital").value = String(Math.round(agg.totalMarketVal));
+        renderPresets();
+        renderBasketTags();
+        renderCustomWeightInputs();
+        switchSubtab("optimizer");
+        await runSolver();
+        showToast("Loaded your real holding weights into Markowitz & Crisis Replay Studio");
+      });
+
+      // DRIP Lab Sliders
+      for (const id of ["in-drip-init", "in-drip-dca", "in-drip-yield", "in-drip-divg", "in-drip-pxg", "in-drip-yrs", "in-drip-tax"]) {
+        $(id)?.addEventListener("input", () => recomputeDrip());
+      }
 
       unsubStore = subscribeStore(async (topic) => {
         if (topic === "portfolio_symbols") {
           renderPresets();
           renderBasketTags();
           renderCustomWeightInputs();
+          syncSummaryBar();
           await runSolver();
+        }
+        if (topic === "portfolio_lots" && activeTab() === "holdings") {
+          await refreshHoldingsView();
         }
         if (topic === "theme" && chart) {
           chart.applyOptions(tvThemeOptions(true));
           if (state.portfolioReport) renderReport(state.portfolioReport);
         }
       });
+
+      if (activeTab() === "holdings") {
+        await refreshHoldingsView();
+      } else if (activeTab() === "income") {
+        syncDripFromHoldings();
+        await recomputeDrip();
+      }
 
       if (state.portfolioReport) {
         renderReport(state.portfolioReport);
