@@ -222,7 +222,7 @@ test("only health/invite/turnstile API paths are public", () => {
   for (const p of ["/api/health", "/api/invite/status", "/api/invite/verify", "/api/invite/lock", "/api/turnstile/verify"]) {
     assert.equal(isPublicApiPath(p), true, p);
   }
-  for (const p of ["/api/backtest", "/api/intel", "/api/ai/insight", "/api/live/control", "/api/candles"]) {
+  for (const p of ["/api/backtest", "/api/quote", "/api/intel", "/api/ai/insight", "/api/live/control", "/api/candles"]) {
     assert.equal(isPublicApiPath(p), false, p);
   }
 });

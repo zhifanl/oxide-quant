@@ -1074,6 +1074,187 @@ export async function fetchLiveSpotQuote(symbol) {
   return null;
 }
 
+/**
+ * Lightweight 5-second Edge-cached real-time quote endpoint (0 KV reads, 0 KV writes).
+ * Equities/ETFs: live CNBC NASDAQ Last Sale + Pre/After-Hours + session OHLCV.
+ * Crypto: live Coinbase Exchange spot ticker (with Binance 24h fallback).
+ */
+export async function fetchEdgeLiveQuote(symbol, ctx = null) {
+  const upper = String(symbol || "").trim().toUpperCase();
+  if (!upper || upper.startsWith("STRESS-")) {
+    return { symbol: upper, available: false };
+  }
+
+  const cacheReq = new Request(
+    `https://edge-cache.oxidequant.internal/live-quote/v1/${encodeURIComponent(upper)}`
+  );
+  try {
+    const hit = await caches.default.match(cacheReq);
+    if (hit) {
+      const cached = await hit.json();
+      return { ...cached, cache_hit: true };
+    }
+  } catch (_) {}
+
+  let payload = null;
+
+  if (isCryptoSymbol(upper)) {
+    try {
+      const cb = await fetch(
+        `https://api.exchange.coinbase.com/products/${encodeURIComponent(upper)}/ticker`,
+        {
+          headers: { "User-Agent": "OxideQuant-Live-Quote/6.8" },
+          signal: AbortSignal.timeout(4_500),
+        }
+      );
+      if (cb.ok) {
+        const j = await cb.json();
+        const last = parseCleanFloat(j?.price);
+        if (last != null && last > 0) {
+          const open = parseCleanFloat(j?.open_24h);
+          const change = open != null && open > 0 ? last - open : null;
+          const changePct = open != null && open > 0 ? ((last - open) / open) * 100 : null;
+          payload = {
+            symbol: upper,
+            available: true,
+            last,
+            change: change != null ? Number(change.toFixed(4)) : null,
+            change_pct: changePct != null ? Number(changePct.toFixed(2)) : null,
+            open: open ?? null,
+            high: parseCleanFloat(j?.high_24h),
+            low: parseCleanFloat(j?.low_24h),
+            prev_close: open ?? null,
+            volume: parseCleanFloat(j?.volume),
+            market_status: "LIVE_24_7",
+            last_time: j?.time || new Date().toISOString(),
+            extended_last: null,
+            extended_change: null,
+            extended_change_pct: null,
+            extended_type: null,
+            source: "Coinbase Spot",
+          };
+        }
+      }
+    } catch (_) {}
+
+    if (!payload) {
+      try {
+        const pair = upper.endsWith("-USD") ? `${upper.slice(0, -4)}USDT` : upper.replace("-", "");
+        const bn = await fetch(
+          `https://data-api.binance.vision/api/v3/ticker/24hr?symbol=${encodeURIComponent(pair)}`,
+          { signal: AbortSignal.timeout(4_500) }
+        );
+        if (bn.ok) {
+          const j = await bn.json();
+          const last = parseCleanFloat(j?.lastPrice);
+          if (last != null && last > 0) {
+            payload = {
+              symbol: upper,
+              available: true,
+              last,
+              change: parseCleanFloat(j?.priceChange),
+              change_pct: parseCleanFloat(j?.priceChangePercent),
+              open: parseCleanFloat(j?.openPrice),
+              high: parseCleanFloat(j?.highPrice),
+              low: parseCleanFloat(j?.lowPrice),
+              prev_close: parseCleanFloat(j?.prevClosePrice),
+              volume: parseCleanFloat(j?.volume),
+              market_status: "LIVE_24_7",
+              last_time: new Date().toISOString(),
+              extended_last: null,
+              extended_change: null,
+              extended_change_pct: null,
+              extended_type: null,
+              source: "Binance Spot",
+            };
+          }
+        }
+      } catch (_) {}
+    }
+  } else {
+    try {
+      const cnbcSym = normalizeCnbcEquitySymbol(upper);
+      const resp = await fetch(
+        `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
+          cnbcSym
+        )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json`,
+        {
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            Accept: "application/json",
+          },
+          signal: AbortSignal.timeout(5_000),
+        }
+      );
+      if (resp.ok) {
+        const json = await resp.json();
+        const rawFq = json?.FormattedQuoteResult?.FormattedQuote;
+        const q = Array.isArray(rawFq) ? rawFq[0] : rawFq;
+        const last = parseCleanFloat(q?.last);
+        if (last != null && last > 0) {
+          const ext = q?.ExtendedMktQuote || {};
+          const prevClose = parseCleanFloat(q?.previous_day_closing);
+          const rawChange = parseCleanFloat(q?.change);
+          const rawChangePct = parseCleanFloat(q?.change_pct);
+          const change =
+            rawChange != null
+              ? rawChange
+              : prevClose != null && prevClose > 0
+              ? Number((last - prevClose).toFixed(4))
+              : null;
+          const changePct =
+            rawChangePct != null
+              ? rawChangePct
+              : prevClose != null && prevClose > 0
+              ? Number((((last - prevClose) / prevClose) * 100).toFixed(2))
+              : null;
+          payload = {
+            symbol: upper,
+            available: true,
+            last,
+            change,
+            change_pct: changePct,
+            open: parseCleanFloat(q?.open),
+            high: parseCleanFloat(q?.high),
+            low: parseCleanFloat(q?.low),
+            prev_close: prevClose,
+            volume: parseCleanFloat(q?.volume),
+            market_status: parseCleanString(q?.curmktstatus) || "CLOSED",
+            last_time: parseCleanString(q?.last_time) || new Date().toISOString(),
+            extended_last: parseCleanFloat(ext?.last),
+            extended_change: parseCleanFloat(ext?.change),
+            extended_change_pct: parseCleanFloat(ext?.change_pct),
+            extended_type: parseCleanString(ext?.type),
+            source: parseCleanString(q?.source) || "Live Exchange",
+          };
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (!payload) {
+    return { symbol: upper, available: false };
+  }
+
+  const ttlSec = payload.market_status === "CLOSED" ? 30 : 5;
+  const cachePut = caches.default
+    .put(
+      cacheReq,
+      new Response(JSON.stringify(payload), {
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": `public, max-age=${ttlSec}`,
+        },
+      })
+    )
+    .catch(() => {});
+  if (ctx) ctx.waitUntil(cachePut);
+  else await cachePut;
+
+  return { ...payload, cache_hit: false };
+}
+
 function mapCnbcQuoteToFundamental(symbol, q) {
   const ev = q?.EventData || {};
   const ext = q?.ExtendedMktQuote || {};

@@ -46,6 +46,7 @@ fn embedded_src_module(rel: &str) -> Option<&'static str> {
         "utils/format.js" => Some(include_str!("../../../web/src/utils/format.js")),
         "utils/i18n.js" => Some(include_str!("../../../web/src/utils/i18n.js")),
         "services/liveIntel.js" => Some(include_str!("../../../web/src/services/liveIntel.js")),
+        "services/liveTicker.js" => Some(include_str!("../../../web/src/services/liveTicker.js")),
         "services/engine.js" => Some(include_str!("../../../web/src/services/engine.js")),
         "services/cloudSync.js" => Some(include_str!("../../../web/src/services/cloudSync.js")),
         "services/aiInsights.js" => Some(include_str!("../../../web/src/services/aiInsights.js")),

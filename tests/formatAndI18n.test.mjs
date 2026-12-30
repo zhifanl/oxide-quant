@@ -13,6 +13,7 @@ import {
   safeHttpUrl,
 } from "../web/src/utils/format.js";
 import { translatePhrase } from "../web/src/utils/i18n.js";
+import { isMutualFundSymbol, resolvePollIntervalMs } from "../web/src/services/liveTicker.js";
 
 test("format helpers handle negative compact USD, NaN/Infinity guards, and apostrophe escaping", () => {
   assert.equal(fmtCompactUsd(-5_200_000), "-$5.2M");
@@ -90,10 +91,25 @@ test("i18n translates topbar Account, ALL-CAPS sortable headers, and dynamic pat
     assert.equal(translatePhrase("All Holdings (25)"), "全部持仓 (25)");
     assert.equal(translatePhrase("Holds AAPL (26.2%)"), "持有 AAPL (26.2%)");
     assert.equal(translatePhrase("+2 New · -1 Exited"), "+2 新建 · -1 清仓");
+    assert.equal(translatePhrase("Live · 09:34:10"), "实时 · 09:34:10");
+    assert.equal(translatePhrase("24/7 Live · 12:00:00"), "24/7 实时 · 12:00:00");
+    assert.equal(translatePhrase("US Market Open · S&P 500 +0.42%"), "美股开盘中 · S&P 500 +0.42%");
+    assert.equal(translatePhrase("Day Range"), "日内区间");
     // Pure tickers stay untouched
     assert.equal(translatePhrase("NVDA"), "NVDA");
     assert.equal(translatePhrase("BRK.B"), "BRK.B");
   } finally {
     state.lang = prevLang;
   }
+});
+
+test("liveTicker cadence pauses on closed markets and mutual funds to preserve $0 free tier", () => {
+  assert.equal(isMutualFundSymbol("FXAIX"), true);
+  assert.equal(isMutualFundSymbol("NVDA"), false);
+  assert.equal(resolvePollIntervalMs("NVDA", "REG_MKT"), 8_000);
+  assert.equal(resolvePollIntervalMs("NVDA", "PRE_MKT"), 15_000);
+  assert.equal(resolvePollIntervalMs("NVDA", "POST_MKT"), 15_000);
+  assert.equal(resolvePollIntervalMs("NVDA", "CLOSED"), null);
+  assert.equal(resolvePollIntervalMs("FXAIX", "REG_MKT"), null);
+  assert.equal(resolvePollIntervalMs("STRESS-REGIME", "REG_MKT"), null);
 });

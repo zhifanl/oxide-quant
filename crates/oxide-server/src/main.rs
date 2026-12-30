@@ -22,7 +22,8 @@ use axum::{
 };
 use gemini_ai::{api_ai_insight, api_ai_models, api_ai_status};
 use market_provider::{
-    fetch_fundamental_snapshot, fetch_live_universe, fetch_ticker_news, load_market_candles,
+    fetch_fundamental_snapshot, fetch_live_quote_detail, fetch_live_universe, fetch_ticker_news,
+    load_market_candles,
 };
 use middleware::security_and_telemetry_middleware;
 use oxide_core::{
@@ -417,6 +418,7 @@ pub fn build_app_router(app_state: AppState) -> Router {
         .route("/api/ai/insight", post(api_ai_insight))
         .route("/api/turnstile/verify", post(api_turnstile_verify))
         .route("/api/catalog", get(api_catalog))
+        .route("/api/quote", get(api_quote))
         .route("/api/candles", get(api_candles))
         .route("/api/valuation/dcf", post(api_valuation_dcf))
         .route("/api/income/drip", post(api_income_drip))
@@ -557,6 +559,27 @@ async fn run_headless_cli(client: &reqwest::Client, args: &[String]) {
 
 fn flag_value(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
+}
+
+#[derive(Deserialize)]
+struct QuoteQuery {
+    symbol: Option<String>,
+}
+
+async fn api_quote(
+    State(state): State<AppState>,
+    Query(q): Query<QuoteQuery>,
+) -> impl IntoResponse {
+    let raw = q.symbol.unwrap_or_default().trim().to_uppercase();
+    if raw.is_empty() || raw.len() > 18 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "valid symbol query parameter required" })),
+        )
+            .into_response();
+    }
+    let detail = fetch_live_quote_detail(&state.http_client, &raw).await;
+    Json(detail).into_response()
 }
 
 async fn api_health() -> Json<HealthResponse> {

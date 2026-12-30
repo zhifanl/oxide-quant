@@ -26,27 +26,48 @@ function formatMarketSessionLabel(rawStatus) {
 
 export function syncHeaderMarketStatus() {
   const pulse = state.marketPulse;
-  const mkt = pulse?.market_status || state.marketStatus;
+  const pulseRaw = String(pulse?.market_status || "").toUpperCase();
+  const liveRaw = String(state.marketStatus || "").toUpperCase();
+  const mkt =
+    liveRaw === "REG_MKT" || liveRaw === "OPEN"
+      ? liveRaw
+      : pulseRaw === "REG_MKT" || pulseRaw === "OPEN"
+      ? pulseRaw
+      : liveRaw && liveRaw !== "CLOSED" && liveRaw !== "LIVE_24_7"
+      ? liveRaw
+      : pulseRaw || liveRaw;
   const statusLabel = formatMarketSessionLabel(mkt);
 
+  const chip = $("header-regime-chip");
   const kicker = $("header-mkt-status-kicker");
   const valEl = $("header-regime-val");
-  if (kicker && valEl) {
-    if (state.activeRoute === "terminal" && state.backtestResult?.indicators?.length) {
-      kicker.textContent = "REGIME";
-    } else if (mkt) {
-      kicker.textContent = "US SESSION";
-      valEl.textContent = statusLabel;
-    }
+  const showRegime =
+    state.activeRoute === "terminal" && Boolean(state.backtestResult?.indicators?.length);
+  if (chip) chip.hidden = !showRegime;
+  if (showRegime && kicker && valEl) {
+    kicker.textContent = "REGIME";
+  }
+
+  const dot = $("brand-status-dot");
+  if (dot) {
+    const s = String(mkt || "").toUpperCase();
+    dot.dataset.state =
+      s === "REG_MKT" || s === "OPEN"
+        ? "open"
+        : s.includes("PRE") || s.includes("POST") || s.includes("AFTER")
+        ? "extended"
+        : s.includes("CLOS")
+        ? "closed"
+        : "live";
   }
 
   const sub = $("global-datasource");
-  if (sub && (!sub.textContent || /Connecting|Syncing/i.test(sub.textContent))) {
+  if (sub) {
     const spx = pulse?.benchmarks?.find((b) => b.symbol === ".SPX");
     const y10 = pulse?.yield_curve?.find((y) => y.tenor === "10Y");
     const parts = [statusLabel];
     if (spx?.change_pct != null) parts.push(`S&P 500 ${fmtPct(spx.change_pct)}`);
-    if (y10?.yield_pct != null) parts.push(`10Y ${y10.yield_pct.toFixed(2)}%`);
+    else if (y10?.yield_pct != null) parts.push(`10Y ${y10.yield_pct.toFixed(2)}%`);
     sub.textContent = parts.join(" · ");
   }
 }
@@ -385,7 +406,7 @@ export function initShellChrome({ openCommandModal }) {
       syncActiveSecurityChrome();
       syncHeaderMarketStatus();
       evaluateActivePriceAlerts();
-    } else if (topic === "market_pulse") {
+    } else if (topic === "market_pulse" || topic === "route") {
       syncHeaderMarketStatus();
     } else if (topic === "alerts") {
       evaluateActivePriceAlerts();

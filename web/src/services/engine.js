@@ -145,7 +145,7 @@ function getWasmWorker() {
   if (wasmWorkerBroken || typeof Worker === "undefined") return null;
   if (!wasmWorker) {
     try {
-      const workerUrl = new URL("../workers/wasmWorker.js?v=6.8.4", import.meta.url);
+      const workerUrl = new URL("../workers/wasmWorker.js?v=6.8.5", import.meta.url);
       wasmWorker = new Worker(workerUrl, { type: "module" });
       wasmWorker.onmessage = (ev) => {
         const { id, ok, result, error } = ev.data || {};
@@ -177,7 +177,7 @@ function getWasmWorker() {
 async function ensureBrowserWasm() {
   if (state.wasm) return state.wasm;
   if (!browserWasmPromise) {
-    const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.8.4", import.meta.url).href;
+    const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.8.5", import.meta.url).href;
     browserWasmPromise = import(wasmEntryUrl)
       .then(async (mod) => {
         await mod.default();
@@ -245,13 +245,6 @@ export async function initRuntimeEngine() {
         state.edgeRateLimits = health.rate_limits || null;
         state.edgeCostGuard = health.cost_guard || null;
 
-        const badge = $("runtime-badge");
-        if (badge) {
-          badge.textContent = state.isCloudflareEdge
-            ? `LIVE CLOUD${state.edgeColo ? ` · ${state.edgeColo}` : ""}`
-            : "LIVE ENGINE";
-          badge.classList.remove("wasm");
-        }
         const [catRes, valRes, liveUni] = await Promise.all([
           fetch(`${ASSET_PREFIX}api/catalog`),
           fetch(`${ASSET_PREFIX}api/validate`),
@@ -265,7 +258,7 @@ export async function initRuntimeEngine() {
     }
   } catch (_) {}
 
-  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.6.0", import.meta.url).href;
+  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.8.5", import.meta.url).href;
   const [wasmMod, liveUni] = await Promise.all([
     import(wasmEntryUrl),
     fetchLiveMarketUniverse(),
@@ -273,12 +266,6 @@ export async function initRuntimeEngine() {
   await wasmMod.default();
   state.wasm = wasmMod;
   state.runtimeMode = "wasm";
-
-  const badge = $("runtime-badge");
-  if (badge) {
-    badge.textContent = "LOCAL ENGINE";
-    badge.classList.add("wasm");
-  }
 
   state.catalog = JSON.parse(wasmMod.wasm_catalog_json());
   state.validationReport = JSON.parse(wasmMod.wasm_run_validation_suite_json());
@@ -357,12 +344,6 @@ export async function executeInvestorDossier() {
 
   if (!isCurrentRequest("dossier", reqToken) || state.symbol !== reqSymbol) return null;
   state.investorDossier = dossier;
-  if ($("global-datasource")) {
-    $("global-datasource").textContent = `${dossier.data_source} (${formatCandleHistorySpan(
-      dossier.candles,
-      "daily bars"
-    )})`;
-  }
   if ($("header-regime-val")) {
     $("header-regime-val").textContent = dossier.regime_label || "Evaluated";
   }
@@ -422,12 +403,6 @@ export async function executeBacktest() {
 
   if (!isCurrentRequest("backtest", reqToken) || state.symbol !== reqSymbol) return null;
   state.backtestResult = resData;
-  if ($("global-datasource")) {
-    $("global-datasource").textContent = `${resData.data_source} (${formatCandleHistorySpan(
-      resData.candles,
-      "bars"
-    )})`;
-  }
   const lastInd = resData.indicators?.[resData.indicators.length - 1];
   if (lastInd && $("header-regime-val")) {
     const regMap = {

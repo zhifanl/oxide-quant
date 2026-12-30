@@ -29,6 +29,7 @@ import {
   fetchCachedIntel,
   fetchEdgeBatchFundamentals,
   fetchEdgeFundamentals,
+  fetchEdgeLiveQuote,
   fetchEdgeMarketPulse,
   fetchEdgeNews,
   fetchEdgeSectorTrends,
@@ -293,7 +294,7 @@ export default {
           {
             status: "ok",
             engine: "cloudflare-edge-rust-wasm",
-            version: "6.8.4",
+            version: "6.8.5",
             edge_colo: colo,
             turnstile_sitekey: tsEnabled ? env.TURNSTILE_SITEKEY : null,
             capabilities: {
@@ -447,6 +448,21 @@ export default {
       }
 
       // 2c. Batched Watchlist Live Quotes, Extended Hours, Catalyst Dates & Optional Sparklines
+      if (path === "/api/quote" && request.method === "GET") {
+        const sym = (url.searchParams.get("symbol") || "").trim().toUpperCase();
+        if (!sym || !/^[A-Z0-9.\-^=]{1,18}$/.test(sym)) {
+          return replyJson({ error: "valid symbol query parameter required" }, 400, {
+            "X-Oxide-Colo": colo,
+          });
+        }
+        const quote = await fetchEdgeLiveQuote(sym, ctx);
+        const ttl = quote.market_status === "CLOSED" ? 30 : 5;
+        return replyJson(quote, 200, {
+          "X-Oxide-Colo": colo,
+          "Cache-Control": `public, max-age=${ttl}`,
+        });
+      }
+
       if (path === "/api/watchlist-quotes" && request.method === "POST") {
         const body = await readBoundedJson(request);
         const includeSpark = Boolean(body.include_sparklines);

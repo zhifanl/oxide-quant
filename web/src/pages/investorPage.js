@@ -11,7 +11,8 @@ import {
 } from "../charts/investorVisuals.js";
 import { getLwc, tvThemeOptions } from "../charts/theme.js";
 import { mountAiBriefCard } from "../components/aiBriefCard.js";
-import { addSymbolToPortfolio, evaluateActivePriceAlerts, toggleWatchlistPin } from "../components/shell.js";
+import { addSymbolToPortfolio, evaluateActivePriceAlerts, syncHeaderMarketStatus, toggleWatchlistPin } from "../components/shell.js";
+import { formatTickTimeLabel, subscribeLiveTicker } from "../services/liveTicker.js";
 import {
   persistJournalEntry,
   persistPriceAlert,
@@ -130,6 +131,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   let cmpDisplayMode = "rebased"; // "rebased" | "relative"
   let lastCompareReport = null;
   let aiBriefCtrl = null;
+  let liveTickerCtrl = null;
+  let lastTickPrice = null;
+  let flashTimer = null;
 
   const candleByTs = new Map();
   const volMaByTs = new Map();
@@ -163,8 +167,12 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               <h1 class="dossier-sym-title"><span id="inv-symbol">—</span> <span class="dossier-name-sub" id="inv-name">Discovering live market quote...</span></h1>
             </div>
             <div class="dossier-quote-row">
-              <span class="dossier-price" id="inv-last-price">$—</span>
-              <span class="dossier-chg" id="inv-day-chg">—</span>
+              <span class="dossier-price mono-val" id="inv-last-price">$—</span>
+              <span class="dossier-chg mono-val" id="inv-day-chg">—</span>
+              <button type="button" class="live-ticker-pill" id="inv-live-pill" data-state="live" title="Real-time quote stream — click to pause or resume">
+                <span class="live-pulse-dot" id="inv-live-dot" data-state="live" aria-hidden="true"></span>
+                <span id="inv-live-label">Live</span>
+              </button>
               <span class="pill-tag mono-val" id="inv-ext-hours-pill" hidden>Ext —</span>
               <div class="dossier-perf-pills">
                 <span class="perf-chip">20D <strong id="inv-ret-20d">—</strong></span>
@@ -173,6 +181,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                 <span class="perf-chip" title="Rescaled-Range Fractal Hurst Exponent (H) &amp; Kaufman Efficiency Ratio (ER)">Fractal <strong class="mono-val" id="inv-fractal-chip">H — · ER —</strong></span>
               </div>
             </div>
+            <div class="dossier-session-strip" id="inv-session-ohlc" hidden></div>
             <div class="range-52w-box">
               <div class="range-52w-labels">
                 <span>52W Low: <strong class="mono-val" id="inv-52w-low">$—</strong></span>
@@ -2370,6 +2379,192 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     if (activeTab() === "filings") ensureInsidersAnd13fLoaded();
   }
 
+  function updateLiveStatusPill(st) {
+    const pill = $("inv-live-pill");
+    const dot = $("inv-live-dot");
+    const lbl = $("inv-live-label");
+    if (!pill || !dot || !lbl) return;
+    const mode = st?.mode || "live";
+    const ms = String(st?.marketStatus || "").toUpperCase();
+    const tm = formatTickTimeLabel(st?.lastTime);
+
+    let dotState = "live";
+    let text = "Live";
+    if (mode === "paused") {
+      dotState = "closed";
+      text = "Paused";
+    } else if (ms === "LIVE_24_7") {
+      dotState = "open";
+      text = tm ? `24/7 Live · ${tm}` : "24/7 Live";
+    } else if (ms === "REG_MKT" || ms === "OPEN") {
+      dotState = "open";
+      text = tm ? `Live · ${tm}` : "Live";
+    } else if (ms === "PRE_MKT" || ms.includes("PRE")) {
+      dotState = "extended";
+      text = tm ? `Pre-Market · ${tm}` : "Pre-Market";
+    } else if (ms === "POST_MKT" || ms.includes("POST") || ms.includes("AFTER")) {
+      dotState = "extended";
+      text = tm ? `After-Hours · ${tm}` : "After-Hours";
+    } else if (ms === "NAV") {
+      dotState = "closed";
+      text = "Daily NAV";
+    } else if (mode === "closed" || ms === "CLOSED") {
+      dotState = "closed";
+      text = "Market Closed";
+    } else if (tm) {
+      text = `Live · ${tm}`;
+    }
+
+    pill.dataset.state = dotState;
+    dot.dataset.state = dotState;
+    lbl.textContent = text;
+  }
+
+  function applyLiveTick(tick) {
+    if (!tick || tick.symbol !== state.symbol || !Number.isFinite(Number(tick.last))) return;
+    const px = Number(tick.last);
+    const priceEl = $("inv-last-price");
+    if (priceEl) {
+      const prevPx = lastTickPrice;
+      priceEl.textContent = fmtPrice(px);
+      if (prevPx != null && Math.abs(px - prevPx) > 1e-8) {
+        priceEl.classList.remove("tick-flash-up", "tick-flash-down");
+        void priceEl.offsetWidth;
+        priceEl.classList.add(px > prevPx ? "tick-flash-up" : "tick-flash-down");
+        if (flashTimer) clearTimeout(flashTimer);
+        flashTimer = setTimeout(() => {
+          priceEl.classList.remove("tick-flash-up", "tick-flash-down");
+        }, 680);
+      }
+      lastTickPrice = px;
+    }
+
+    const chgEl = $("inv-day-chg");
+    if (chgEl && (tick.change_pct != null || tick.change != null)) {
+      const pct = tick.change_pct;
+      const absChg = tick.change;
+      const sign = (absChg ?? pct ?? 0) >= 0 ? "+" : "-";
+      const dollarPart =
+        absChg != null && Number.isFinite(Number(absChg))
+          ? `${sign}${fmtPrice(Math.abs(Number(absChg)))} `
+          : "";
+      const pctPart = pct != null && Number.isFinite(Number(pct)) ? `(${fmtPct(Number(pct))})` : "";
+      chgEl.textContent = `${dollarPart}${pctPart}`.trim();
+      chgEl.className = `dossier-chg mono-val ${(pct ?? absChg ?? 0) >= 0 ? "pos" : "neg"}`;
+    }
+
+    if ($("inv-ext-hours-pill")) {
+      if (tick.extended_last != null && tick.extended_change_pct != null) {
+        $("inv-ext-hours-pill").hidden = false;
+        const extLbl =
+          tick.extended_type === "PRE_MKT"
+            ? "Pre-Market"
+            : tick.extended_type === "POST_MKT"
+            ? "After-Hours"
+            : tick.extended_type || "Ext";
+        $("inv-ext-hours-pill").textContent = `${extLbl}: ${fmtPrice(tick.extended_last)} (${fmtPct(
+          tick.extended_change_pct
+        )})`;
+      }
+    }
+
+    if ($("inv-mkt-status-badge") && tick.market_status && tick.market_status !== "LIVE_24_7") {
+      $("inv-mkt-status-badge").hidden = false;
+      $("inv-mkt-status-badge").textContent =
+        tick.market_status === "REG_MKT"
+          ? "Market Open"
+          : tick.market_status === "PRE_MKT"
+          ? "Pre-Market"
+          : tick.market_status === "POST_MKT"
+          ? "After-Hours"
+          : "Market Closed";
+    }
+
+    const ohlcEl = $("inv-session-ohlc");
+    if (ohlcEl) {
+      const segs = [];
+      if (tick.open != null) segs.push(`<span>Open <strong class="mono-val">${fmtPrice(tick.open)}</strong></span>`);
+      if (tick.low != null && tick.high != null) {
+        segs.push(
+          `<span>Day Range <strong class="mono-val">${fmtPrice(tick.low)} – ${fmtPrice(tick.high)}</strong></span>`
+        );
+      }
+      if (tick.prev_close != null) {
+        segs.push(`<span>Prev Close <strong class="mono-val">${fmtPrice(tick.prev_close)}</strong></span>`);
+      }
+      if (tick.volume != null && tick.volume > 0) {
+        segs.push(`<span>Vol <strong class="mono-val">${fmtVol(tick.volume)}</strong></span>`);
+      }
+      if (segs.length) {
+        ohlcEl.hidden = false;
+        ohlcEl.innerHTML = segs.join('<span class="session-sep">·</span>');
+      }
+    }
+
+    updateLiveStatusPill({
+      mode: liveTickerCtrl?.isPaused?.() ? "paused" : tick.market_status === "CLOSED" ? "closed" : "live",
+      transport: tick.transport,
+      marketStatus: tick.market_status,
+      lastTime: tick.last_time,
+    });
+
+    const pctTag = tick.change_pct != null ? ` (${fmtPct(tick.change_pct)})` : "";
+    document.title = `${tick.symbol} ${fmtPrice(px)}${pctTag} — OxideQuant`;
+
+    const candles = state.investorDossier?.candles;
+    if (candleSeries && candles?.length && state.investorDossier?.symbol === tick.symbol) {
+      const lastBar = candles[candles.length - 1];
+      const nextHigh = Math.max(lastBar.high, px, tick.high ?? px);
+      const nextLow = Math.min(lastBar.low, px, tick.low ?? px);
+      lastBar.close = px;
+      lastBar.high = nextHigh;
+      lastBar.low = nextLow;
+      try {
+        candleSeries.update({
+          time: lastBar.timestamp,
+          open: lastBar.open,
+          high: nextHigh,
+          low: nextLow,
+          close: px,
+        });
+      } catch (_) {}
+      candleByTs.set(lastBar.timestamp, lastBar);
+    }
+
+    const prevQ = state.watchlistQuotes.get(tick.symbol) || { symbol: tick.symbol };
+    state.watchlistQuotes.set(tick.symbol, {
+      ...prevQ,
+      last: px,
+      change_pct: tick.change_pct ?? prevQ.change_pct,
+      market_status: tick.market_status || prevQ.market_status,
+      extended_last: tick.extended_last ?? prevQ.extended_last,
+      extended_change_pct: tick.extended_change_pct ?? prevQ.extended_change_pct,
+      extended_type: tick.extended_type ?? prevQ.extended_type,
+    });
+    if (tick.market_status && tick.market_status !== "LIVE_24_7") {
+      state.marketStatus = tick.market_status;
+      syncHeaderMarketStatus();
+    }
+    notifyStore("watchlist_quotes");
+  }
+
+  function startLiveTickerForActiveSymbol() {
+    liveTickerCtrl?.destroy();
+    liveTickerCtrl = null;
+    lastTickPrice = state.investorDossier?.symbol === state.symbol ? state.investorDossier.last_price : null;
+    if ($("inv-session-ohlc")) $("inv-session-ohlc").hidden = true;
+    const sym = state.symbol;
+    if (!sym || sym.startsWith("STRESS-")) {
+      updateLiveStatusPill({ mode: "closed", marketStatus: "CLOSED" });
+      return;
+    }
+    updateLiveStatusPill({ mode: "live", marketStatus: "" });
+    liveTickerCtrl = subscribeLiveTicker(sym, {
+      onTick: applyLiveTick,
+      onStatus: updateLiveStatusPill,
+    });
+  }
+
   function renderDossier(d) {
     if (!d || !$("inv-symbol")) return;
     const f = d.fundamentals || {};
@@ -2930,6 +3125,17 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         await navigateTo("terminal", { symbol: state.symbol });
       });
 
+      $("inv-live-pill")?.addEventListener("click", () => {
+        if (!liveTickerCtrl) return;
+        if (liveTickerCtrl.isPaused()) {
+          liveTickerCtrl.resume();
+          showToast(`Resumed live quote stream for ${state.symbol}`);
+        } else {
+          liveTickerCtrl.pause();
+          showToast(`Paused live quote stream for ${state.symbol}`);
+        }
+      });
+
       outlet.querySelectorAll("#inv-pane-toggles input[data-ipane]").forEach((inp) => {
         inp.addEventListener("change", () => {
           const key = inp.dataset.ipane;
@@ -3089,10 +3295,13 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           showToast(`Dossier error: ${err?.message || err}`);
         }
       }
+      startLiveTickerForActiveSymbol();
       requestAnimationFrame(onResize);
     },
 
     async onSymbolChange() {
+      liveTickerCtrl?.destroy();
+      liveTickerCtrl = null;
       activeXbrlPayload = null;
       activeAnalystPayload = null;
       activeInsiderPayload = null;
@@ -3108,9 +3317,16 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       } catch (err) {
         showToast(`Failed to load ${state.symbol}: ${err?.message || err}`);
       }
+      startLiveTickerForActiveSymbol();
     },
 
     unmount() {
+      liveTickerCtrl?.destroy();
+      liveTickerCtrl = null;
+      if (flashTimer) {
+        clearTimeout(flashTimer);
+        flashTimer = null;
+      }
       aiBriefCtrl?.destroy();
       if (detachPinch) detachPinch();
       if (detachDragZoom) detachDragZoom();

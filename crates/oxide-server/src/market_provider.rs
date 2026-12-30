@@ -850,6 +850,137 @@ struct CoinbaseTicker {
     price: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LiveQuoteDetail {
+    pub symbol: String,
+    pub available: bool,
+    pub last: Option<f64>,
+    pub change: Option<f64>,
+    pub change_pct: Option<f64>,
+    pub open: Option<f64>,
+    pub high: Option<f64>,
+    pub low: Option<f64>,
+    pub prev_close: Option<f64>,
+    pub volume: Option<f64>,
+    pub market_status: Option<String>,
+    pub last_time: Option<String>,
+    pub extended_last: Option<f64>,
+    pub extended_change: Option<f64>,
+    pub extended_change_pct: Option<f64>,
+    pub extended_type: Option<String>,
+    pub source: Option<String>,
+}
+
+pub async fn fetch_live_quote_detail(client: &reqwest::Client, symbol: &str) -> LiveQuoteDetail {
+    let upper = sanitize_market_symbol(symbol);
+    let mut out = LiveQuoteDetail {
+        symbol: upper.clone(),
+        ..Default::default()
+    };
+    if upper.is_empty() || upper.starts_with("STRESS-") {
+        return out;
+    }
+
+    if infer_sector_for_symbol(&upper) == AssetSector::CryptoSpot {
+        let cb_url = format!("https://api.exchange.coinbase.com/products/{upper}/ticker");
+        if let Ok(resp) = client
+            .get(&cb_url)
+            .header("User-Agent", "OxideQuant-Rust-Engine/6.8")
+            .timeout(StdDuration::from_secs(4))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(v) = resp.json::<serde_json::Value>().await {
+                    if let Some(last) = parse_clean_f64(v.get("price")).filter(|p| *p > 0.0) {
+                        let open = parse_clean_f64(v.get("open_24h"));
+                        out.available = true;
+                        out.last = Some(last);
+                        out.open = open;
+                        out.prev_close = open;
+                        out.high = parse_clean_f64(v.get("high_24h"));
+                        out.low = parse_clean_f64(v.get("low_24h"));
+                        out.volume = parse_clean_f64(v.get("volume"));
+                        if let Some(o) = open.filter(|x| *x > 0.0) {
+                            out.change = Some(last - o);
+                            out.change_pct = Some(((last - o) / o) * 100.0);
+                        }
+                        out.market_status = Some("LIVE_24_7".to_string());
+                        out.last_time = parse_clean_str(v.get("time"))
+                            .or_else(|| Some(Utc::now().to_rfc3339()));
+                        out.source = Some("Coinbase Spot".to_string());
+                        return out;
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    let cnbc_sym = normalize_cnbc_equity_symbol(&upper);
+    let url = format!(
+        "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols={}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json",
+        cnbc_sym.replace('.', "%2E")
+    );
+    if let Ok(resp) = client
+        .get(&url)
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        )
+        .header("Accept", "application/json")
+        .timeout(StdDuration::from_secs(5))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(json) = resp.json::<serde_json::Value>().await {
+                let raw_q = json
+                    .get("FormattedQuoteResult")
+                    .and_then(|r| r.get("FormattedQuote"));
+                let quote = raw_q
+                    .and_then(|v| v.as_array().and_then(|a| a.first()))
+                    .or(raw_q);
+                if let Some(q) = quote {
+                    if let Some(last) = parse_clean_f64(q.get("last")).filter(|p| *p > 0.0) {
+                        let prev_close = parse_clean_f64(q.get("previous_day_closing"));
+                        let ext = q.get("ExtendedMktQuote");
+                        out.available = true;
+                        out.last = Some(last);
+                        out.prev_close = prev_close;
+                        out.change = parse_clean_f64(q.get("change")).or_else(|| {
+                            prev_close
+                                .filter(|pc| *pc > 0.0)
+                                .map(|pc| last - pc)
+                        });
+                        out.change_pct = parse_clean_f64(q.get("change_pct")).or_else(|| {
+                            prev_close
+                                .filter(|pc| *pc > 0.0)
+                                .map(|pc| ((last - pc) / pc) * 100.0)
+                        });
+                        out.open = parse_clean_f64(q.get("open"));
+                        out.high = parse_clean_f64(q.get("high"));
+                        out.low = parse_clean_f64(q.get("low"));
+                        out.volume = parse_clean_f64(q.get("volume"));
+                        out.market_status = parse_clean_str(q.get("curmktstatus"))
+                            .or_else(|| Some("CLOSED".to_string()));
+                        out.last_time = parse_clean_str(q.get("last_time"))
+                            .or_else(|| Some(Utc::now().to_rfc3339()));
+                        out.extended_last = ext.and_then(|e| parse_clean_f64(e.get("last")));
+                        out.extended_change = ext.and_then(|e| parse_clean_f64(e.get("change")));
+                        out.extended_change_pct =
+                            ext.and_then(|e| parse_clean_f64(e.get("change_pct")));
+                        out.extended_type = ext.and_then(|e| parse_clean_str(e.get("type")));
+                        out.source = parse_clean_str(q.get("source"))
+                            .or_else(|| Some("Live Exchange".to_string()));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 pub async fn fetch_live_spot_price(client: &reqwest::Client, symbol: &str) -> Result<f64, String> {
     let upper = sanitize_market_symbol(symbol);
     let sector = infer_sector_for_symbol(&upper);

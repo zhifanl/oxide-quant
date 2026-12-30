@@ -2,7 +2,7 @@ import { APP_BASE, notifyStore, state } from "./store.js";
 import { $ } from "./utils/format.js";
 import { applyLanguageToSubtree } from "./utils/i18n.js";
 
-const ASSET_VER = "?v=6.8.4";
+const ASSET_VER = "?v=6.8.5";
 
 const QUANT_ROUTES = new Set(["terminal", "research", "broker", "audit"]);
 
@@ -182,6 +182,7 @@ export async function setExperienceMode(nextMode, options = {}) {
     state.quantLabExpanded = true;
   }
   syncExperienceModeChrome();
+  notifyStore("route");
   notifyStore("experience_mode");
 
   if (navigateIfHidden && nextMode === "quant" && !QUANT_ROUTES.has(state.activeRoute)) {
@@ -236,6 +237,7 @@ export async function navigateTo(rawRoute, options = {}) {
   }`;
 
   syncExperienceModeChrome();
+  notifyStore("route");
   document.querySelectorAll(".primary-nav .nav-tab").forEach((el) => {
     const tabRoute = el.dataset.route === "masters" ? "institutions" : el.dataset.route;
     el.classList.toggle("active", tabRoute === route);
