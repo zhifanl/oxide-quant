@@ -1,11 +1,12 @@
 import { mountAiBriefCard } from "../components/aiBriefCard.js";
+import { syncPortfolioCountBadges } from "../components/shell.js";
 import { togglePinActiveInstitution } from "../services/cloudSync.js";
 import { executeScreener } from "../services/engine.js";
 import {
   fetchDiscoveredInstitutions,
   fetchInstitution13FReport,
 } from "../services/liveIntel.js";
-import { state, subscribeStore } from "../store.js";
+import { saveJsonStorage, state, subscribeStore } from "../store.js";
 import { renderInstitutionIconHtml, renderTickerIconHtml } from "../utils/entityIcons.js";
 import {
   $,
@@ -477,9 +478,11 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
     if ($("link-sec-filing")) $("link-sec-filing").href = safeHttpUrl(rep.sec_filing_url);
     if ($("pin-inst-label")) {
-      $("pin-inst-label").textContent = state.trackedInstitutions.some((x) => x.cik === rep.cik)
-        ? "Pinned"
-        : "Pin";
+      const isPinned = state.trackedInstitutions.some((x) => x.cik === rep.cik);
+      $("pin-inst-label").textContent = isPinned ? "Pinned" : "Pin";
+      $("btn-pin-institution")?.classList.toggle("btn-tonal", isPinned);
+      $("btn-pin-institution")?.classList.toggle("btn-outline", !isPinned);
+      $("btn-pin-institution")?.classList.toggle("is-added", isPinned);
     }
 
     const qoqDeltaStr =
@@ -875,23 +878,40 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         });
       });
 
-      $("btn-pin-institution").addEventListener("click", togglePinActiveInstitution);
+      $("btn-pin-institution").addEventListener("click", async () => {
+        if (!state.active13fReport) {
+          showToast("Select a Form 13F fund first", { tone: "warn" });
+          return;
+        }
+        const pinBtn = $("btn-pin-institution");
+        if (pinBtn) pinBtn.disabled = true;
+        try {
+          await togglePinActiveInstitution();
+        } finally {
+          if (pinBtn) pinBtn.disabled = false;
+        }
+      });
       $("btn-load-13f-portfolio").addEventListener("click", async () => {
         const syms = (state.active13fReport?.holdings || [])
           .map((h) => h.symbol)
           .filter((s) => /^[A-Z.\-]{1,6}$/.test(s))
           .slice(0, 8);
         if (syms.length < 2) {
-          showToast("Select a Form 13F-HR filing with at least 2 resolved equity symbols first");
+          showToast("Select a Form 13F-HR filing with at least 2 resolved equity symbols first", { tone: "warn" });
           return;
         }
         state.portfolioSymbols = syms;
         state.portfolioReport = null;
+        state.portfolioDisciplineVerdicts = null;
+        state.portfolioActiveSubtab = "optimizer";
+        saveJsonStorage("oxide_portfolio_symbols_v1", syms);
+        syncPortfolioCountBadges(true);
         if (state.experienceMode === "investor") {
           await setExperienceMode("advanced", { navigateIfHidden: false });
         }
         showToast(
-          `Loaded ${syms.length} live ${state.active13fReport.institution_name} 13F holdings into Portfolio Studio`
+          `Loaded ${syms.length} live ${state.active13fReport.institution_name} 13F holdings into Portfolio Studio`,
+          { tone: "success" }
         );
         await navigateTo("portfolio");
       });

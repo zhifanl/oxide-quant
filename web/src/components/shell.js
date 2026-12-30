@@ -99,8 +99,13 @@ export function syncSyntheticWarningBanner(sourceLabel = "") {
 export function evaluateActivePriceAlerts() {
   const alerts = (state.priceAlerts || []).filter((a) => a && a.is_active !== false);
   if (!alerts.length) {
+    state.triggeredAlerts = [];
     const b = $("alert-triggered-banner");
-    if (b) b.hidden = true;
+    if (b) {
+      b.hidden = true;
+      b.innerHTML = "";
+    }
+    updateShellStickyOffset();
     return [];
   }
 
@@ -113,23 +118,28 @@ export function evaluateActivePriceAlerts() {
     const pe = q?.forward_pe ?? dos?.fundamentals?.forward_pe ?? null;
     const rsi = dos?.rsi_14 ?? null;
     const srCode = dos?.technical_guide?.sr_status_code || "";
-    const thr = Number(a.threshold_value);
+    const hasThr =
+      a.threshold_value !== null &&
+      a.threshold_value !== undefined &&
+      a.threshold_value !== "" &&
+      Number.isFinite(Number(a.threshold_value));
+    const thr = hasThr ? Number(a.threshold_value) : NaN;
 
     let matched = false;
     let detail = "";
-    if (a.condition_type === "price_above" && price != null && Number.isFinite(thr) && price >= thr) {
+    if (a.condition_type === "price_above" && price != null && hasThr && price >= thr) {
       matched = true;
       detail = `${sym} @ ${fmtPrice(price)} >= ${fmtPrice(thr)}`;
-    } else if (a.condition_type === "price_below" && price != null && Number.isFinite(thr) && price <= thr) {
+    } else if (a.condition_type === "price_below" && price != null && hasThr && price <= thr) {
       matched = true;
       detail = `${sym} @ ${fmtPrice(price)} <= ${fmtPrice(thr)}`;
-    } else if (a.condition_type === "pe_below" && pe != null && Number.isFinite(thr) && pe > 0 && pe <= thr) {
+    } else if (a.condition_type === "pe_below" && pe != null && hasThr && pe > 0 && pe <= thr) {
       matched = true;
       detail = `${sym} Fwd P/E ${pe.toFixed(1)}x <= ${thr.toFixed(1)}x`;
-    } else if (a.condition_type === "rsi_below" && rsi != null && Number.isFinite(thr) && rsi <= thr) {
+    } else if (a.condition_type === "rsi_below" && rsi != null && hasThr && rsi <= thr) {
       matched = true;
       detail = `${sym} RSI(14) ${rsi.toFixed(1)} <= ${thr.toFixed(0)}`;
-    } else if (a.condition_type === "rsi_above" && rsi != null && Number.isFinite(thr) && rsi >= thr) {
+    } else if (a.condition_type === "rsi_above" && rsi != null && hasThr && rsi >= thr) {
       matched = true;
       detail = `${sym} RSI(14) ${rsi.toFixed(1)} >= ${thr.toFixed(0)}`;
     } else if (a.condition_type === "resistance_break" && srCode === "PRIOR_RESISTANCE_BROKEN") {
@@ -151,6 +161,7 @@ export function evaluateActivePriceAlerts() {
   if (!hits.length) {
     banner.hidden = true;
     banner.innerHTML = "";
+    updateShellStickyOffset();
     return hits;
   }
 
@@ -174,10 +185,18 @@ export function evaluateActivePriceAlerts() {
   banner.querySelector("#btn-alert-banner-manage")?.addEventListener("click", () => {
     navigateTo("workspace");
   });
-  banner.querySelector("#btn-alert-banner-dismiss")?.addEventListener("click", () => {
+  banner.querySelector("#btn-alert-banner-dismiss")?.addEventListener("click", async () => {
     first.alert.is_active = false;
     first.alert.triggered_at = new Date().toISOString();
     saveJsonStorage("oxide_price_alerts_v6", state.priceAlerts);
+    if (state.sb && state.user && first.alert.id) {
+      try {
+        await state.sb
+          .from("price_alerts")
+          .update({ is_active: false, triggered_at: first.alert.triggered_at })
+          .eq("id", first.alert.id);
+      } catch (_) {}
+    }
     notifyStore("alerts");
     evaluateActivePriceAlerts();
   });
@@ -186,6 +205,7 @@ export function evaluateActivePriceAlerts() {
 }
 
 function updateShellStickyOffset() {
+  if (typeof document === "undefined") return;
   const topbar = document.querySelector(".topbar");
   const wl = $("global-watchlist-strip");
   const banner = $("synthetic-data-banner");
@@ -264,10 +284,48 @@ export function toggleWatchlistPin(symbol) {
   return true;
 }
 
+export function syncPortfolioCountBadges(pulse = false) {
+  const count = Array.isArray(state.portfolioSymbols) ? state.portfolioSymbols.length : 0;
+  for (const id of ["nav-portfolio-count", "mb-portfolio-count"]) {
+    const el = $(id);
+    if (!el) continue;
+    if (count > 0) {
+      el.hidden = false;
+      el.textContent = String(count);
+      if (pulse && el.classList) {
+        el.classList.remove("badge-pop");
+        void el.offsetWidth;
+        el.classList.add("badge-pop");
+      }
+    } else {
+      el.hidden = true;
+      el.textContent = "";
+    }
+  }
+}
+
+/**
+ * Replace the whole Portfolio Studio basket (presets, saved baskets, holdings import,
+ * tag removal) while keeping persistence, nav count badges and subscribers in sync.
+ */
+export function setPortfolioSymbols(symbols, { pulse = true } = {}) {
+  const clean = Array.from(
+    new Set((symbols || []).map((s) => String(s || "").trim().toUpperCase()).filter(Boolean))
+  ).slice(0, 10);
+  state.portfolioSymbols = clean;
+  state.portfolioReport = null;
+  state.portfolioDisciplineVerdicts = null;
+  saveJsonStorage("oxide_portfolio_symbols_v1", state.portfolioSymbols);
+  syncPortfolioCountBadges(pulse);
+  notifyStore("portfolio_symbols");
+  return clean;
+}
+
 export function addSymbolToPortfolio(symbol) {
   const clean = String(symbol || "").trim().toUpperCase();
   if (!clean) return { status: "invalid", evicted: null };
   if (state.portfolioSymbols.includes(clean)) {
+    syncPortfolioCountBadges(false);
     return { status: "duplicate", evicted: null };
   }
   let evicted = null;
@@ -275,6 +333,10 @@ export function addSymbolToPortfolio(symbol) {
     evicted = state.portfolioSymbols.shift();
   }
   state.portfolioSymbols.push(clean);
+  state.portfolioReport = null;
+  state.portfolioDisciplineVerdicts = null;
+  saveJsonStorage("oxide_portfolio_symbols_v1", state.portfolioSymbols);
+  syncPortfolioCountBadges(true);
   notifyStore("portfolio_symbols");
   return { status: evicted ? "evicted" : "added", evicted };
 }
@@ -308,6 +370,7 @@ export function initShellChrome({ openCommandModal }) {
   renderAuthHeaderBadge();
   if (state.symbol) recordRecentSymbol(state.symbol);
   syncActiveSecurityChrome();
+  syncPortfolioCountBadges(false);
   updateHeaderBrokerPill();
   updateShellStickyOffset();
 
@@ -367,10 +430,16 @@ export function initShellChrome({ openCommandModal }) {
     state.quantLabExpanded = !state.quantLabExpanded;
     if (state.quantLabExpanded) {
       state.experienceMode = "quant";
-      showToast("Quant Lab tabs unlocked — Terminal, Walk-Forward, Paper Broker & Audit");
+      showToast("Quant Lab tabs unlocked — Terminal, Walk-Forward, Paper Broker & Audit", {
+        tone: "success",
+      });
+      if (window.innerWidth <= 768) {
+        $("primary-hub-nav")?.classList.remove("mobile-open");
+        setMobileMoreSheetOpen(true);
+      }
     } else {
       state.experienceMode = "advanced";
-      showToast("Quant Lab tabs hidden — click Quant Lab anytime to reopen");
+      showToast("Quant Lab tabs hidden — click Quant Lab anytime to reopen", { tone: "info" });
     }
     syncExperienceModeChrome();
     notifyStore("experience_mode");
@@ -383,10 +452,16 @@ export function initShellChrome({ openCommandModal }) {
   $("btn-open-command")?.addEventListener("click", () => openCommandModal("primary"));
   $("btn-watchlist-manage")?.addEventListener("click", () => openCommandModal("primary"));
 
-  $("btn-open-guide")?.addEventListener("click", () => $("guide-modal")?.classList.add("open"));
-  $("btn-close-guide")?.addEventListener("click", () => $("guide-modal")?.classList.remove("open"));
+  const setGuideModalOpen = (open) => {
+    const gm = $("guide-modal");
+    if (!gm) return;
+    gm.classList.toggle("open", open);
+    gm.setAttribute("aria-hidden", String(!open));
+  };
+  $("btn-open-guide")?.addEventListener("click", () => setGuideModalOpen(true));
+  $("btn-close-guide")?.addEventListener("click", () => setGuideModalOpen(false));
   $("guide-modal")?.addEventListener("click", (e) => {
-    if (e.target === $("guide-modal")) $("guide-modal").classList.remove("open");
+    if (e.target === $("guide-modal")) setGuideModalOpen(false);
   });
 
   // Warm background market pulse + live watchlist quote badges (1-2 subrequests, non-blocking)
@@ -419,6 +494,8 @@ export function initShellChrome({ openCommandModal }) {
       }
     } else if (topic === "alerts") {
       evaluateActivePriceAlerts();
+    } else if (topic === "portfolio_symbols") {
+      syncPortfolioCountBadges(false);
     }
     if (topic === "dossier" && state.investorDossier) {
       syncSyntheticWarningBanner(state.investorDossier.data_source);

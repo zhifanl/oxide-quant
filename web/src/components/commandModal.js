@@ -3,6 +3,25 @@ import { saveJsonStorage, state, subscribeStore } from "../store.js";
 import { renderTickerIconHtml } from "../utils/entityIcons.js";
 import { $, escapeHtml, showToast } from "../utils/format.js";
 import { addSymbolToPortfolio, selectPrimarySymbol, toggleWatchlistPin } from "./shell.js";
+import { navigateTo } from "../router.js";
+
+function toastPortfolioAddResult(symbol, res) {
+  if (!res || res.status === "invalid") return;
+  const msg =
+    res.status === "duplicate"
+      ? `${symbol} is already in Portfolio Studio`
+      : res.status === "evicted"
+      ? `Added ${symbol} to Portfolio Studio (replaced ${res.evicted})`
+      : `Added ${symbol} to Portfolio Studio`;
+  showToast(msg, {
+    tone: res.status === "duplicate" ? "info" : "success",
+    actionLabel: "View Portfolio",
+    onAction: () => {
+      state.portfolioActiveSubtab = "optimizer";
+      navigateTo("portfolio");
+    },
+  });
+}
 
 let lastFocusedTrigger = null;
 let kbIndex = 0;
@@ -178,8 +197,7 @@ export function renderCommandResults() {
         chip.addEventListener("click", async (ev) => {
           closeCommandModal();
           if (ev.shiftKey || state.commandTarget === "portfolio") {
-            addSymbolToPortfolio(sym);
-            showToast(`${sym} added to Portfolio Studio basket`);
+            toastPortfolioAddResult(sym, addSymbolToPortfolio(sym));
           } else {
             await selectPrimarySymbol(sym);
           }
@@ -280,14 +298,7 @@ export function renderCommandResults() {
     row.addEventListener("click", async (ev) => {
       closeCommandModal();
       if (ev.shiftKey || state.commandTarget === "portfolio") {
-        const res = addSymbolToPortfolio(inst.symbol);
-        showToast(
-          res.status === "duplicate"
-            ? `${inst.symbol} is already in your Portfolio basket`
-            : res.status === "evicted"
-            ? `Added ${inst.symbol} to Portfolio basket (replaced ${res.evicted} at 10-asset cap)`
-            : `${inst.symbol} added to Portfolio Studio basket`
-        );
+        toastPortfolioAddResult(inst.symbol, addSymbolToPortfolio(inst.symbol));
       } else {
         await selectPrimarySymbol(inst.symbol);
       }
@@ -313,7 +324,13 @@ export function initCommandModal() {
       openCommandModal("primary");
     } else if (e.key === "Escape") {
       closeCommandModal();
-      $("guide-modal")?.classList.remove("open");
+      const guide = $("guide-modal");
+      if (guide) {
+        guide.classList.remove("open");
+        guide.setAttribute("aria-hidden", "true");
+      }
+      const sheet = $("mobile-more-sheet");
+      if (sheet && !sheet.hidden) $("btn-close-mobile-sheet")?.click();
     }
   });
 
@@ -359,14 +376,7 @@ export function initCommandModal() {
       if (!chosen) return;
       closeCommandModal();
       if (e.shiftKey || state.commandTarget === "portfolio") {
-        const res = addSymbolToPortfolio(chosen);
-        showToast(
-          res.status === "duplicate"
-            ? `${chosen} is already in your Portfolio basket`
-            : res.status === "evicted"
-            ? `Added ${chosen} to Portfolio basket (replaced ${res.evicted})`
-            : `${chosen} added to Portfolio Studio basket`
-        );
+        toastPortfolioAddResult(chosen, addSymbolToPortfolio(chosen));
       } else {
         await selectPrimarySymbol(chosen);
       }
@@ -375,10 +385,17 @@ export function initCommandModal() {
 
   $("btn-cmd-use-typed")?.addEventListener("click", async () => {
     const typed = ($("cmd-search-input")?.value || "").trim().toUpperCase();
-    if (!typed) return;
+    if (!typed) {
+      showToast("Enter a ticker symbol first (e.g. NVDA, SPY, BTC-USD)", { tone: "warn" });
+      $("cmd-search-input")?.focus();
+      return;
+    }
     closeCommandModal();
-    if (state.commandTarget === "portfolio") addSymbolToPortfolio(typed);
-    else await selectPrimarySymbol(typed);
+    if (state.commandTarget === "portfolio") {
+      toastPortfolioAddResult(typed, addSymbolToPortfolio(typed));
+    } else {
+      await selectPrimarySymbol(typed);
+    }
   });
 
   document.querySelectorAll("#cmd-universe-tabs .filter-pill").forEach((pill) => {
@@ -393,7 +410,10 @@ export function initCommandModal() {
   });
 
   subscribeStore((topic) => {
-    if (topic === "watchlist" && $("command-modal")?.classList.contains("open")) {
+    if (
+      (topic === "watchlist" || topic === "catalog" || topic === "universe" || topic === "portfolio_symbols") &&
+      $("command-modal")?.classList.contains("open")
+    ) {
       renderCommandResults();
     }
   });

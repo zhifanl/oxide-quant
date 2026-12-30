@@ -3,7 +3,7 @@ import { buildRouteHref } from "../router.js";
 import { getLwc, tvThemeOptions } from "../charts/theme.js";
 import { mountAiBriefCard } from "../components/aiBriefCard.js";
 import { openCommandModal } from "../components/commandModal.js";
-import { addSymbolToPortfolio } from "../components/shell.js";
+import { addSymbolToPortfolio, setPortfolioSymbols } from "../components/shell.js";
 import {
   deletePortfolioLot,
   persistPortfolioLot,
@@ -755,10 +755,12 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       btn.textContent = p.label;
       btn.title = p.syms.join(", ");
       btn.addEventListener("click", async () => {
-        state.portfolioSymbols = [...p.syms];
+        setPortfolioSymbols(p.syms);
         renderPresets();
         renderBasketTags();
+        renderCustomWeightInputs();
         syncSummaryBar();
+        showToast(`Loaded ${p.label} basket (${p.syms.length} tickers)`, { tone: "success" });
         await runSolver();
       });
       wrap.appendChild(btn);
@@ -780,13 +782,18 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       `;
       tag.querySelector(".basket-remove").addEventListener("click", async () => {
         if (state.portfolioSymbols.length <= 2) {
-          showToast("Keep at least 2 securities in the portfolio solver");
+          showToast("Keep at least 2 securities in the portfolio solver", { tone: "warn" });
           return;
         }
-        state.portfolioSymbols = state.portfolioSymbols.filter((s) => s !== sym);
+        setPortfolioSymbols(
+          state.portfolioSymbols.filter((s) => s !== sym),
+          { pulse: false }
+        );
         renderPresets();
         renderBasketTags();
+        renderCustomWeightInputs();
         syncSummaryBar();
+        showToast(`Removed ${sym} from Portfolio Studio`, { tone: "info" });
         await runSolver();
       });
       wrap.appendChild(tag);
@@ -1259,10 +1266,17 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             <td class="num-col mono-val">${fmtPrice(Number(lot.cost_basis_per_share))}</td>
             <td><button type="button" class="icon-btn xs btn-del-lot" title="Delete lot"><svg class="icon-13"><use href="#ic-trash"></use></svg></button></td>
           `;
-          tr.querySelector(".btn-del-lot").addEventListener("click", async () => {
-            await deletePortfolioLot(lot.id);
-            showToast(`Removed ${lot.symbol} tax lot`);
-            await refreshHoldingsView();
+          tr.querySelector(".btn-del-lot").addEventListener("click", async (ev) => {
+            const delBtn = ev.currentTarget;
+            if (delBtn) delBtn.disabled = true;
+            try {
+              await deletePortfolioLot(lot.id);
+              showToast(`Removed ${lot.symbol} tax lot`, { tone: "info" });
+              await refreshHoldingsView();
+            } catch (err) {
+              if (delBtn) delBtn.disabled = false;
+              showToast(`Could not remove lot: ${err?.message || err}`, { tone: "error" });
+            }
           });
           lotsTbody.appendChild(tr);
         }
@@ -1342,22 +1356,36 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     }
   }
 
-  async function runSolver() {
-    if (state.portfolioSymbols.length < 2) return;
+  async function runSolver(showFeedback = false) {
+    if (state.portfolioSymbols.length < 2) {
+      if (showFeedback) showToast("Select at least 2 tickers to run the portfolio solver", { tone: "warn" });
+      return;
+    }
+    if (showFeedback && activeTab() !== "optimizer") {
+      switchSubtab("optimizer");
+    }
     const btn = $("btn-run-portfolio");
+    const lbl = btn?.querySelector("span");
     if (btn) btn.disabled = true;
+    if (lbl) lbl.textContent = "Solving...";
     try {
       const [rep] = await Promise.all([
         executePortfolio(),
         fetchWatchlistQuotes(state.portfolioSymbols, false).catch(() => []),
       ]);
-      if (rep) renderReport(rep);
+      if (rep) {
+        renderReport(rep);
+        if (showFeedback) {
+          showToast(`Updated portfolio solver (${state.portfolioSymbols.length} assets)`, { tone: "success" });
+        }
+      }
     } catch (err) {
       if ($("port-kpi-ret")) $("port-kpi-ret").textContent = "Error";
       if ($("port-kpi-eq")) $("port-kpi-eq").textContent = String(err.message || err);
-      showToast(`Portfolio solver error: ${err?.message || err}`);
+      showToast(`Portfolio solver error: ${err?.message || err}`, { tone: "error" });
     } finally {
       if (btn) btn.disabled = false;
+      if (lbl) lbl.textContent = "Run Solver";
     }
   }
 
@@ -1499,8 +1527,27 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         }
       }
 
-      $("btn-run-portfolio").addEventListener("click", runSolver);
-      $("btn-save-portfolio-cloud").addEventListener("click", savePortfolioSnapshot);
+      $("btn-run-portfolio").addEventListener("click", () => runSolver(true));
+      $("btn-save-portfolio-cloud").addEventListener("click", async () => {
+        const btn = $("btn-save-portfolio-cloud");
+        const lbl = btn?.querySelector("span");
+        if (btn) btn.disabled = true;
+        if (lbl) lbl.textContent = "Saving...";
+        let ok = false;
+        try {
+          ok = Boolean(await savePortfolioSnapshot());
+        } catch (err) {
+          showToast(`Save error: ${err?.message || err}`, { tone: "error" });
+        } finally {
+          if (btn) btn.disabled = false;
+          if (lbl) lbl.textContent = ok ? "Saved" : "Save Portfolio";
+          if (ok) {
+            setTimeout(() => {
+              if (lbl) lbl.textContent = "Save Portfolio";
+            }, 1800);
+          }
+        }
+      });
       $("btn-port-audit-masters").addEventListener("click", async () => {
         switchSubtab("optimizer");
         await runStyleCheck(true);
@@ -1516,11 +1563,16 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
       const handleManualAdd = () => {
         const val = ($("input-portfolio-add")?.value || "").trim().toUpperCase();
-        if (!val) return;
+        if (!val) {
+          showToast("Enter a ticker symbol first (e.g. NVDA, SPY, BTC-USD)", { tone: "warn" });
+          $("input-portfolio-add")?.focus();
+          return;
+        }
         $("input-portfolio-add").value = "";
         const res = addSymbolToPortfolio(val);
-        if (res.status === "duplicate") showToast(`${val} is already in the portfolio basket`);
-        else if (res.status === "evicted") showToast(`Added ${val} (replaced ${res.evicted})`);
+        if (res.status === "duplicate") showToast(`${val} is already in the portfolio basket`, { tone: "info" });
+        else if (res.status === "evicted") showToast(`Added ${val} to Portfolio Studio (replaced ${res.evicted})`, { tone: "success" });
+        else if (res.status === "added") showToast(`Added ${val} to Portfolio Studio`, { tone: "success" });
       };
       $("btn-portfolio-add-sym").addEventListener("click", handleManualAdd);
       $("input-portfolio-add").addEventListener("keydown", (e) => {
@@ -1609,7 +1661,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           return;
         }
         const top = agg.positions.slice(0, 10);
-        state.portfolioSymbols = top.map((p) => p.symbol);
+        setPortfolioSymbols(top.map((p) => p.symbol));
         state.portfolioMode = "custom_weights";
         const cw = {};
         for (const p of top) cw[p.symbol] = Number(p.weightPct.toFixed(1));

@@ -105,6 +105,7 @@ const {
   plainSignalLabel,
   posAlpha,
   posHex,
+  registerToastTranslator,
   safeHttpUrl,
   showToast,
 } = formatMod;
@@ -141,6 +142,8 @@ function createMinimalDom() {
     const set = new Set(initial);
     return {
       contains: (c) => set.has(c),
+      add: (c) => set.add(c),
+      remove: (c) => set.delete(c),
       toggle: (c, force) => {
         if (force === undefined) {
           if (set.has(c)) set.delete(c);
@@ -194,7 +197,18 @@ function createMinimalDom() {
   const toggleBtn = makeEl("BUTTON");
   toggleBtn.querySelectorAll = (sel) => (sel === "[data-lang-opt]" ? [optEn, optZh] : []);
 
-  const toastEl = { textContent: "", hidden: true };
+  const toastEl = {
+    textContent: "",
+    hidden: true,
+    dataset: {},
+    classList: makeClassList(),
+    children: [],
+    offsetWidth: 100,
+    replaceChildren(...nodes) {
+      this.children = nodes;
+      this.textContent = nodes.map((n) => n.textContent || "").join(" ").trim();
+    },
+  };
   let clickedDownload = null;
 
   const body = {
@@ -462,15 +476,49 @@ test("format helpers cover palette modes, formatters, time/date, symbols, grades
   try {
     showToast("First notice");
     assert.equal(dom.toastEl.textContent, "First notice");
+    assert.equal(dom.toastEl.dataset.tone, "info");
     assert.equal(dom.toastEl.hidden, false);
-    showToast("Second notice");
+    assert.equal(dom.toastEl.classList.contains("toast-pop"), true);
+
+    // Rich toast with translator, auto-tone inference, inline CTA button, and tap-to-dismiss
+    registerToastTranslator((s) => (s === "View Portfolio" ? "查看组合" : `ZH:${s}`));
+    let ctaClicked = 0;
+    showToast("Added NVDA to Portfolio Studio", {
+      actionLabel: "View Portfolio",
+      onAction: () => {
+        ctaClicked += 1;
+      },
+    });
+    assert.equal(dom.toastEl.dataset.tone, "success");
     assert.equal(scheduled[0].cleared, true);
-    scheduled[1].fn();
+    assert.equal(dom.toastEl.children.length, 3);
+    assert.equal(dom.toastEl.children[1].textContent, "ZH:Added NVDA to Portfolio Studio");
+    assert.equal(dom.toastEl.children[2].textContent, "查看组合");
+    dom.toastEl.children[2].click();
+    assert.equal(ctaClicked, 1);
     assert.equal(dom.toastEl.hidden, true);
+
+    // Warn auto-tone & tap-to-dismiss onclick
+    registerToastTranslator(null);
+    showToast("Invalid threshold value", { duration: 1500 });
+    assert.equal(dom.toastEl.dataset.tone, "warn");
+    assert.equal(dom.toastEl.hidden, false);
+    dom.toastEl.onclick();
+    assert.equal(dom.toastEl.hidden, true);
+
+    // Fallback path when element has no replaceChildren (minimal DOM stub)
+    const plainToast = { textContent: "", hidden: true };
+    globalThis.document = { ...dom.doc, getElementById: (id) => (id === "app-toast" ? plainToast : null) };
+    showToast("Second notice", { actionLabel: "Open", onAction: () => {} });
+    assert.equal(plainToast.textContent, "Second notice");
+    scheduled[scheduled.length - 1].fn();
+    assert.equal(plainToast.hidden, true);
+
     // No-op when toast element absent
     globalThis.document = { ...dom.doc, getElementById: () => null };
     showToast("Ignored");
   } finally {
+    registerToastTranslator(null);
     globalThis.setTimeout = origST;
     globalThis.clearTimeout = origCT;
   }
@@ -548,6 +596,38 @@ test("i18n translates exact phrases, dynamic callback patterns, t(), and lossles
   assert.equal(translatePhrase("Day Range"), "日内区间");
   assert.equal(translatePhrase("NVDA"), "NVDA");
   assert.equal(translatePhrase("BRK.B"), "BRK.B");
+
+  // Quick Alert drawer condition labels, saved-alert toasts, and mobile action feedback toasts
+  assert.equal(
+    translatePhrase("Alert saved: NVDA · Price Drops Below $120.00"),
+    "已保存预警：NVDA · 价格跌破 $120.00"
+  );
+  assert.equal(translatePhrase("Alert saved: NVDA · 20D Resistance Breakout"), "已保存预警：NVDA · 突破 20 日阻力位");
+  assert.equal(translatePhrase("Alert saved: NVDA · Custom Rule"), "已保存预警：NVDA · Custom Rule");
+  assert.equal(translatePhrase("RSI(14) Below 30"), "RSI(14) 低于 30");
+  assert.equal(translatePhrase("Forward P/E Below 22.0x · cheap"), "远期市盈率低于 22.0x · cheap");
+  assert.equal(translatePhrase("20D Support Breakdown"), "跌破 20 日支撑位");
+  assert.equal(translatePhrase("Removed NVDA thesis note"), "已删除 NVDA 的投资逻辑笔记");
+  assert.equal(translatePhrase("Removed NVDA from Portfolio Studio"), "已将 NVDA 移出组合工作室");
+  assert.equal(translatePhrase("Removed NVDA tax lot"), "已删除 NVDA 的持仓批次");
+  assert.equal(translatePhrase("Removed NVDA execution"), "已删除 NVDA 的成交记录");
+  assert.equal(translatePhrase("Loaded Account basket (4 tickers)"), "已载入 账户 组合（4 只标的）");
+  assert.equal(translatePhrase("Opened Core Growth in Portfolio Studio"), "已在组合工作室打开 Core Growth");
+  assert.equal(translatePhrase("Exported 42 screened rows to CSV"), "已导出 42 行筛选结果至 CSV");
+  assert.equal(translatePhrase("AI filter error: timeout"), "AI 筛选出错：timeout");
+  assert.equal(translatePhrase("Could not save alert: offline"), "预警保存失败：offline");
+  assert.equal(translatePhrase("Could not remove alert: offline"), "预警移除失败：offline");
+  assert.equal(translatePhrase("Could not remove lot: offline"), "持仓批次删除失败：offline");
+  assert.equal(translatePhrase("Could not remove execution: offline"), "成交记录删除失败：offline");
+  assert.equal(translatePhrase("Could not update emotion tag: offline"), "情绪标签更新失败：offline");
+  assert.equal(translatePhrase("Delete failed: denied"), "删除失败：denied");
+  assert.equal(translatePhrase("Save error: denied"), "保存失败：denied");
+  assert.equal(
+    translatePhrase("Analyst consensus target not available yet for NVDA"),
+    "NVDA 的分析师一致目标价暂未就绪"
+  );
+  assert.equal(translatePhrase("Removing..."), "移除中...");
+  assert.equal(translatePhrase("Updated portfolio solver (8 assets)"), "已完成 8 个资产的组合优化求解");
 
   // Exercise all dynamic callback patterns in ZH_PATTERNS
   assert.equal(translatePhrase("HEALTHY · 88"), "健康 · 88");

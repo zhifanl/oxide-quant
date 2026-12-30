@@ -174,7 +174,8 @@ export const state = {
   edgeCostGuard: null,
   turnstileSitekey: null,
   lastIntelCacheStatus: null,
-  lang: safeGetStorage("oxide_lang_v6", "en") === "zh" ? "zh" : "en",
+  lang:
+    safeGetStorage("oxide_lang_v63", safeGetStorage("oxide_lang_v6", "en")) === "zh" ? "zh" : "en",
 
   brokerDeskId: getOrCreateDeskId(),
   brokerWs: null,
@@ -361,7 +362,7 @@ export const state = {
   disciplineMatchLimit: 15,
   disciplineMatchPage: 0,
 
-  portfolioSymbols: [],
+  portfolioSymbols: loadJsonStorage("oxide_portfolio_symbols_v1", []),
   portfolioMode: "inverse_volatility",
   portfolioCadence: "monthly",
   portfolioCustomWeights: loadJsonStorage("oxide_custom_weights_v1", {}),

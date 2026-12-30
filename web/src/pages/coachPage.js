@@ -638,12 +638,24 @@ export function createPageController({ navigateTo }) {
         </td>
       `;
       tr.querySelector(".emo-select").addEventListener("change", async (e) => {
-        await updateSyncedTradeEmotion(f.id, e.target.value);
-        await runFullAnalysis({ silent: true });
+        try {
+          await updateSyncedTradeEmotion(f.id, e.target.value);
+          await runFullAnalysis({ silent: true });
+        } catch (err) {
+          showToast(`Could not update emotion tag: ${err?.message || err}`, { tone: "error" });
+        }
       });
-      tr.querySelector(".btn-del-fill").addEventListener("click", async () => {
-        await deleteSyncedTrade(f.id);
-        await runFullAnalysis({ silent: true });
+      tr.querySelector(".btn-del-fill").addEventListener("click", async (ev) => {
+        const delBtn = ev.currentTarget;
+        if (delBtn) delBtn.disabled = true;
+        try {
+          await deleteSyncedTrade(f.id);
+          showToast(`Removed ${f.symbol} execution`, { tone: "info" });
+          await runFullAnalysis({ silent: true });
+        } catch (err) {
+          if (delBtn) delBtn.disabled = false;
+          showToast(`Could not remove execution: ${err?.message || err}`, { tone: "error" });
+        }
       });
       tbody.appendChild(tr);
     }

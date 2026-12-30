@@ -265,7 +265,7 @@ export function createPageController({ navigateTo }) {
                     <th>20D Trend</th>
                     <th class="num-col">Fwd P/E</th>
                     <th class="num-col">Yield</th>
-                    <th>Action</th>
+                    <th class="sticky-action-col">Action</th>
                   </tr>
                 </thead>
                 <tbody id="home-wl-tbody">
@@ -547,6 +547,7 @@ export function createPageController({ navigateTo }) {
           }
           prevWlPrices.set(sym, curPx);
         }
+        const inBasket = state.portfolioSymbols.includes(sym);
         const tr = document.createElement("tr");
         tr.innerHTML = `
           <td class="mono-val sticky-sym-col" style="font-weight:700"><span class="entity-cell">${renderTickerIconHtml(sym, { size: 24, meta })}<span>${escapeHtml(sym)}</span></span></td>
@@ -568,10 +569,12 @@ export function createPageController({ navigateTo }) {
           <td class="num-col">${
             q?.dividend_yield_pct != null ? `${q.dividend_yield_pct.toFixed(2)}%` : "—"
           }</td>
-          <td>
+          <td class="sticky-action-col">
             <div class="saved-wl-actions">
               <button type="button" class="btn-tonal xs btn-home-open">Dossier</button>
-              <button type="button" class="btn-outline xs btn-home-add-port">+ Basket</button>
+              <button type="button" class="${inBasket ? "btn-tonal is-added" : "btn-outline"} xs btn-home-add-port">${
+          inBasket ? "In Basket" : "+ Basket"
+        }</button>
             </div>
           </td>
         `;
@@ -582,11 +585,24 @@ export function createPageController({ navigateTo }) {
         });
         tr.querySelector(".btn-home-add-port").addEventListener("click", (ev) => {
           ev.stopPropagation();
+          const btn = ev.currentTarget;
           const res = addSymbolToPortfolio(sym);
-          if (res.status === "duplicate") showToast(`${sym} is already in Portfolio Studio`);
+          if (btn) {
+            btn.classList.remove("btn-outline");
+            btn.classList.add("btn-tonal", "is-added");
+            btn.textContent = "In Basket";
+          }
+          const openOpts = {
+            actionLabel: "View Portfolio",
+            onAction: () => {
+              state.portfolioActiveSubtab = "optimizer";
+              navigateTo("portfolio");
+            },
+          };
+          if (res.status === "duplicate") showToast(`${sym} is already in Portfolio Studio`, { tone: "info", ...openOpts });
           else if (res.status === "evicted")
-            showToast(`Added ${sym} to Portfolio Studio (replaced ${res.evicted})`);
-          else if (res.status === "added") showToast(`Added ${sym} to Portfolio Studio`);
+            showToast(`Added ${sym} to Portfolio Studio (replaced ${res.evicted})`, { tone: "success", ...openOpts });
+          else if (res.status === "added") showToast(`Added ${sym} to Portfolio Studio`, { tone: "success", ...openOpts });
         });
         tbody.appendChild(tr);
       }
@@ -934,7 +950,12 @@ export function createPageController({ navigateTo }) {
           syncHomeLivePill(state.marketStatus || state.marketPulse?.market_status, false);
           scheduleWatchlistTick();
         }
-        if (topic === "watchlist" || topic === "watchlist_quotes" || topic === "portfolio_lots") {
+        if (
+          topic === "watchlist" ||
+          topic === "watchlist_quotes" ||
+          topic === "portfolio_lots" ||
+          topic === "portfolio_symbols"
+        ) {
           renderWatchlistAndCatalysts();
           syncHomeLivePill(state.marketStatus, true);
         }

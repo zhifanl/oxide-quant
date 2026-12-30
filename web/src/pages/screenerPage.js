@@ -280,6 +280,7 @@ export function createPageController({ navigateTo }) {
       const meta = getInstrumentMeta(r.symbol);
       const tierPrefix = meta?.market_tier ? `${meta.market_tier} · ` : "";
       const pinned = state.watchlist.includes(r.symbol);
+      const inBasket = state.portfolioSymbols.includes(r.symbol);
       const roeOrYield =
         r.roe_pct != null
           ? `ROE ${r.roe_pct.toFixed(1)}%`
@@ -309,14 +310,21 @@ export function createPageController({ navigateTo }) {
         <td class="col-tech">${escapeHtml(r.regime_label)}</td>
         <td><span class="badge ${badgeCls}">${escapeHtml(r.signal_badge)}</span></td>
         <td class="num-col ${r.composite_alpha_score >= 0 ? "positive" : "negative"}" style="font-weight:700">${r.composite_alpha_score >= 0 ? "+" : ""}${r.composite_alpha_score.toFixed(1)}</td>
-        <td>
+        <td class="sticky-action-col">
           <div class="saved-wl-actions">
             <button type="button" class="btn-tonal xs btn-scr-open">${primaryTargetLabel}</button>
             <button type="button" class="btn-outline xs btn-scr-pin" title="${pinned ? "Pinned in Watchlist" : "Pin to Watchlist"}">${pinned ? "Pinned" : "Pin"}</button>
-            <button type="button" class="btn-outline xs btn-scr-port">+ Basket</button>
+            <button type="button" class="${inBasket ? "btn-tonal is-added" : "btn-outline"} xs btn-scr-port">${
+        inBasket ? "In Basket" : "+ Basket"
+      }</button>
           </div>
         </td>
       `;
+      tr.classList.add("scr-row-tappable");
+      tr.addEventListener("click", (ev) => {
+        if (ev.target.closest("button, a, input, select")) return;
+        navigateTo(state.experienceMode === "quant" ? "terminal" : "investor", { symbol: r.symbol });
+      });
       tr.querySelector(".btn-scr-open").addEventListener("click", () =>
         navigateTo(state.experienceMode === "quant" ? "terminal" : "investor", { symbol: r.symbol })
       );
@@ -324,14 +332,30 @@ export function createPageController({ navigateTo }) {
         toggleWatchlistPin(r.symbol);
         renderReport();
       });
-      tr.querySelector(".btn-scr-port").addEventListener("click", () => {
+      tr.querySelector(".btn-scr-port").addEventListener("click", (ev) => {
+        const btn = ev.currentTarget;
         const res = addSymbolToPortfolio(r.symbol);
+        if (btn) {
+          btn.classList.remove("btn-outline");
+          btn.classList.add("btn-tonal", "is-added");
+          btn.textContent = "In Basket";
+        }
+        const openOpts = {
+          actionLabel: "View Portfolio",
+          onAction: () => {
+            state.portfolioActiveSubtab = "optimizer";
+            navigateTo("portfolio");
+          },
+        };
         if (res.status === "duplicate") {
-          showToast(`${r.symbol} is already in Portfolio Studio`);
+          showToast(`${r.symbol} is already in Portfolio Studio`, { tone: "info", ...openOpts });
         } else if (res.status === "evicted") {
-          showToast(`Added ${r.symbol} to Portfolio Studio (replaced ${res.evicted})`);
+          showToast(`Added ${r.symbol} to Portfolio Studio (replaced ${res.evicted})`, {
+            tone: "success",
+            ...openOpts,
+          });
         } else if (res.status === "added") {
-          showToast(`Added ${r.symbol} to Portfolio Studio`);
+          showToast(`Added ${r.symbol} to Portfolio Studio`, { tone: "success", ...openOpts });
         }
       });
       tbody.appendChild(tr);
@@ -376,6 +400,7 @@ export function createPageController({ navigateTo }) {
       "text/csv;charset=utf-8",
       lines.join("\n")
     );
+    showToast(`Exported ${lastFilteredRows.length} screened rows to CSV`, { tone: "success" });
   }
 
   return {
@@ -507,7 +532,7 @@ export function createPageController({ navigateTo }) {
                     <th class="col-tech">Regime</th>
                     <th>Signal State</th>
                     <th class="num-col sortable-col" data-scol="composite_alpha_score" data-label="Alpha Score">Alpha Score ↓</th>
-                    <th>Actions</th>
+                    <th class="sticky-action-col">Actions</th>
                   </tr>
                 </thead>
                 <tbody id="screener-tbody"><tr><td colspan="17" class="empty-cell">Scanning cross-asset factor universe...</td></tr></tbody>
@@ -571,7 +596,9 @@ export function createPageController({ navigateTo }) {
             sortDir = activeAiFilters.sort_dir === "asc" ? "asc" : "desc";
           }
           renderReport();
-          showToast(parsed.summary || "Applied AI screener rules");
+          showToast(parsed.summary || "Applied AI screener rules", { tone: "success" });
+        } catch (err) {
+          showToast(`AI filter error: ${err?.message || err}`, { tone: "warn" });
         } finally {
           if (btn) btn.disabled = false;
         }
@@ -686,7 +713,7 @@ export function createPageController({ navigateTo }) {
 
       unsubStore = subscribeStore((topic) => {
         if (topic === "screener_progress" || topic === "screener_loading") renderProgressBanner();
-        if (topic === "screener" || topic === "watchlist") renderReport();
+        if (topic === "screener" || topic === "watchlist" || topic === "portfolio_symbols") renderReport();
       });
 
       renderProgressBanner();

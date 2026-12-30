@@ -7,15 +7,75 @@ export const MONTH_NAMES = [
   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-export function showToast(msg) {
+let toastTranslator = null;
+
+export function registerToastTranslator(fn) {
+  toastTranslator = typeof fn === "function" ? fn : null;
+}
+
+export function showToast(msg, opts = {}) {
   const el = $("app-toast");
   if (!el) return;
-  el.textContent = msg;
+  const rawMsg = String(msg || "");
+  const translated = toastTranslator ? toastTranslator(rawMsg) : rawMsg;
+  const tone =
+    opts?.tone ||
+    (/error|failed|invalid|cannot|unable|blocked|not available|below/i.test(rawMsg)
+      ? "warn"
+      : /added|saved|pinned|set|synced|exported|recorded|copied|activated|updated|loaded/i.test(
+          rawMsg
+        )
+      ? "success"
+      : "info");
+  const actionLabel = opts?.actionLabel
+    ? toastTranslator
+      ? toastTranslator(String(opts.actionLabel))
+      : String(opts.actionLabel)
+    : "";
+  const onAction = typeof opts?.onAction === "function" ? opts.onAction : null;
+  const duration = Number(opts?.duration) > 0 ? Number(opts.duration) : onAction ? 4800 : 3600;
+
+  if (el.dataset) el.dataset.tone = tone;
+  if (typeof document !== "undefined" && typeof document.createElement === "function" && typeof el.replaceChildren === "function") {
+    const dot = document.createElement("span");
+    dot.className = "toast-dot";
+    dot.setAttribute?.("aria-hidden", "true");
+    const txt = document.createElement("span");
+    txt.className = "toast-msg";
+    txt.textContent = translated;
+    const nodes = [dot, txt];
+    if (actionLabel && onAction) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "toast-action-btn";
+      btn.textContent = actionLabel;
+      btn.addEventListener?.("click", (ev) => {
+        ev?.stopPropagation?.();
+        el.hidden = true;
+        if (state.toastTimer) clearTimeout(state.toastTimer);
+        onAction();
+      });
+      nodes.push(btn);
+    }
+    el.replaceChildren(...nodes);
+    el.onclick = () => {
+      el.hidden = true;
+      if (state.toastTimer) clearTimeout(state.toastTimer);
+    };
+  } else {
+    el.textContent = translated;
+  }
+
   el.hidden = false;
+  if (el.classList) {
+    el.classList.remove("toast-pop");
+    void el.offsetWidth;
+    el.classList.add("toast-pop");
+  }
   if (state.toastTimer) clearTimeout(state.toastTimer);
   state.toastTimer = setTimeout(() => {
     el.hidden = true;
-  }, 3400);
+  }, duration);
 }
 
 export function posHex() {

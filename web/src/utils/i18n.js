@@ -8,6 +8,7 @@
  */
 
 import { notifyStore, state } from "../store.js";
+import { registerToastTranslator } from "./format.js";
 
 const STORAGE_KEY = "oxide_lang_v63";
 
@@ -358,6 +359,45 @@ const ZH_EXACT = new Map([
   ["Add to Portfolio", "加入组合"],
   ["+ Portfolio", "+ 加入组合"],
   ["+ Alert", "+ 预警"],
+  ["Alert Set", "已设预警"],
+  ["In Portfolio", "已在组合"],
+  ["In Basket", "已加组合"],
+  ["View Portfolio", "查看组合"],
+  ["View Journal", "查看日志"],
+  ["Membership", "会员"],
+  ["Activate", "启用"],
+  ["Remove", "移除"],
+  ["Saving...", "保存中..."],
+  ["Solving...", "求解中..."],
+  ["Saved", "已保存"],
+  ["Condition", "触发条件"],
+  ["Threshold ($)", "目标阈值 ($)"],
+  ["RSI Threshold (0–100)", "RSI 阈值 (0–100)"],
+  ["Forward P/E (x)", "远期市盈率 (x)"],
+  ["Note (Optional)", "备注（可选）"],
+  ["Stance", "观点立场"],
+  ["Target Fair Value ($)", "目标公允价 ($)"],
+  ["Thesis Headline", "逻辑标题"],
+  ["Price Below ($)", "价格跌破 ($)"],
+  ["Price Above ($)", "价格突破 ($)"],
+  ["Fwd P/E Below (x)", "远期 P/E 低于 (x)"],
+  ["RSI(14) Below", "RSI(14) 低于"],
+  ["RSI(14) Above", "RSI(14) 高于"],
+  ["20D Resistance Break", "突破 20 日阻力"],
+  ["20D Support Break", "跌破 20 日支撑"],
+  ["Buy Thesis", "买入逻辑"],
+  ["Hold Review", "持有复盘"],
+  ["Trim / Exit", "减仓/退出"],
+  ["Watchlist Note", "自选观察"],
+  ["Enter a valid positive threshold value", "请输入有效的正数阈值"],
+  ["Enter a ticker symbol first", "请先输入标的代码"],
+  ["Enter a ticker symbol first (e.g. NVDA, SPY, BTC-USD)", "请先输入标的代码（如 NVDA、SPY、BTC-USD）"],
+  ["Enter a thesis headline first", "请先填写投资逻辑标题"],
+  ["Select a ticker first", "请先选择一个标的"],
+  ["Select a Form 13F fund first", "请先选择一家 13F 机构"],
+  ["Select at least 2 tickers to run the portfolio solver", "请至少选择 2 个标的再运行组合求解"],
+  ["Quant Lab tabs unlocked — Terminal, Walk-Forward, Paper Broker & Audit", "已解锁量化实验室：回测终端、推进优化、模拟券商与审计"],
+  ["Quant Lab tabs hidden — click Quant Lab anytime to reopen", "已收起量化实验室，随时可再次点击开启"],
   ["+ Thesis", "+ 投资笔记"],
   ["Print", "打印/导出"],
   ["Backtest", "去回测"],
@@ -1306,7 +1346,28 @@ const ZH_EXACT = new Map([
   ["Password (minimum 6 characters)", "密码（至少 6 位）"],
   ["Sign In to Workspace", "登录并进入工作台"],
   ["Send 1-Click Magic Link & Code", "发送一键登录链接与验证码"],
+  ["Removing...", "移除中..."],
+  ["Add at least 2 tickers and run the solver before saving", "请至少加入 2 只标的并运行求解后再保存"],
 ]);
+
+// Human-readable alert condition labels (Quick Alert drawer chips & saved-alert toasts)
+const ALERT_CONDITION_ZH = [
+  { en: "Price Drops Below", zh: "价格跌破" },
+  { en: "Price Rises Above", zh: "价格涨破" },
+  { en: "RSI(14) Below", zh: "RSI(14) 低于" },
+  { en: "RSI(14) Above", zh: "RSI(14) 高于" },
+  { en: "Forward P/E Below", zh: "远期市盈率低于" },
+  { en: "20D Resistance Breakout", zh: "突破 20 日阻力位" },
+  { en: "20D Support Breakdown", zh: "跌破 20 日支撑位" },
+];
+
+function translateAlertConditionText(text) {
+  const raw = String(text || "");
+  for (const { en, zh } of ALERT_CONDITION_ZH) {
+    if (raw === en || raw.startsWith(`${en} `)) return `${zh}${raw.slice(en.length)}`;
+  }
+  return raw;
+}
 
 // Dynamic pattern rules (evaluated in order; supports recursive translation of embedded English phrases)
 const ZH_PATTERNS = [
@@ -1367,6 +1428,7 @@ const ZH_PATTERNS = [
     "超卖恐慌割肉后 30 天内错失的估算反弹金额：$1。",
   ],
   [/^10Y–2Y: ([+-]?\d+) bps \((Inverted|Normal)\)$/, (_, bps, st) => `10Y–2Y 利差: ${bps} bps (${st === "Inverted" ? "倒挂" : "正常"})`],
+  [/^Updated portfolio solver \((\d+) assets\)$/, "已完成 $1 个资产的组合优化求解"],
   [/^Updated (.+)$/, "更新于 $1"],
   [/^Rebalance: (\w+) · Horizon: (.+)$/, "再平衡: $1 · 周期: $2"],
   [/^Final Equity: (.+)$/, "期末净值: $1"],
@@ -1489,6 +1551,50 @@ const ZH_PATTERNS = [
   [/^(\d+) Notes$/, "$1 篇笔记"],
   [/^(\d+) Upcoming$/, "$1 项近期日程"],
   [/^ALERT TRIGGERED \((\d+)\)$/, "已触发预警 ($1)"],
+  [/^Alerts \((\d+)\)$/, "预警 ($1)"],
+  [/^Notes \((\d+)\)$/, "笔记 ($1)"],
+  [/^Active Alerts \((\d+)\)$/, "当前生效预警 ($1)"],
+  [/^Price & Technical Alert · ([A-Z0-9.\-]+)$/, "价格与技术预警 · $1"],
+  [/^Investment Thesis Note · ([A-Z0-9.\-]+)$/, "投资逻辑笔记 · $1"],
+  [/^Added ([A-Z0-9.\-]+) to Portfolio Studio$/, "已将 $1 加入组合工作室"],
+  [/^Added ([A-Z0-9.\-]+) to Portfolio Studio \(replaced ([A-Z0-9.\-]+)\)$/, "已将 $1 加入组合（已替换 $2）"],
+  [/^Added ([A-Z0-9.\-]+) to Portfolio basket \(replaced ([A-Z0-9.\-]+)\)$/, "已将 $1 加入组合篮子（已替换 $2）"],
+  [/^([A-Z0-9.\-]+) added to Portfolio Studio basket$/, "已将 $1 加入组合工作室"],
+  [/^([A-Z0-9.\-]+) is already in Portfolio Studio$/, "$1 已在组合工作室中"],
+  [/^([A-Z0-9.\-]+) is already in your Portfolio basket$/, "$1 已在你的组合篮子中"],
+  [/^([A-Z0-9.\-]+) is already in the portfolio basket$/, "$1 已在组合篮子中"],
+  [/^Pinned ([A-Z0-9.\-]+) to Watchlist$/, "已将 $1 加入自选股"],
+  [/^Removed ([A-Z0-9.\-]+) from Watchlist$/, "已将 $1 移出自选股"],
+  [/^1-click alert set: ([A-Z0-9.\-]+) (above|below) (.+)$/, (_, s, d, v) => `已一键设置预警：${s} ${d === "above" ? "涨破" : "跌破"} ${v}`],
+  [/^Alert already active: ([A-Z0-9.\-]+) (above|below) (.+)$/, (_, s, d, v) => `该预警已存在：${s} ${d === "above" ? "涨破" : "跌破"} ${v}`],
+  [/^Alert saved: ([A-Z0-9.\-]+) · (.+)$/, (_, s, rest) => `已保存预警：${s} · ${translateAlertConditionText(rest)}`],
+  [/^Alert saved: ([A-Z0-9.\-]+) (.+)$/, "已保存预警：$1 $2"],
+  [
+    /^(Price Drops Below|Price Rises Above|RSI\(14\) Below|RSI\(14\) Above|Forward P\/E Below|20D Resistance Breakout|20D Support Breakdown)(?: (.+))?$/,
+    (full) => translateAlertConditionText(full),
+  ],
+  [/^Removed ([A-Z0-9.\-]+) thesis note$/, "已删除 $1 的投资逻辑笔记"],
+  [/^Removed ([A-Z0-9.\-]+) from Portfolio Studio$/, "已将 $1 移出组合工作室"],
+  [/^Removed ([A-Z0-9.\-]+) tax lot$/, "已删除 $1 的持仓批次"],
+  [/^Removed ([A-Z0-9.\-]+) execution$/, "已删除 $1 的成交记录"],
+  [/^Loaded (.+) basket \((\d+) tickers\)$/, (_, lbl, n) => `已载入 ${translatePhrase(lbl)} 组合（${n} 只标的）`],
+  [/^Opened (.+) in Portfolio Studio$/, "已在组合工作室打开 $1"],
+  [/^Exported (\d+) screened rows to CSV$/, "已导出 $1 行筛选结果至 CSV"],
+  [/^AI filter error: (.+)$/, "AI 筛选出错：$1"],
+  [/^Could not save alert: (.+)$/, "预警保存失败：$1"],
+  [/^Could not remove alert: (.+)$/, "预警移除失败：$1"],
+  [/^Could not remove lot: (.+)$/, "持仓批次删除失败：$1"],
+  [/^Could not remove execution: (.+)$/, "成交记录删除失败：$1"],
+  [/^Could not update emotion tag: (.+)$/, "情绪标签更新失败：$1"],
+  [/^Delete failed: (.+)$/, "删除失败：$1"],
+  [/^Save error: (.+)$/, "保存失败：$1"],
+  [/^Analyst consensus target not available yet for ([A-Z0-9.\-]+)$/, "$1 的分析师一致目标价暂未就绪"],
+  [/^Saved alert for ([A-Z0-9.\-]+)$/, "已保存 $1 的预警"],
+  [/^Removed alert for ([A-Z0-9.\-]+)$/, "已移除 $1 的预警"],
+  [/^Recorded thesis note for ([A-Z0-9.\-]+)$/, "已记录 $1 的投资逻辑笔记"],
+  [/^Loaded (\d+) live (.+) 13F holdings into Portfolio Studio$/, "已载入 $2 的 $1 只 13F 持仓至组合工作室"],
+  [/^Price level not available yet for ([A-Z0-9.\-]+)$/, "$1 的目标价位数据尚未就绪"],
+  [/^Loading price levels for ([A-Z0-9.\-]+)\.\.\.$/, "正在加载 $1 的价位数据..."],
   [/^Live · (\d{2}:\d{2}:\d{2})$/, "实时 · $1"],
   [/^24\/7 Live · (\d{2}:\d{2}:\d{2})$/, "24/7 实时 · $1"],
   [/^Pre-Market · (\d{2}:\d{2}:\d{2})$/, "盘前 · $1"],
@@ -1677,6 +1783,7 @@ export function toggleLang() {
 }
 
 export function initI18n() {
+  registerToastTranslator((msg) => (getLang() === "zh" ? translatePhrase(msg) : msg));
   let saved = "en";
   try {
     const raw = localStorage.getItem(STORAGE_KEY);

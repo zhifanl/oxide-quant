@@ -1,4 +1,4 @@
-import { evaluateActivePriceAlerts, renderWatchlistBar } from "../components/shell.js";
+import { evaluateActivePriceAlerts, renderWatchlistBar, setPortfolioSymbols } from "../components/shell.js";
 import {
   discoverLiveGeminiModelsClient,
   getStoredFreeAiKey,
@@ -121,7 +121,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                   <option value="resistance_break">20D Resistance Break</option>
                   <option value="support_break">20D Support Break</option>
                 </select>
-                <input type="number" step="0.01" id="ws-alert-val" class="text-input mono-val" placeholder="Threshold" style="width:105px;" />
+                <input type="number" step="any" min="0" inputmode="decimal" id="ws-alert-val" class="text-input mono-val" placeholder="Threshold" style="width:105px;" />
                 <button type="submit" class="btn-primary compact">Add Alert</button>
               </form>
               <div class="saved-list" id="ws-alerts-list"></div>
@@ -497,20 +497,36 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     let armed = false;
     let timer = null;
     const origHtml = btn.innerHTML;
-    btn.addEventListener("click", async () => {
+    const origClass = btn.className;
+    btn.addEventListener("click", async (ev) => {
+      ev?.stopPropagation?.();
       if (!armed) {
         armed = true;
-        btn.className = "btn-danger-tonal xs";
+        btn.classList.remove("icon-btn");
+        btn.classList.add("btn-danger-tonal");
         btn.textContent = "Confirm?";
         timer = setTimeout(() => {
           armed = false;
-          btn.className = "icon-btn xs";
+          btn.className = origClass;
           btn.innerHTML = origHtml;
         }, 3500);
         return;
       }
       if (timer) clearTimeout(timer);
-      await onConfirm();
+      timer = null;
+      btn.disabled = true;
+      try {
+        await onConfirm();
+      } catch (err) {
+        showToast(`Delete failed: ${err?.message || err}`, { tone: "error" });
+      } finally {
+        armed = false;
+        if (btn.isConnected) {
+          btn.disabled = false;
+          btn.className = origClass;
+          btn.innerHTML = origHtml;
+        }
+      }
     });
   }
 
@@ -626,7 +642,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             </td>
           `;
           tr.querySelector(".btn-load-port").addEventListener("click", async () => {
-            state.portfolioSymbols = [...(p.symbols || state.liveUniverse?.default_portfolio || [])];
+            setPortfolioSymbols(p.symbols || state.liveUniverse?.default_portfolio || []);
             state.portfolioMode = p.allocation_mode || "inverse_volatility";
             state.portfolioCadence = p.rebalance_cadence || "monthly";
             if (p.custom_weights && typeof p.custom_weights === "object" && Object.keys(p.custom_weights).length > 0) {
@@ -634,6 +650,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               saveJsonStorage("oxide_custom_weights_v1", state.portfolioCustomWeights);
             }
             state.portfolioReport = null;
+            state.portfolioActiveSubtab = "optimizer";
+            showToast(`Opened ${p.name} in Portfolio Studio`, { tone: "success" });
             await navigateTo("portfolio");
           });
           bindTwoClickDelete(tr.querySelector(".btn-del-port"), async () => {
@@ -678,9 +696,10 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             </div>
           `;
           row.querySelector(".btn-al-open").addEventListener("click", () => navigateTo("investor", { symbol: a.symbol }));
-          row.querySelector(".btn-al-del").addEventListener("click", async () => {
+          bindTwoClickDelete(row.querySelector(".btn-al-del"), async () => {
             await deletePriceAlert(a.id);
             evaluateActivePriceAlerts();
+            showToast(`Removed alert for ${a.symbol}`, { tone: "info" });
             renderTables();
           });
           alertsList.appendChild(row);
@@ -729,8 +748,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           }${n.target_price != null ? ` · Target ${fmtPrice(n.target_price)}` : ""}
             </div>
           `;
-          card.querySelector(".btn-j-del").addEventListener("click", async () => {
+          bindTwoClickDelete(card.querySelector(".btn-j-del"), async () => {
             await deleteJournalEntry(n.id);
+            showToast(`Removed ${n.symbol} thesis note`, { tone: "info" });
             renderTables();
           });
           jList.appendChild(card);
@@ -894,19 +914,49 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         showToast("Cancelled watchlist edit");
       });
 
+      $("ws-alert-cond")?.addEventListener("change", () => {
+        const cond = $("ws-alert-cond")?.value || "";
+        const valInp = $("ws-alert-val");
+        if (!valInp) return;
+        const noThr = cond === "resistance_break" || cond === "support_break";
+        valInp.hidden = noThr;
+        if (noThr) valInp.value = "";
+      });
+
       $("ws-alert-form")?.addEventListener("submit", async (e) => {
         e.preventDefault();
         const sym = ($("ws-alert-sym")?.value || "").trim().toUpperCase();
         const cond = $("ws-alert-cond")?.value || "price_below";
-        const val = $("ws-alert-val")?.value !== "" ? Number($("ws-alert-val").value) : null;
-        if (!sym) return;
-        await persistPriceAlert({ symbol: sym, condition_type: cond, threshold_value: val });
-        $("ws-alert-sym").value = "";
-        $("ws-alert-val").value = "";
-        await fetchWatchlistQuotes([sym], false).catch(() => {});
-        evaluateActivePriceAlerts();
-        renderTables();
-        showToast(`Saved alert for ${sym}`);
+        const needsVal = cond !== "resistance_break" && cond !== "support_break";
+        const rawVal = ($("ws-alert-val")?.value || "").trim();
+        const val = rawVal !== "" ? Number(rawVal) : null;
+        if (!sym) {
+          showToast("Enter a ticker symbol first", { tone: "warn" });
+          $("ws-alert-sym")?.focus();
+          return;
+        }
+        if (needsVal && (val == null || !Number.isFinite(val) || val <= 0)) {
+          showToast("Enter a valid positive threshold value", { tone: "warn" });
+          $("ws-alert-val")?.focus();
+          return;
+        }
+        const subBtn = $("ws-alert-form")?.querySelector('button[type="submit"]');
+        if (subBtn) subBtn.disabled = true;
+        try {
+          await persistPriceAlert({
+            symbol: sym,
+            condition_type: cond,
+            threshold_value: needsVal ? Number(val.toFixed(2)) : null,
+          });
+          $("ws-alert-sym").value = "";
+          $("ws-alert-val").value = "";
+          await fetchWatchlistQuotes([sym], false).catch(() => {});
+          evaluateActivePriceAlerts();
+          renderTables();
+          showToast(`Saved alert for ${sym}`, { tone: "success" });
+        } finally {
+          if (subBtn) subBtn.disabled = false;
+        }
       });
 
       $("ws-journal-form")?.addEventListener("submit", async (e) => {

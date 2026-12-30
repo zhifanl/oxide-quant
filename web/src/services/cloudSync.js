@@ -978,7 +978,10 @@ export async function saveStrategySnapshot() {
 
 export async function savePortfolioSnapshot() {
   if (!state.portfolioReport) await executePortfolio();
-  if (!state.portfolioReport) return;
+  if (!state.portfolioReport) {
+    showToast("Add at least 2 tickers and run the solver before saving", { tone: "warn" });
+    return false;
+  }
   const rep = state.portfolioReport;
   const item = {
     name: `${rep.symbols.slice(0, 4).join("+")}${rep.symbols.length > 4 ? "..." : ""} (${
@@ -1004,18 +1007,19 @@ export async function savePortfolioSnapshot() {
       .select("*")
       .single();
     if (error) {
-      showToast(`Save error: ${error.message}`);
-      return;
+      showToast(`Save error: ${error.message}`, { tone: "error" });
+      return false;
     }
     state.savedPortfolios.unshift(data);
-    showToast("Portfolio saved to your account");
+    showToast("Portfolio saved to your account", { tone: "success" });
   } else {
     item.id = `local-${Date.now()}`;
     state.savedPortfolios.unshift(item);
     saveJsonStorage("oxide_saved_portfolios_v3", state.savedPortfolios);
-    showToast("Portfolio saved on this device (sign in to sync across devices)");
+    showToast("Portfolio saved on this device (sign in to sync across devices)", { tone: "success" });
   }
   notifyStore("workspace");
+  return true;
 }
 
 export async function togglePinActiveInstitution() {
@@ -1126,9 +1130,23 @@ export async function persistPortfolioLot(lot) {
   return row;
 }
 
+/**
+ * Supabase query builders are PromiseLike (they expose `.then` but NOT `.catch`),
+ * so chaining `.catch()` throws a TypeError. Always await inside try/catch instead.
+ * Returns `{ error }` so callers can decide whether to surface a failure.
+ */
+export async function runCloudMutation(query) {
+  try {
+    const res = await query;
+    return { error: res?.error || null };
+  } catch (err) {
+    return { error: err || new Error("cloud_mutation_failed") };
+  }
+}
+
 export async function deletePortfolioLot(id) {
   if (state.sb && state.user) {
-    await state.sb.from("portfolio_lots").delete().eq("id", id).catch(() => {});
+    await runCloudMutation(state.sb.from("portfolio_lots").delete().eq("id", id));
   }
   state.portfolioLots = (state.portfolioLots || []).filter((l) => l.id !== id);
   saveJsonStorage("oxide_portfolio_lots_v6", state.portfolioLots);
@@ -1166,7 +1184,7 @@ export async function persistPriceAlert(alert) {
 
 export async function deletePriceAlert(id) {
   if (state.sb && state.user) {
-    await state.sb.from("price_alerts").delete().eq("id", id).catch(() => {});
+    await runCloudMutation(state.sb.from("price_alerts").delete().eq("id", id));
   }
   state.priceAlerts = (state.priceAlerts || []).filter((a) => a.id !== id);
   saveJsonStorage("oxide_price_alerts_v6", state.priceAlerts);
@@ -1207,7 +1225,7 @@ export async function persistJournalEntry(entry) {
 
 export async function deleteJournalEntry(id) {
   if (state.sb && state.user) {
-    await state.sb.from("investment_journal").delete().eq("id", id).catch(() => {});
+    await runCloudMutation(state.sb.from("investment_journal").delete().eq("id", id));
   }
   state.investmentJournal = (state.investmentJournal || []).filter((j) => j.id !== id);
   saveJsonStorage("oxide_investment_journal_v6", state.investmentJournal);
@@ -1249,7 +1267,7 @@ export async function persistSavedValuation(snap) {
 
 export async function deleteSavedValuation(id) {
   if (state.sb && state.user) {
-    await state.sb.from("saved_valuations").delete().eq("id", id).catch(() => {});
+    await runCloudMutation(state.sb.from("saved_valuations").delete().eq("id", id));
   }
   state.savedValuations = (state.savedValuations || []).filter((v) => v.id !== id);
   saveJsonStorage("oxide_saved_valuations_v6", state.savedValuations);
@@ -1330,7 +1348,7 @@ export async function updateSyncedTradeEmotion(id, emotionTag, notes = undefined
   if (notes !== undefined) patch.notes = String(notes || "").slice(0, 300);
 
   if (state.sb && state.user) {
-    await state.sb.from("synced_trades").update(patch).eq("id", id).catch(() => {});
+    await runCloudMutation(state.sb.from("synced_trades").update(patch).eq("id", id));
   }
   state.syncedTrades = (state.syncedTrades || []).map((t) =>
     t.id === id ? { ...t, ...patch } : t
@@ -1341,7 +1359,7 @@ export async function updateSyncedTradeEmotion(id, emotionTag, notes = undefined
 
 export async function deleteSyncedTrade(id) {
   if (state.sb && state.user) {
-    await state.sb.from("synced_trades").delete().eq("id", id).catch(() => {});
+    await runCloudMutation(state.sb.from("synced_trades").delete().eq("id", id));
   }
   state.syncedTrades = (state.syncedTrades || []).filter((t) => t.id !== id);
   saveJsonStorage("oxide_synced_trades_v61", state.syncedTrades);
@@ -1352,7 +1370,7 @@ export async function clearSyncedTrades(brokerFilter = "ALL") {
   if (state.sb && state.user) {
     let q = state.sb.from("synced_trades").delete().eq("user_id", state.user.id);
     if (brokerFilter && brokerFilter !== "ALL") q = q.eq("broker", brokerFilter);
-    await q.catch(() => {});
+    await runCloudMutation(q);
   }
   state.syncedTrades =
     brokerFilter && brokerFilter !== "ALL"

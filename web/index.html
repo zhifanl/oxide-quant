@@ -14,9 +14,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=6.8.7" />
-  <script src="./vendor/lightweight-charts.standalone.production.js?v=6.8.7"></script>
-  <script src="./vendor/supabase.min.js?v=6.8.7"></script>
+  <link rel="stylesheet" href="./styles.css?v=6.8.8" />
+  <script src="./vendor/lightweight-charts.standalone.production.js?v=6.8.8"></script>
+  <script src="./vendor/supabase.min.js?v=6.8.8"></script>
 </head>
 <body data-exp-mode="investor">
   <!-- Bespoke 1.5px Geometric Vector Icon Sprite (Strictly Zero Emojis) -->
@@ -102,7 +102,7 @@
       <nav class="primary-nav" id="primary-hub-nav" aria-label="Workspace Navigation">
         <a href="./" class="nav-tab active" data-route="home" id="nav-link-home">Market Pulse</a>
         <a href="./investor" class="nav-tab" data-route="investor" id="nav-link-investor">Research</a>
-        <a href="./portfolio" class="nav-tab" data-route="portfolio" id="nav-link-portfolio">Portfolio</a>
+        <a href="./portfolio" class="nav-tab" data-route="portfolio" id="nav-link-portfolio">Portfolio <span class="nav-count-badge" id="nav-portfolio-count" hidden></span></a>
         <a href="./coach" class="nav-tab" data-route="coach" id="nav-link-coach">Trade Coach</a>
         <a href="./screener" class="nav-tab" data-route="screener" id="nav-link-screener">Screener</a>
         <a href="./institutions" class="nav-tab" data-route="institutions" id="nav-link-masters">Smart Money 13F</a>
@@ -178,8 +178,6 @@
     <div class="synthetic-warning-banner" id="synthetic-data-banner" role="alert" hidden></div>
     <div class="alert-triggered-banner" id="alert-triggered-banner" role="status" hidden></div>
 
-    <div class="toast-banner" id="app-toast" hidden></div>
-
     <!-- Dynamic Router Layout: #control-sidebar mounts ONLY on /terminal/:symbol; #route-outlet mounts the active lazy page module -->
     <div class="workspace" id="workspace-grid" data-layout="full-width">
       <aside class="sidebar" id="control-sidebar"></aside>
@@ -216,6 +214,10 @@
           <svg class="icon-18"><use href="#ic-user"></use></svg>
           <span>Account</span>
         </a>
+        <a href="./membership" class="mobile-sheet-tile" data-route="membership">
+          <svg class="icon-18"><use href="#ic-shield"></use></svg>
+          <span>Membership</span>
+        </a>
       </div>
       <div class="mobile-sheet-quant-row">
         <span class="mobile-sheet-sub">Pure Quant Lab</span>
@@ -251,7 +253,10 @@
         <span>Research</span>
       </a>
       <a href="./portfolio" class="mb-nav-item" data-route="portfolio">
-        <svg class="icon-18"><use href="#ic-pie"></use></svg>
+        <span class="mb-nav-icon-wrap">
+          <svg class="icon-18"><use href="#ic-pie"></use></svg>
+          <span class="mb-nav-badge" id="mb-portfolio-count" hidden></span>
+        </span>
         <span>Portfolio</span>
       </a>
       <a href="./coach" class="mb-nav-item" data-route="coach">
@@ -264,6 +269,9 @@
       </button>
     </nav>
   </div>
+
+  <!-- Global Live Toast Notification (Outside #app-shell & above .mobile-bottom-nav + modals) -->
+  <div class="toast-banner" id="app-toast" role="status" aria-live="polite" hidden></div>
 
   <!-- Invitation-Only Frosted Glass Access Gate -->
   <div class="invite-gate-overlay open" id="invite-gate-overlay" role="dialog" aria-modal="true" aria-labelledby="invite-gate-title">
@@ -421,6 +429,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=6.8.7"></script>
+  <script type="module" src="./src/main.js?v=6.8.8"></script>
 </body>
 </html>

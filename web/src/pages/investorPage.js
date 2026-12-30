@@ -14,6 +14,7 @@ import { mountAiBriefCard } from "../components/aiBriefCard.js";
 import { addSymbolToPortfolio, evaluateActivePriceAlerts, syncHeaderMarketStatus, toggleWatchlistPin } from "../components/shell.js";
 import { formatTickTimeLabel, subscribeLiveTicker } from "../services/liveTicker.js";
 import {
+  deletePriceAlert,
   persistJournalEntry,
   persistPriceAlert,
   persistSavedValuation,
@@ -135,6 +136,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   let liveTickerCtrl = null;
   let lastTickPrice = null;
   let flashTimer = null;
+  let activeDrawerMode = null;
 
   const candleByTs = new Map();
   const volMaByTs = new Map();
@@ -162,7 +164,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               <span class="pill-tag mono-val" id="inv-mkt-status-badge" hidden>US Session</span>
               <span class="pill-tag" id="inv-earnings-badge" hidden>Next Earnings: —</span>
               <span class="pill-tag" id="inv-div-badge" hidden>Ex-Div: —</span>
-              <span class="pill-tag mono-val" id="inv-analyst-hero-pill" hidden style="cursor:pointer;" title="Click to open Wall Street Analyst Price Targets &amp; Forecasts">Wall St Target: —</span>
+              <button type="button" class="pill-tag mono-val" id="inv-analyst-hero-pill" hidden style="cursor:pointer;" title="Click to open Wall Street Analyst Price Targets &amp; Forecasts">Wall St Target: —</button>
             </div>
             <div class="dossier-title-row dossier-hero-title-wrap">
               <span id="inv-hero-icon"></span>
@@ -211,15 +213,15 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               </button>
               <button type="button" class="btn-outline compact" id="btn-inv-add-portfolio">
                 <svg class="icon-13"><use href="#ic-plus"></use></svg>
-                <span>+ Portfolio</span>
+                <span id="inv-port-label">+ Portfolio</span>
               </button>
-              <button type="button" class="btn-outline compact" id="btn-inv-quick-alert" title="Create a price or RSI alert for this ticker">
+              <button type="button" class="btn-outline compact" id="btn-inv-quick-alert" aria-expanded="false" title="Create a price or RSI alert for this ticker">
                 <svg class="icon-13"><use href="#ic-bell"></use></svg>
-                <span>+ Alert</span>
+                <span id="inv-alert-label">+ Alert</span>
               </button>
-              <button type="button" class="btn-outline compact" id="btn-inv-quick-journal" title="Record an investment thesis note with current price &amp; P/E snapshot">
+              <button type="button" class="btn-outline compact" id="btn-inv-quick-journal" aria-expanded="false" title="Record an investment thesis note with current price &amp; P/E snapshot">
                 <svg class="icon-13"><use href="#ic-book"></use></svg>
-                <span>+ Thesis</span>
+                <span id="inv-journal-label">+ Thesis</span>
               </button>
               <button type="button" class="btn-outline compact" id="btn-inv-print" title="Print clean executive dossier or Save as PDF">
                 <svg class="icon-13"><use href="#ic-printer"></use></svg>
@@ -1953,6 +1955,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     if (state.symbol !== sym) return;
     activeAnalystPayload = data;
     renderAnalystsView();
+    syncHeroActionButtons();
   }
 
   async function recomputeDcf() {
@@ -2371,6 +2374,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     activeAnalystPayload = analystRes;
     renderPeerTable();
     renderAnalystsView();
+    syncHeroActionButtons();
     if (!isCrypto && !sym.startsWith("STRESS-")) {
       activeFilingsPayload = filingsRes;
       renderSecFilingsRows();
@@ -2797,20 +2801,177 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     populateChart(d);
     loadPeerAndFilingsContext(d);
     aiBriefCtrl?.refresh();
+    syncHeroActionButtons();
+  }
+
+  const ALERT_CONDITION_LABELS = {
+    price_below: "Price Drops Below",
+    price_above: "Price Rises Above",
+    rsi_below: "RSI(14) Below",
+    rsi_above: "RSI(14) Above",
+    pe_below: "Forward P/E Below",
+    resistance_break: "20D Resistance Breakout",
+    support_break: "20D Support Breakdown",
+  };
+
+  function describeAlertCondition(cond, val) {
+    const label = ALERT_CONDITION_LABELS[cond] || String(cond || "").replace(/_/g, " ");
+    if (val == null || !Number.isFinite(Number(val))) return label;
+    const n = Number(val);
+    if (cond === "price_below" || cond === "price_above") return `${label} ${fmtPrice(n)}`;
+    if (cond === "pe_below") return `${label} ${n.toFixed(1)}x`;
+    return `${label} ${n.toFixed(n % 1 === 0 ? 0 : 2)}`;
+  }
+
+  function findExistingActiveAlert(sym, cond, val) {
+    return (state.priceAlerts || []).find((a) => {
+      if (!a || a.is_active === false || a.symbol !== sym || a.condition_type !== cond) return false;
+      if (val == null) return true;
+      return a.threshold_value != null && Math.abs(Number(a.threshold_value) - Number(val)) < 0.02;
+    });
+  }
+
+  function syncHeroActionButtons() {
+    const sym = state.symbol;
+    const inWatch = state.watchlist.includes(sym);
+    const pinBtn = $("btn-inv-pin-watch");
+    if (pinBtn) {
+      pinBtn.classList.toggle("is-added", inWatch);
+      if ($("inv-pin-label")) $("inv-pin-label").textContent = inWatch ? "Pinned" : "Pin Watchlist";
+    }
+
+    const inPort = state.portfolioSymbols.includes(sym);
+    const portBtn = $("btn-inv-add-portfolio");
+    if (portBtn) {
+      portBtn.classList.toggle("btn-tonal", inPort);
+      portBtn.classList.toggle("btn-outline", !inPort);
+      portBtn.classList.toggle("is-added", inPort);
+      if ($("inv-port-label")) {
+        $("inv-port-label").textContent = inPort ? "In Portfolio" : "+ Portfolio";
+      }
+    }
+
+    const symAlerts = (state.priceAlerts || []).filter((a) => a && a.is_active !== false && a.symbol === sym);
+    const alertBtn = $("btn-inv-quick-alert");
+    if (alertBtn) {
+      const open = activeDrawerMode === "alert";
+      alertBtn.setAttribute("aria-expanded", String(open));
+      alertBtn.classList.toggle("btn-tonal", open || symAlerts.length > 0);
+      alertBtn.classList.toggle("btn-outline", !open && symAlerts.length === 0);
+      alertBtn.classList.toggle("is-added", symAlerts.length > 0);
+      if ($("inv-alert-label")) {
+        $("inv-alert-label").textContent = symAlerts.length > 0 ? `Alerts (${symAlerts.length})` : "+ Alert";
+      }
+    }
+
+    const symNotes = (state.investmentJournal || []).filter((j) => j && j.symbol === sym);
+    const journalBtn = $("btn-inv-quick-journal");
+    if (journalBtn) {
+      const open = activeDrawerMode === "journal";
+      journalBtn.setAttribute("aria-expanded", String(open));
+      journalBtn.classList.toggle("btn-tonal", open || symNotes.length > 0);
+      journalBtn.classList.toggle("btn-outline", !open && symNotes.length === 0);
+      journalBtn.classList.toggle("is-added", symNotes.length > 0);
+      if ($("inv-journal-label")) {
+        $("inv-journal-label").textContent = symNotes.length > 0 ? `Notes (${symNotes.length})` : "+ Thesis";
+      }
+    }
+
+    // Sync 1-click zone alert buttons so already-set levels show clear active state
+    const d = state.investorDossier?.symbol === sym ? state.investorDossier : null;
+    document.querySelectorAll("[data-qalert]").forEach((btn) => {
+      const kind = btn.dataset.qalert;
+      let cond = null;
+      let val = null;
+      if (kind === "resistance" && d?.price_zones?.resistance_level > 0) {
+        cond = "price_above";
+        val = Number(d.price_zones.resistance_level);
+      } else if (kind === "support" && d?.price_zones?.support_level > 0) {
+        cond = "price_below";
+        val = Number(d.price_zones.support_level);
+      } else if (kind === "stop" && d?.price_zones?.protective_stop > 0) {
+        cond = "price_below";
+        val = Number(d.price_zones.protective_stop);
+      } else if (kind === "analyst_avg" && activeAnalystPayload?.price_targets?.average > 0) {
+        val = Number(activeAnalystPayload.price_targets.average);
+        cond = val >= Number(d?.last_price || 0) ? "price_above" : "price_below";
+      }
+      const isSet = Boolean(cond && findExistingActiveAlert(sym, cond, val));
+      btn.classList.toggle("is-set", isSet);
+      btn.textContent = isSet
+        ? "Alert Set"
+        : kind === "analyst_avg"
+        ? "+ Alert Avg Target"
+        : "+ Alert";
+    });
+  }
+
+  function closeQuickDrawer() {
+    const drawer = $("inv-quick-action-drawer");
+    activeDrawerMode = null;
+    if (drawer) {
+      drawer.hidden = true;
+      drawer.classList.remove("drawer-pulse");
+    }
+    syncHeroActionButtons();
   }
 
   function openQuickDrawer(mode) {
     const drawer = $("inv-quick-action-drawer");
-    const d = state.investorDossier;
-    if (!drawer || !d) return;
+    if (!drawer) return;
+    if (!drawer.hidden && activeDrawerMode === mode) {
+      closeQuickDrawer();
+      return;
+    }
+    const sym = String(state.symbol || "").trim().toUpperCase();
+    if (!sym) {
+      showToast("Select a ticker first", { tone: "warn" });
+      return;
+    }
+    const d = state.investorDossier?.symbol === sym ? state.investorDossier : null;
+    const liveQ = state.watchlistQuotes.get(sym);
+    const refPrice = Number(d?.last_price ?? liveQ?.last ?? 0);
+    const hasPrice = Number.isFinite(refPrice) && refPrice > 0;
+
+    activeDrawerMode = mode;
     drawer.hidden = false;
+    drawer.classList.remove("drawer-pulse");
+    void drawer.offsetWidth;
+    drawer.classList.add("drawer-pulse");
+    syncHeroActionButtons();
 
     if (mode === "alert") {
-      const defTarget = (d.last_price * 0.95).toFixed(2);
+      const defTarget = hasPrice ? (refPrice * 0.95).toFixed(2) : "";
+      const activeAlerts = (state.priceAlerts || []).filter(
+        (a) => a && a.is_active !== false && a.symbol === sym
+      );
+      const existingHtml = activeAlerts.length
+        ? `<div class="quick-drawer-existing">
+            <span class="field-label" style="margin-bottom:4px;">Active Alerts (${activeAlerts.length})</span>
+            ${activeAlerts
+              .map(
+                (a) => `<div class="quick-drawer-chip-row">
+                  <span class="quick-drawer-chip-text">${escapeHtml(
+                    describeAlertCondition(a.condition_type, a.threshold_value)
+                  )}${a.note ? ` · ${escapeHtml(a.note)}` : ""}</span>
+                  <button type="button" class="btn-outline xs btn-qa-del" data-del-alert="${escapeHtml(a.id)}">Remove</button>
+                </div>`
+              )
+              .join("")}
+          </div>`
+        : "";
       drawer.innerHTML = `
-        <form id="inv-quick-alert-form" style="display:flex;flex-wrap:wrap;align-items:end;gap:10px;">
-          <div>
-            <span class="field-label">ALERT RULE FOR ${escapeHtml(d.symbol)}</span>
+        <div class="quick-drawer-head">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <svg class="icon-14" style="color:var(--accent-primary)"><use href="#ic-bell"></use></svg>
+            <strong>Price &amp; Technical Alert · ${escapeHtml(sym)}</strong>
+            ${hasPrice ? `<span class="pill-tag mono-val">${fmtPrice(refPrice)}</span>` : ""}
+          </div>
+          <button type="button" class="icon-btn xs" id="qa-close-x" aria-label="Close"><svg class="icon-14"><use href="#ic-close"></use></svg></button>
+        </div>
+        <form id="inv-quick-alert-form" class="quick-drawer-form">
+          <div class="quick-drawer-field">
+            <span class="field-label">Condition</span>
             <select id="qa-cond" class="select-input">
               <option value="price_below">Price Drops Below ($)</option>
               <option value="price_above">Price Rises Above ($)</option>
@@ -2821,43 +2982,141 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               <option value="support_break">20D Support Breakdown</option>
             </select>
           </div>
-          <div>
-            <span class="field-label">THRESHOLD</span>
-            <input type="number" step="0.01" id="qa-val" class="text-input mono-val" value="${defTarget}" style="width:120px;" />
+          <div class="quick-drawer-field" id="qa-val-wrap">
+            <span class="field-label" id="qa-val-label">Threshold ($)</span>
+            <input type="number" step="any" min="0" inputmode="decimal" id="qa-val" class="text-input mono-val" value="${defTarget}" placeholder="${
+        hasPrice ? defTarget : "Target price"
+      }" />
           </div>
-          <div style="flex:1;min-width:180px;">
-            <span class="field-label">NOTE (OPTIONAL)</span>
+          <div class="quick-drawer-field quick-drawer-grow">
+            <span class="field-label">Note (Optional)</span>
             <input type="text" id="qa-note" class="text-input" placeholder="e.g. Staged buy zone near support..." maxlength="120" />
           </div>
-          <button type="submit" class="btn-primary compact">Save Alert</button>
-          <button type="button" class="btn-outline compact" id="qa-cancel">Cancel</button>
+          <div class="quick-drawer-actions">
+            <button type="submit" class="btn-primary compact" id="qa-submit">Save Alert</button>
+            <button type="button" class="btn-outline compact" id="qa-cancel">Cancel</button>
+          </div>
         </form>
+        ${existingHtml}
       `;
-      drawer.querySelector("#qa-cancel").addEventListener("click", () => {
-        drawer.hidden = true;
+
+      const condEl = drawer.querySelector("#qa-cond");
+      const valWrap = drawer.querySelector("#qa-val-wrap");
+      const valLabel = drawer.querySelector("#qa-val-label");
+      const valInput = drawer.querySelector("#qa-val");
+      const syncCondInputs = () => {
+        const c = condEl.value;
+        if (c === "resistance_break" || c === "support_break") {
+          valWrap.hidden = true;
+          valInput.value = "";
+        } else {
+          valWrap.hidden = false;
+          if (c === "rsi_below") {
+            valLabel.textContent = "RSI Threshold (0–100)";
+            valInput.value = "30";
+          } else if (c === "rsi_above") {
+            valLabel.textContent = "RSI Threshold (0–100)";
+            valInput.value = "70";
+          } else if (c === "pe_below") {
+            valLabel.textContent = "Forward P/E (x)";
+            valInput.value = d?.fundamentals?.forward_pe
+              ? Math.max(5, Math.round(Number(d.fundamentals.forward_pe) * 0.85)).toString()
+              : "20";
+          } else if (c === "price_above") {
+            valLabel.textContent = "Threshold ($)";
+            valInput.value = hasPrice ? (refPrice * 1.05).toFixed(2) : "";
+          } else {
+            valLabel.textContent = "Threshold ($)";
+            valInput.value = hasPrice ? (refPrice * 0.95).toFixed(2) : "";
+          }
+        }
+      };
+      condEl.addEventListener("change", syncCondInputs);
+
+      drawer.querySelector("#qa-cancel")?.addEventListener("click", closeQuickDrawer);
+      drawer.querySelector("#qa-close-x")?.addEventListener("click", closeQuickDrawer);
+      drawer.querySelectorAll("[data-del-alert]").forEach((delBtn) => {
+        delBtn.addEventListener("click", async () => {
+          delBtn.disabled = true;
+          delBtn.textContent = "Removing...";
+          try {
+            await deletePriceAlert(delBtn.dataset.delAlert);
+            evaluateActivePriceAlerts();
+            showToast(`Removed alert for ${sym}`, { tone: "info" });
+            activeDrawerMode = null;
+            openQuickDrawer("alert");
+          } catch (err) {
+            delBtn.disabled = false;
+            delBtn.textContent = "Remove";
+            showToast(`Could not remove alert: ${err?.message || err}`, { tone: "error" });
+          }
+        });
       });
+
       drawer.querySelector("#inv-quick-alert-form").addEventListener("submit", async (e) => {
         e.preventDefault();
-        const cond = drawer.querySelector("#qa-cond").value;
-        const val = Number(drawer.querySelector("#qa-val").value);
+        const cond = condEl.value;
+        const needsVal = cond !== "resistance_break" && cond !== "support_break";
+        const rawVal = valInput.value.trim();
+        const val = rawVal !== "" ? Number(rawVal) : NaN;
+        if (needsVal && (!Number.isFinite(val) || val <= 0)) {
+          showToast("Enter a valid positive threshold value", { tone: "warn" });
+          valInput.focus();
+          return;
+        }
         const note = (drawer.querySelector("#qa-note").value || "").trim();
-        await persistPriceAlert({
-          symbol: d.symbol,
-          condition_type: cond,
-          threshold_value: Number.isFinite(val) ? val : null,
-          note,
-          is_active: true,
-        });
-        evaluateActivePriceAlerts();
-        drawer.hidden = true;
-        showToast(`Saved ${cond.replace("_", " ")} alert for ${d.symbol}`);
+        const submitBtn = drawer.querySelector("#qa-submit");
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = "Saving...";
+        }
+        try {
+          await persistPriceAlert({
+            symbol: sym,
+            condition_type: cond,
+            threshold_value: needsVal ? Number(val.toFixed(2)) : null,
+            note,
+            is_active: true,
+          });
+          evaluateActivePriceAlerts();
+          closeQuickDrawer();
+          showToast(
+            `Alert saved: ${sym} · ${describeAlertCondition(cond, needsVal ? val : null)}`,
+            {
+              tone: "success",
+              actionLabel: "Manage Alerts",
+              onAction: () => navigateTo("workspace"),
+            }
+          );
+        } catch (err) {
+          showToast(`Could not save alert: ${err?.message || err}`, { tone: "error" });
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "Save Alert";
+          }
+        }
       });
+
+      drawer.scrollIntoView({ behavior: "smooth", block: "center" });
+      setTimeout(() => valInput?.focus?.(), 180);
     } else if (mode === "journal") {
+      const targetSeed = Number(
+        activeDcfReport?.fair_value_per_share || d?.price_zones?.resistance_level || refPrice || 0
+      );
+      const targetVal = Number.isFinite(targetSeed) && targetSeed > 0 ? targetSeed.toFixed(2) : "";
       drawer.innerHTML = `
-        <form id="inv-quick-journal-form" style="display:flex;flex-direction:column;gap:10px;">
-          <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:end;">
-            <div>
-              <span class="field-label">ACTION / STANCE (${escapeHtml(d.symbol)} @ ${fmtPrice(d.last_price)})</span>
+        <div class="quick-drawer-head">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <svg class="icon-14" style="color:var(--accent-primary)"><use href="#ic-book"></use></svg>
+            <strong>Investment Thesis Note · ${escapeHtml(sym)}</strong>
+            ${hasPrice ? `<span class="pill-tag mono-val">${fmtPrice(refPrice)}</span>` : ""}
+          </div>
+          <button type="button" class="icon-btn xs" id="qj-close-x" aria-label="Close"><svg class="icon-14"><use href="#ic-close"></use></svg></button>
+        </div>
+        <form id="inv-quick-journal-form" class="quick-drawer-form" style="flex-direction:column;">
+          <div class="quick-drawer-form" style="width:100%;">
+            <div class="quick-drawer-field">
+              <span class="field-label">Stance</span>
               <select id="qj-stance" class="select-input">
                 <option value="buy_thesis">Buy / Accumulate Thesis</option>
                 <option value="hold_review">Hold / Quarterly Review</option>
@@ -2865,42 +3124,67 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                 <option value="watchlist_idea">Watchlist Research Note</option>
               </select>
             </div>
-            <div>
-              <span class="field-label">TARGET FAIR VALUE ($)</span>
-              <input type="number" step="0.01" id="qj-target" class="text-input mono-val" value="${(
-                activeDcfReport?.fair_value_per_share || d.price_zones?.resistance_level || d.last_price
-              ).toFixed(2)}" style="width:130px;" />
+            <div class="quick-drawer-field">
+              <span class="field-label">Target Fair Value ($)</span>
+              <input type="number" step="any" min="0" inputmode="decimal" id="qj-target" class="text-input mono-val" value="${targetVal}" placeholder="Fair value" />
             </div>
-            <div style="flex:1;min-width:220px;">
-              <span class="field-label">THESIS HEADLINE</span>
-              <input type="text" id="qj-title" class="text-input" placeholder="Why are you buying, watching, or trimming ${escapeHtml(d.symbol)}?" required maxlength="140" />
+            <div class="quick-drawer-field quick-drawer-grow">
+              <span class="field-label">Thesis Headline</span>
+              <input type="text" id="qj-title" class="text-input" placeholder="Why are you buying, watching, or trimming ${escapeHtml(sym)}?" required maxlength="140" />
             </div>
           </div>
-          <div style="display:flex;gap:10px;align-items:end;flex-wrap:wrap;">
-            <input type="text" id="qj-body" class="text-input" style="flex:1;" placeholder="Key catalysts, moat durability, or invalidation trigger (auto-snapshots current price, P/E & rating)..." maxlength="400" />
-            <button type="submit" class="btn-primary compact">Save to Decision Journal</button>
-            <button type="button" class="btn-outline compact" id="qj-cancel">Cancel</button>
+          <div class="quick-drawer-form" style="width:100%;">
+            <input type="text" id="qj-body" class="text-input quick-drawer-grow" placeholder="Key catalysts, moat durability, or invalidation trigger..." maxlength="400" />
+            <div class="quick-drawer-actions">
+              <button type="submit" class="btn-primary compact" id="qj-submit">Save to Decision Journal</button>
+              <button type="button" class="btn-outline compact" id="qj-cancel">Cancel</button>
+            </div>
           </div>
         </form>
       `;
-      drawer.querySelector("#qj-cancel").addEventListener("click", () => {
-        drawer.hidden = true;
-      });
+      drawer.querySelector("#qj-cancel")?.addEventListener("click", closeQuickDrawer);
+      drawer.querySelector("#qj-close-x")?.addEventListener("click", closeQuickDrawer);
       drawer.querySelector("#inv-quick-journal-form").addEventListener("submit", async (e) => {
         e.preventDefault();
-        await persistJournalEntry({
-          symbol: d.symbol,
-          stance: drawer.querySelector("#qj-stance").value,
-          title: drawer.querySelector("#qj-title").value.trim(),
-          thesis_notes: drawer.querySelector("#qj-body").value.trim(),
-          target_price: Number(drawer.querySelector("#qj-target").value) || null,
-          snapshot_price: d.last_price,
-          snapshot_pe: d.fundamentals?.forward_pe ?? d.fundamentals?.trailing_pe ?? null,
-          snapshot_verdict: d.overall_verdict,
-        });
-        drawer.hidden = true;
-        showToast(`Recorded thesis note for ${d.symbol} @ ${fmtPrice(d.last_price)}`);
+        const title = (drawer.querySelector("#qj-title").value || "").trim();
+        if (!title) {
+          showToast("Enter a thesis headline first", { tone: "warn" });
+          drawer.querySelector("#qj-title")?.focus();
+          return;
+        }
+        const submitBtn = drawer.querySelector("#qj-submit");
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = "Saving...";
+        }
+        try {
+          await persistJournalEntry({
+            symbol: sym,
+            stance: drawer.querySelector("#qj-stance").value,
+            title,
+            thesis_notes: (drawer.querySelector("#qj-body").value || "").trim(),
+            target_price: Number(drawer.querySelector("#qj-target").value) || null,
+            snapshot_price: hasPrice ? refPrice : null,
+            snapshot_pe: d?.fundamentals?.forward_pe ?? d?.fundamentals?.trailing_pe ?? null,
+            snapshot_verdict: d?.overall_verdict || null,
+          });
+          closeQuickDrawer();
+          showToast(`Recorded thesis note for ${sym}`, {
+            tone: "success",
+            actionLabel: "View Journal",
+            onAction: () => navigateTo("workspace"),
+          });
+        } catch (err) {
+          showToast(`Could not save note: ${err?.message || err}`, { tone: "error" });
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "Save to Decision Journal";
+          }
+        }
       });
+
+      drawer.scrollIntoView({ behavior: "smooth", block: "center" });
+      setTimeout(() => drawer.querySelector("#qj-title")?.focus?.(), 180);
     }
   }
 
@@ -2964,8 +3248,11 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       // 1-Click Quick Alerts directly from Support, Resistance, Protective Stop & Wall St Target levels
       outlet.querySelectorAll("[data-qalert]").forEach((btn) => {
         btn.addEventListener("click", async () => {
-          const d = state.investorDossier;
-          if (!d) return;
+          const d = state.investorDossier?.symbol === state.symbol ? state.investorDossier : null;
+          if (!d) {
+            showToast(`Loading price levels for ${state.symbol}...`, { tone: "info" });
+            return;
+          }
           const kind = btn.dataset.qalert;
           let cond = "price_above";
           let val = null;
@@ -2980,28 +3267,56 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             note = `Pullback to ${d.symbol} primary support floor`;
           } else if (kind === "stop") {
             cond = "price_below";
-            val = Number(d.price_zones?.stop_loss_level);
+            val = Number(d.price_zones?.protective_stop);
             note = `Protective ATR stop guardrail triggered on ${d.symbol}`;
           } else if (kind === "analyst_avg") {
             const avgPt = Number(activeAnalystPayload?.price_targets?.average);
-            if (!Number.isFinite(avgPt) || avgPt <= 0) return;
+            if (!Number.isFinite(avgPt) || avgPt <= 0) {
+              showToast(`Analyst consensus target not available yet for ${d.symbol}`, { tone: "warn" });
+              return;
+            }
             cond = avgPt >= Number(d.last_price || 0) ? "price_above" : "price_below";
             val = avgPt;
             note = `Wall Street consensus average price target (${fmtPrice(avgPt)})`;
           }
           if (!Number.isFinite(val) || val <= 0) {
-            showToast(`Price level not available yet for ${d.symbol}`);
+            showToast(`Price level not available yet for ${d.symbol}`, { tone: "warn" });
             return;
           }
-          await persistPriceAlert({
-            symbol: d.symbol,
-            condition_type: cond,
-            threshold_value: Number(val.toFixed(2)),
-            note,
-            is_active: true,
-          });
-          evaluateActivePriceAlerts();
-          showToast(`1-click alert set: ${d.symbol} ${cond === "price_above" ? "above" : "below"} ${fmtPrice(val)}`);
+          const roundedVal = Number(val.toFixed(2));
+          if (findExistingActiveAlert(d.symbol, cond, roundedVal)) {
+            syncHeroActionButtons();
+            showToast(`Alert already active: ${d.symbol} ${cond === "price_above" ? "above" : "below"} ${fmtPrice(roundedVal)}`, {
+              tone: "info",
+              actionLabel: "Manage Alerts",
+              onAction: () => navigateTo("workspace"),
+            });
+            return;
+          }
+          btn.disabled = true;
+          try {
+            await persistPriceAlert({
+              symbol: d.symbol,
+              condition_type: cond,
+              threshold_value: roundedVal,
+              note,
+              is_active: true,
+            });
+            evaluateActivePriceAlerts();
+            syncHeroActionButtons();
+            showToast(
+              `1-click alert set: ${d.symbol} ${cond === "price_above" ? "above" : "below"} ${fmtPrice(roundedVal)}`,
+              {
+                tone: "success",
+                actionLabel: "Manage Alerts",
+                onAction: () => navigateTo("workspace"),
+              }
+            );
+          } catch (err) {
+            showToast(`Could not set alert: ${err?.message || err}`, { tone: "error" });
+          } finally {
+            btn.disabled = false;
+          }
         });
       });
 
@@ -3034,16 +3349,19 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         });
       });
       const xbrlCanvas = $("inv-xbrl-bars-canvas");
-      xbrlCanvas?.addEventListener("mousemove", (ev) => {
+      const updateXbrlHoverFromClientX = (clientX) => {
+        if (!xbrlCanvas) return;
         const rect = xbrlCanvas.getBoundingClientRect();
-        const x = ev.clientX - rect.left;
+        const x = clientX - rect.left;
         const hit = xbrlHitZones.find((z) => x >= z.xStart && x <= z.xEnd);
         const nextIdx = hit ? hit.idx : -1;
         if (nextIdx !== xbrlHoverIdx) {
           xbrlHoverIdx = nextIdx;
           renderXbrlBarVisual();
         }
-      });
+      };
+      xbrlCanvas?.addEventListener("mousemove", (ev) => updateXbrlHoverFromClientX(ev.clientX));
+      xbrlCanvas?.addEventListener("pointerdown", (ev) => updateXbrlHoverFromClientX(ev.clientX));
       xbrlCanvas?.addEventListener("mouseleave", () => {
         if (xbrlHoverIdx !== -1) {
           xbrlHoverIdx = -1;
@@ -3118,20 +3436,36 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
       $("btn-inv-pin-watch").addEventListener("click", () => {
         const changed = toggleWatchlistPin(state.symbol);
+        syncHeroActionButtons();
         if (changed) {
           showToast(
             state.watchlist.includes(state.symbol)
               ? `Pinned ${state.symbol} to Watchlist`
-              : `Removed ${state.symbol} from Watchlist`
+              : `Removed ${state.symbol} from Watchlist`,
+            { tone: state.watchlist.includes(state.symbol) ? "success" : "info" }
           );
         }
       });
       $("btn-inv-add-portfolio").addEventListener("click", () => {
         const res = addSymbolToPortfolio(state.symbol);
-        if (res.status === "duplicate") showToast(`${state.symbol} is already in Portfolio Studio`);
-        else if (res.status === "evicted")
-          showToast(`Added ${state.symbol} to Portfolio Studio (replaced ${res.evicted})`);
-        else if (res.status === "added") showToast(`Added ${state.symbol} to Portfolio Studio`);
+        syncHeroActionButtons();
+        const openPortOpts = {
+          actionLabel: "View Portfolio",
+          onAction: () => {
+            state.portfolioActiveSubtab = "optimizer";
+            navigateTo("portfolio");
+          },
+        };
+        if (res.status === "duplicate") {
+          showToast(`${state.symbol} is already in Portfolio Studio`, { tone: "info", ...openPortOpts });
+        } else if (res.status === "evicted") {
+          showToast(`Added ${state.symbol} to Portfolio Studio (replaced ${res.evicted})`, {
+            tone: "success",
+            ...openPortOpts,
+          });
+        } else if (res.status === "added") {
+          showToast(`Added ${state.symbol} to Portfolio Studio`, { tone: "success", ...openPortOpts });
+        }
       });
       $("btn-inv-quick-alert")?.addEventListener("click", () => openQuickDrawer("alert"));
       $("btn-inv-quick-journal")?.addEventListener("click", () => openQuickDrawer("journal"));
@@ -3293,13 +3627,20 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           buildInvestorChart();
           populateChart(state.investorDossier);
         }
-        if (topic === "watchlist" && $("inv-pin-label")) {
-          $("inv-pin-label").textContent = state.watchlist.includes(state.symbol) ? "Pinned" : "Pin Watchlist";
+        if (
+          topic === "watchlist" ||
+          topic === "portfolio_symbols" ||
+          topic === "alerts" ||
+          topic === "journal" ||
+          topic === "cloud_synced"
+        ) {
+          syncHeroActionButtons();
         }
         if (topic === "invite_unlocked") {
           startLiveTickerForActiveSymbol();
         }
       });
+      syncHeroActionButtons();
 
       if (state.investorDossier?.symbol === state.symbol) {
         renderDossier(state.investorDossier);
@@ -3329,7 +3670,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       lastCompareReport = null;
       xbrlHoverIdx = -1;
       cmpSymbols = [];
-      if ($("inv-quick-action-drawer")) $("inv-quick-action-drawer").hidden = true;
+      state.investorDossier = null;
+      closeQuickDrawer();
+      syncHeroActionButtons();
       try {
         const d = await executeInvestorDossier();
         if (d) renderDossier(d);
