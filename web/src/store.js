@@ -292,6 +292,7 @@ export const state = {
   // Screener, Portfolio, Research & Broker Reports
   screenerReport: null,
   screenerLoading: false,
+  screenerProgress: null,
   screenerCohort: "broad_multi_cap",
   screenerUniverseFilter: "ALL",
   screenerSignalFilter: "ALL",

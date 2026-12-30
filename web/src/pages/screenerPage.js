@@ -13,10 +13,13 @@ const COLUMN_VIEWS = [
 ];
 
 const SCREENER_COHORTS = [
-  ["broad_multi_cap", "Broad Multi-Cap (70)"],
-  ["mid_cap_specialists", "Mid-Cap Specialists (No Mega-Caps)"],
-  ["emerging_growth", "Emerging Growth"],
-  ["etfs_funds_income", "ETFs, Funds & Bonds"],
+  ["broad_multi_cap", "Broad Multi-Cap (250)"],
+  ["mega_large_leaders", "Mega & Large Leaders (150)"],
+  ["mid_cap_specialists", "Mid-Cap Specialists (120)"],
+  ["emerging_growth", "Small & Emerging Growth (120)"],
+  ["etfs_funds_income", "ETFs, Funds & Bonds (80)"],
+  ["deep_sec_500", "Full U.S. 500 Scan (500)"],
+  ["my_watchlist", "My Watchlist"],
   ["active_13f_holdings", "Active 13F Holdings"],
 ];
 
@@ -134,6 +137,27 @@ export function createPageController({ navigateTo }) {
     document.querySelectorAll("[data-qpreset]").forEach((b) => {
       b.classList.toggle("active", b.dataset.qpreset === activePresetId);
     });
+  }
+
+  function renderProgressBanner() {
+    const wrap = $("scr-progress-wrap");
+    if (!wrap) return;
+    const p = state.screenerProgress;
+    if (!state.screenerLoading || !p || !p.total) {
+      wrap.hidden = true;
+      return;
+    }
+    wrap.hidden = false;
+    const pct = Math.min(100, Math.round(((p.done || 0) / Math.max(1, p.total)) * 100));
+    const lbl = $("scr-progress-label");
+    const bar = $("scr-progress-fill");
+    if (lbl) {
+      lbl.textContent =
+        p.phase === "scoring"
+          ? `Computing multi-factor alpha scores across ${p.total} live securities...`
+          : `Scanning ${p.done} / ${p.total} live securities (${pct}%)...`;
+    }
+    if (bar) bar.style.width = `${pct}%`;
   }
 
   function renderReport() {
@@ -399,8 +423,18 @@ export function createPageController({ navigateTo }) {
 
             <div id="scr-active-rules" hidden style="padding:8px 16px;border-bottom:1px solid var(--border-subtle);display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:var(--bg-elevated);"></div>
 
+            <div id="scr-progress-wrap" hidden style="padding:9px 16px;border-bottom:1px solid var(--border-subtle);background:var(--bg-elevated);">
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--text-secondary);margin-bottom:5px;">
+                <span id="scr-progress-label">Scanning live securities...</span>
+                <span class="mono-val" style="font-size:11px;color:var(--text-muted)">Parallel Local Quant Worker</span>
+              </div>
+              <div style="height:5px;border-radius:999px;background:var(--border-subtle);overflow:hidden;">
+                <div id="scr-progress-fill" style="height:100%;width:0%;background:var(--accent-primary);transition:width 0.16s ease;"></div>
+              </div>
+            </div>
+
             <div style="padding:12px 16px;border-bottom:1px solid var(--border-subtle);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
-              <span class="field-label" style="margin:0">LIVE UNIVERSE COHORT (STRATIFIED ACROSS 650+ EQUITIES, ETFS, FUNDS &amp; DIGITAL ASSETS)</span>
+              <span class="field-label" style="margin:0">LIVE UNIVERSE COHORT (STRATIFIED ACROSS 1,000+ EQUITIES, ETFS, FUNDS &amp; DIGITAL ASSETS)</span>
               <div class="cmd-filter-bar" id="screener-cohort-tabs" style="padding:0;border:none;background:transparent;flex-wrap:wrap;overflow:visible;">
                 ${SCREENER_COHORTS.map(
                   ([key, lbl]) =>
@@ -410,6 +444,11 @@ export function createPageController({ navigateTo }) {
                 ).join("")}
               </div>
             </div>
+            <form id="scr-custom-batch-form" style="padding:8px 16px;border-bottom:1px solid var(--border-subtle);display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:var(--bg-base);">
+              <span class="field-label" style="margin:0;white-space:nowrap;">CUSTOM TICKERS</span>
+              <input type="text" id="input-scr-custom-syms" class="text-input" placeholder="Scan any tickers from 10,000+ live securities (e.g. NVDA,PLTR,RY.TO,SHOP.TO,BTC-USD)..." style="flex:1;min-width:240px;height:30px;" />
+              <button type="submit" class="btn-outline compact" id="btn-scr-scan-custom">Scan Custom List</button>
+            </form>
             <div class="card-header">
               <div class="seg-control compact" id="screener-univ-filter" style="flex-wrap:wrap">
                 ${[
@@ -578,6 +617,33 @@ export function createPageController({ navigateTo }) {
         });
       });
 
+      $("scr-custom-batch-form")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const raw = ($("input-scr-custom-syms")?.value || "").trim();
+        const customSyms = Array.from(
+          new Set(
+            raw
+              .split(/[\s,;]+/)
+              .map((s) => s.trim().toUpperCase())
+              .filter((s) => /^[A-Z0-9.\-]{1,12}$/.test(s))
+          )
+        );
+        if (!customSyms.length) {
+          showToast("Enter at least one valid ticker symbol (e.g. AAPL, RY.TO, BTC-USD)");
+          return;
+        }
+        const btn = $("btn-scr-scan-custom");
+        if (btn) btn.disabled = true;
+        try {
+          await executeScreener({ cohort: "custom", symbols: customSyms });
+          showToast(`Scanned ${customSyms.length} custom ticker(s)`);
+        } catch (err) {
+          showToast(`Custom scan error: ${err?.message || err}`);
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      });
+
       outlet.querySelectorAll("#screener-cohort-tabs .filter-pill").forEach((pill) => {
         pill.addEventListener("click", async () => {
           const cohort = pill.dataset.cohort;
@@ -618,9 +684,11 @@ export function createPageController({ navigateTo }) {
       });
 
       unsubStore = subscribeStore((topic) => {
+        if (topic === "screener_progress" || topic === "screener_loading") renderProgressBanner();
         if (topic === "screener" || topic === "watchlist") renderReport();
       });
 
+      renderProgressBanner();
       if (!state.screenerReport) {
         try {
           await executeScreener();

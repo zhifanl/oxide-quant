@@ -135,7 +135,7 @@ function getWasmWorker() {
   if (wasmWorkerBroken || typeof Worker === "undefined") return null;
   if (!wasmWorker) {
     try {
-      const workerUrl = new URL("../workers/wasmWorker.js?v=6.4.1", import.meta.url);
+      const workerUrl = new URL("../workers/wasmWorker.js?v=6.5.0", import.meta.url);
       wasmWorker = new Worker(workerUrl, { type: "module" });
       wasmWorker.onmessage = (ev) => {
         const { id, ok, result, error } = ev.data || {};
@@ -167,7 +167,7 @@ function getWasmWorker() {
 async function ensureBrowserWasm() {
   if (state.wasm) return state.wasm;
   if (!browserWasmPromise) {
-    const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.4.1", import.meta.url).href;
+    const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.5.0", import.meta.url).href;
     browserWasmPromise = import(wasmEntryUrl)
       .then(async (mod) => {
         await mod.default();
@@ -253,7 +253,7 @@ export async function initRuntimeEngine() {
     }
   } catch (_) {}
 
-  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.4.1", import.meta.url).href;
+  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.5.0", import.meta.url).href;
   const [wasmMod, liveUni] = await Promise.all([
     import(wasmEntryUrl),
     fetchLiveMarketUniverse(),
@@ -535,29 +535,44 @@ export async function executeOptimizer() {
 
 export function resolveScreenerCohortSymbols(cohortKey = state.screenerCohort || "broad_multi_cap") {
   const cohorts = state.liveUniverse?.screener_cohorts || {};
+  if (cohortKey === "my_watchlist") {
+    const mine = Array.from(
+      new Set([
+        ...(state.watchlist || []),
+        ...(state.portfolioLots || []).map((l) => String(l.symbol || "").trim().toUpperCase()),
+      ])
+    ).filter((s) => s && !s.startsWith("STRESS-"));
+    if (mine.length >= 1) return mine.slice(0, 100);
+  }
   if (cohortKey === "active_13f_holdings") {
     const held = (state.active13fReport?.holdings || [])
       .map((h) => String(h.symbol || "").trim().toUpperCase())
       .filter((s) => /^[A-Z.\-]{1,6}$/.test(s));
-    const uniqueHeld = Array.from(new Set(held)).slice(0, 42);
+    const uniqueHeld = Array.from(new Set(held)).slice(0, 100);
     if (uniqueHeld.length >= 3) return uniqueHeld;
   }
 
   if (Array.isArray(cohorts[cohortKey]) && cohorts[cohortKey].length > 0) {
-    return cohorts[cohortKey].slice(0, 70);
+    return cohorts[cohortKey].slice(0, 500);
   }
 
   const allInst = state.catalog?.instruments || state.liveUniverse?.instruments || [];
-  if (cohortKey === "mid_cap_specialists") {
-    const mid = allInst
-      .filter((i) => i.market_tier === "Large-Cap" || i.market_tier === "Mid-Cap")
+  if (cohortKey === "mega_large_leaders") {
+    const top = allInst
+      .filter((i) => i.market_tier === "Mega-Cap" || i.market_tier === "Large-Cap")
       .map((i) => i.symbol)
-      .slice(0, 56);
+      .slice(0, 150);
+    if (top.length >= 15) return top;
+  } else if (cohortKey === "mid_cap_specialists") {
+    const mid = allInst
+      .filter((i) => i.market_tier === "Mid-Cap" || i.market_tier === "Large-Cap")
+      .map((i) => i.symbol)
+      .slice(0, 120);
     if (mid.length >= 10) return mid;
   } else if (cohortKey === "emerging_growth") {
     const emg = allInst
       .filter((i) => i.market_tier === "Emerging Cap" || i.market_tier === "Mid-Cap")
-      .slice(-56)
+      .slice(-120)
       .map((i) => i.symbol);
     if (emg.length >= 10) return emg;
   } else if (cohortKey === "etfs_funds_income") {
@@ -569,13 +584,55 @@ export function resolveScreenerCohortSymbols(cohortKey = state.screenerCohort ||
           i.universe === "Mutual Funds"
       )
       .map((i) => i.symbol)
-      .slice(0, 42);
+      .slice(0, 80);
     if (funds.length >= 6) return funds;
+  } else if (cohortKey === "deep_sec_500") {
+    const eq = allInst
+      .filter((i) => i.market_tier)
+      .map((i) => i.symbol)
+      .slice(0, 500);
+    if (eq.length >= 50) return eq;
   }
 
   return state.liveUniverse?.screener_symbols?.length > 0
-    ? state.liveUniverse.screener_symbols.slice(0, 70)
-    : allInst.slice(0, 56).map((i) => i.symbol);
+    ? state.liveUniverse.screener_symbols.slice(0, 250)
+    : allInst.slice(0, 250).map((i) => i.symbol);
+}
+
+async function fetchScreenerDatasetsPooled(syms, reqToken, concurrency = 16) {
+  const results = new Array(syms.length);
+  let nextIdx = 0;
+  let doneCount = 0;
+  const total = syms.length;
+
+  state.screenerProgress = { done: 0, total, phase: "fetching" };
+  notifyStore("screener_progress");
+
+  const workerCount = Math.min(concurrency, Math.max(1, total));
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIdx < total) {
+        if (!isCurrentRequest("screener", reqToken)) return;
+        const i = nextIdx++;
+        try {
+          results[i] = await loadWasmMarketDataset(syms[i], "1d", 160, {
+            allowSynthetic: false,
+          });
+        } catch (_) {
+          results[i] = null;
+        }
+        doneCount += 1;
+        if (doneCount === total || doneCount % 8 === 0) {
+          if (isCurrentRequest("screener", reqToken)) {
+            state.screenerProgress = { done: doneCount, total, phase: "fetching" };
+            notifyStore("screener_progress");
+          }
+        }
+      }
+    })
+  );
+
+  return results.filter((ds) => ds && !ds.isSynthetic && Array.isArray(ds.candles) && ds.candles.length >= 40);
 }
 
 export async function executeScreener(opts = {}) {
@@ -585,85 +642,54 @@ export async function executeScreener(opts = {}) {
   const activeCohort = state.screenerCohort || "broad_multi_cap";
   const params = buildParamsPayload();
   const risk = buildRiskPayload();
-  const syms =
-    Array.isArray(opts.symbols) && opts.symbols.length > 0
-      ? opts.symbols.slice(0, 70)
-      : resolveScreenerCohortSymbols(activeCohort);
+  const syms = Array.from(
+    new Set(
+      (
+        Array.isArray(opts.symbols) && opts.symbols.length > 0
+          ? opts.symbols
+          : resolveScreenerCohortSymbols(activeCohort)
+      )
+        .map((s) => String(s || "").trim().toUpperCase())
+        .filter((s) => s && !s.startsWith("STRESS-"))
+    )
+  ).slice(0, 500);
 
   const reqToken = nextRequestToken("screener");
   state.screenerLoading = true;
+  state.screenerProgress = { done: 0, total: syms.length, phase: "fetching" };
   notifyStore("screener_loading");
+  notifyStore("screener_progress");
   let report;
 
   try {
-    if (state.runtimeMode === "server") {
-      if (state.isCloudflareEdge && syms.length > 14) {
-        // Shard across parallel Cloudflare Edge Worker isolates (~16 subrequests/shard << 50 Free-Plan cap)
-        const chunks = [];
-        for (let i = 0; i < syms.length; i += 14) {
-          chunks.push(syms.slice(i, i + 14));
-        }
-        const partReports = await Promise.all(
-          chunks.map(async (chunkSyms) => {
-            const resp = await fetch(`${ASSET_PREFIX}api/screener`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                symbols: chunkSyms,
-                twelve_data_key: state.twelveDataKey || null,
-                strategy_id: state.strategyId,
-                params,
-                risk,
-              }),
-            });
-            return resp.ok ? await resp.json() : null;
-          })
-        );
-        const mergedRows = [];
-        const seen = new Set();
-        let bullCount = 0;
-        let squeezeCount = 0;
-        let actionableCount = 0;
-        for (const pr of partReports) {
-          if (!pr || !Array.isArray(pr.rows)) continue;
-          bullCount += Number(pr.bull_regime_count || 0);
-          squeezeCount += Number(pr.squeeze_count || 0);
-          actionableCount += Number(pr.actionable_signals_count || 0);
-          for (const row of pr.rows) {
-            if (row?.symbol && !seen.has(row.symbol)) {
-              seen.add(row.symbol);
-              mergedRows.push(row);
-            }
-          }
-        }
-        mergedRows.sort((a, b) => (b.composite_alpha_score || 0) - (a.composite_alpha_score || 0));
-        report = {
-          scanned_count: mergedRows.length,
-          bull_regime_count: bullCount,
-          squeeze_count: squeezeCount,
-          actionable_signals_count: actionableCount,
-          cohort: activeCohort,
-          rows: mergedRows,
-        };
-      } else {
-        report = await fetchJson(`${ASSET_PREFIX}api/screener`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            symbols: syms.length ? syms : undefined,
-            twelve_data_key: state.twelveDataKey || null,
-            strategy_id: state.strategyId,
-            params,
-            risk,
-          }),
-        });
-        if (report) report.cohort = activeCohort;
-      }
+    // Use local native Rust server when running locally; offload Cloudflare Edge & GitHub Pages
+    // large multi-cap scans (up to 500 tickers) to Browser-WASM Web Worker at 0ms server CPU ($0.00 cost).
+    const useLocalNativeServer =
+      state.runtimeMode === "server" && !state.isCloudflareEdge && syms.length <= 75;
+
+    if (useLocalNativeServer) {
+      report = await fetchJson(`${ASSET_PREFIX}api/screener`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          symbols: syms.length ? syms : undefined,
+          twelve_data_key: state.twelveDataKey || null,
+          strategy_id: state.strategyId,
+          params,
+          risk,
+        }),
+      });
+      if (report) report.cohort = activeCohort;
     } else {
       const [datasets, fundMap] = await Promise.all([
-        Promise.all(syms.map((sym) => loadWasmMarketDataset(sym, "1d", 160))),
+        fetchScreenerDatasetsPooled(syms, reqToken, 16),
         fetchWasmBatchFundamentals(syms),
       ]);
+      if (!isCurrentRequest("screener", reqToken)) return null;
+
+      state.screenerProgress = { done: syms.length, total: syms.length, phase: "scoring" };
+      notifyStore("screener_progress");
+
       const assets = datasets.map((ds) => {
         const meta = getInstrumentMeta(ds.symbol);
         return {
@@ -675,22 +701,20 @@ export async function executeScreener(opts = {}) {
           candles: ds.candles,
         };
       });
-      report = JSON.parse(
-        state.wasm.wasm_run_screener_json(
-          JSON.stringify({
-            assets,
-            strategy_id: state.strategyId,
-            params,
-            risk,
-          })
-        )
-      );
+      report = await callBrowserWasmJson("wasm_run_screener_json", {
+        assets,
+        strategy_id: state.strategyId,
+        params,
+        risk,
+      });
       if (report) report.cohort = activeCohort;
     }
   } finally {
     if (isCurrentRequest("screener", reqToken)) {
       state.screenerLoading = false;
+      state.screenerProgress = null;
       notifyStore("screener_loading");
+      notifyStore("screener_progress");
     }
   }
 

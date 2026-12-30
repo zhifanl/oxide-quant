@@ -11,6 +11,7 @@ import {
   fetchEdgeMarketPulse,
   fetchEdgeNews,
   fetchEdgeWatchlistQuotes,
+  getKvBudgetSnapshot,
   isCryptoSymbol,
   loadEdgeMarketCandles,
 } from "./marketData.mjs";
@@ -63,6 +64,8 @@ function buildCorsHeaders(request, env) {
   const headers = {
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Oxide-Desk, X-Turnstile-Token",
+    "Access-Control-Expose-Headers":
+      "X-Oxide-Colo, X-Oxide-Edge-Cache, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Retry-After",
     Vary: "Origin",
   };
   if (allowed) {
@@ -531,6 +534,113 @@ function recordInviteFailure(ip) {
   }
 }
 
+// Tiered Per-IP API Rate Limiter & $0.00 Free-Tier Budget Guardrail
+const API_RATE_LIMIT_TIERS = {
+  read: { limit: 120, windowMs: 60_000 },
+  compute: { limit: 35, windowMs: 60_000 },
+  broker: { limit: 45, windowMs: 60_000 },
+  ai: { limit: 15, windowMs: 60_000 },
+  auth: { limit: 20, windowMs: 15 * 60_000 },
+};
+const apiRateMap = new Map();
+let isolateDayBucket = Math.floor(Date.now() / 86_400_000);
+let isolateRequestsToday = 0;
+let lastBudgetWebhookMs = 0;
+
+function resolveRateTier(path) {
+  if (path === "/api/invite/verify" || path === "/api/turnstile/verify") return "auth";
+  if (path.startsWith("/api/ai/")) return "ai";
+  if (path.startsWith("/api/live/")) return "broker";
+  if (
+    path === "/api/screener" ||
+    path === "/api/backtest" ||
+    path === "/api/compare" ||
+    path === "/api/optimize" ||
+    path === "/api/portfolio" ||
+    path === "/api/investor/dossier" ||
+    path === "/api/compare/tickers" ||
+    path === "/api/valuation/dcf" ||
+    path === "/api/income/drip" ||
+    path === "/api/psychology/analyze" ||
+    path === "/api/disciplines/portfolio" ||
+    path === "/api/masters/portfolio"
+  ) {
+    return "compute";
+  }
+  return "read";
+}
+
+function checkApiRateLimit(ip, path) {
+  const tier = resolveRateTier(path);
+  const spec = API_RATE_LIMIT_TIERS[tier] || API_RATE_LIMIT_TIERS.read;
+  const now = Date.now();
+  if (apiRateMap.size > 1200) {
+    for (const [k, v] of apiRateMap.entries()) {
+      if (now >= v.resetAt) apiRateMap.delete(k);
+    }
+    if (apiRateMap.size > 1200) apiRateMap.clear();
+  }
+  const key = `${tier}:${ip}`;
+  let rec = apiRateMap.get(key);
+  if (!rec || now >= rec.resetAt) {
+    rec = { count: 1, resetAt: now + spec.windowMs };
+    apiRateMap.set(key, rec);
+  } else {
+    rec.count += 1;
+  }
+  const remaining = Math.max(0, spec.limit - rec.count);
+  const retryAfterSec = Math.max(1, Math.ceil((rec.resetAt - now) / 1000));
+  const headers = {
+    "X-RateLimit-Limit": String(spec.limit),
+    "X-RateLimit-Remaining": String(remaining),
+    "X-RateLimit-Reset": String(Math.ceil(rec.resetAt / 1000)),
+  };
+  if (rec.count > spec.limit) {
+    return { allowed: false, tier, limit: spec.limit, retryAfterSec, headers };
+  }
+  return { allowed: true, tier, limit: spec.limit, retryAfterSec: 0, headers };
+}
+
+function notifyBudgetWebhookIfConfigured(env, ctx, eventName, detail) {
+  const hookUrl = String(env?.BUDGET_ALERT_WEBHOOK_URL || "").trim();
+  if (!hookUrl || !/^https:\/\//.test(hookUrl)) return;
+  const now = Date.now();
+  if (now - lastBudgetWebhookMs < 6 * 3_600_000) return;
+  lastBudgetWebhookMs = now;
+  const text = `[OxideQuant $0 Budget Guard] ${eventName}: ${JSON.stringify(detail)}`;
+  const p = fetch(hookUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ content: text, text }),
+    signal: AbortSignal.timeout(4_000),
+  }).catch(() => {});
+  if (ctx) ctx.waitUntil(p);
+}
+
+function trackIsolateTrafficBudget(env, ctx, colo) {
+  const curDay = Math.floor(Date.now() / 86_400_000);
+  if (curDay !== isolateDayBucket) {
+    isolateDayBucket = curDay;
+    isolateRequestsToday = 0;
+  }
+  isolateRequestsToday += 1;
+  // Soft alert if a single isolate handles >= 25,000 API calls in one UTC day (25% of 100k Free Plan)
+  if (isolateRequestsToday === 25_000) {
+    console.warn(
+      JSON.stringify({
+        event: "free_tier_request_guard_warning",
+        isolate_requests_today: isolateRequestsToday,
+        colo,
+      })
+    );
+    notifyBudgetWebhookIfConfigured(env, ctx, "High Daily API Volume", {
+      isolate_requests_today: isolateRequestsToday,
+      daily_free_cap: 100000,
+      colo,
+    });
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -542,10 +652,6 @@ export default {
     if (path.startsWith("/api/") && contentLength > 2_000_000) {
       return jsonResponse({ error: "request_too_large" }, 413, {}, corsHeaders);
     }
-    const replyJson = (body, status = 200, extraHeaders = {}) =>
-      jsonResponse(body, status, extraHeaders, corsHeaders);
-    const replyRawJson = (rawJson, status = 200, extraHeaders = {}) =>
-      rawJsonResponse(rawJson, status, extraHeaders, corsHeaders);
 
     if (request.method === "OPTIONS" && path.startsWith("/api/")) {
       return new Response(null, {
@@ -574,6 +680,45 @@ export default {
       return new Response("Not Found", { status: 404, headers: SECURITY_HEADERS });
     }
 
+    const clientIp =
+      request.headers.get("CF-Connecting-IP") ||
+      request.headers.get("X-Forwarded-For")?.split(",")[0]?.trim() ||
+      "unknown";
+    trackIsolateTrafficBudget(env, ctx, colo);
+    const rl = checkApiRateLimit(clientIp, path);
+    if (!rl.allowed) {
+      console.warn(
+        JSON.stringify({
+          event: "api_rate_limited",
+          tier: rl.tier,
+          path,
+          colo,
+        })
+      );
+      return jsonResponse(
+        {
+          error: "rate_limited",
+          tier: rl.tier,
+          limit: rl.limit,
+          retry_after_sec: rl.retryAfterSec,
+          message: `Rate limit exceeded (${rl.limit} req/window for ${rl.tier} tier). Retry in ${rl.retryAfterSec}s.`,
+        },
+        429,
+        {
+          ...rl.headers,
+          "Retry-After": String(rl.retryAfterSec),
+          "Cache-Control": "no-store",
+          "X-Oxide-Colo": colo,
+        },
+        corsHeaders
+      );
+    }
+
+    const replyJson = (body, status = 200, extraHeaders = {}) =>
+      jsonResponse(body, status, { ...rl.headers, ...extraHeaders }, corsHeaders);
+    const replyRawJson = (rawJson, status = 200, extraHeaders = {}) =>
+      rawJsonResponse(rawJson, status, { ...rl.headers, ...extraHeaders }, corsHeaders);
+
     try {
       // 1. Edge Health & Capabilities Discovery
       if (path === "/api/health" && request.method === "GET") {
@@ -582,7 +727,7 @@ export default {
           {
             status: "ok",
             engine: "cloudflare-edge-rust-wasm",
-            version: "6.4.1",
+            version: "6.5.0",
             edge_colo: colo,
             turnstile_sitekey: tsEnabled ? env.TURNSTILE_SITEKEY : null,
             capabilities: {
@@ -597,6 +742,21 @@ export default {
               factor_disciplines: 10,
               validation_invariants: 20,
               browser_wasm_offload: true,
+              multi_cap_screener_max: 500,
+              tiered_rate_limiting: true,
+            },
+            rate_limits: {
+              read_per_min: API_RATE_LIMIT_TIERS.read.limit,
+              compute_per_min: API_RATE_LIMIT_TIERS.compute.limit,
+              broker_per_min: API_RATE_LIMIT_TIERS.broker.limit,
+              ai_per_min: API_RATE_LIMIT_TIERS.ai.limit,
+              auth_per_15m: 10,
+            },
+            cost_guard: {
+              plan: "free_tier_hard_capped",
+              target_spend_usd: 0,
+              kv_budget: getKvBudgetSnapshot(),
+              webhook_alert_configured: Boolean(env?.BUDGET_ALERT_WEBHOOK_URL),
             },
           },
           200,
@@ -669,7 +829,12 @@ export default {
           env,
           ctx,
           action,
-          url.searchParams
+          url.searchParams,
+          (info) =>
+            notifyBudgetWebhookIfConfigured(env, ctx, "KV Write Budget >= 80%", {
+              ...info,
+              colo,
+            })
         );
         console.log(
           JSON.stringify({
@@ -715,7 +880,7 @@ export default {
               .map((s) => String(s || "").trim().toUpperCase())
               .filter(Boolean)
           )
-        ).slice(0, 30);
+        ).slice(0, 50);
         const batchMap = await fetchEdgeBatchFundamentals(syms);
         const fundamentals = {};
         for (const [k, v] of batchMap.entries()) fundamentals[k] = v;

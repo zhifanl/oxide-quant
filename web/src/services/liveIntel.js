@@ -11,7 +11,10 @@ function buildIntelUrl(queryString) {
   if (state.runtimeMode === "server" || state.isCloudflareEdge) {
     return `${ASSET_PREFIX}api/intel?${queryString}`;
   }
-  if (queryString.startsWith("action=analyst_targets")) {
+  if (
+    queryString.startsWith("action=analyst_targets") ||
+    queryString.startsWith("action=universe")
+  ) {
     return `${CLOUDFLARE_EDGE_API_BASE}/api/intel?${queryString}`;
   }
   return `${LIVE_INTEL_URL}?${queryString}`;
@@ -201,7 +204,7 @@ export async function fetchLiveMarketUniverse() {
   try {
     const primaryUrl = buildIntelUrl("action=universe");
     let resp = await fetch(primaryUrl);
-    if (!resp.ok && state.isCloudflareEdge) {
+    if (!resp.ok && primaryUrl !== `${LIVE_INTEL_URL}?action=universe`) {
       resp = await fetch(`${LIVE_INTEL_URL}?action=universe`);
     }
     if (resp.ok) {
@@ -774,8 +777,8 @@ export async function fetchWasmBatchFundamentals(symbols) {
   if (state.isCloudflareEdge) endpoints.push(`${ASSET_PREFIX}api/fundamentals/batch`);
   endpoints.push(`${CLOUDFLARE_EDGE_API_BASE}/api/fundamentals/batch`);
 
-  for (let i = 0; i < missing.length; i += 25) {
-    const chunk = missing.slice(i, i + 25);
+  for (let i = 0; i < missing.length; i += 50) {
+    const chunk = missing.slice(i, i + 50);
     let chunkLoaded = false;
     for (const endpoint of endpoints) {
       try {
@@ -961,12 +964,18 @@ async function fetchWasmCnbcHarmonyCandles(cnbcSym, effectiveTf, safeLimit) {
   if (candles.length < 40) return null;
   return { companyName: bd.companyName || "", candles };
 }
-export async function loadWasmMarketDataset(symbol, timeframe, limit) {
+export async function loadWasmMarketDataset(
+  symbol,
+  timeframe,
+  limit,
+  { allowSynthetic = true } = {}
+) {
   const safeLimit = Math.max(60, Math.min(12_000, Number(limit) || 2_520));
   const upper = symbol.trim().toUpperCase();
   const nowSec = Math.floor(Date.now() / 1000);
 
   if (upper.startsWith("STRESS-")) {
+    if (!allowSynthetic || !state.wasm) return null;
     const candles = JSON.parse(
       state.wasm.wasm_generate_stress_candles_json(
         upper,
@@ -1114,6 +1123,8 @@ export async function loadWasmMarketDataset(symbol, timeframe, limit) {
       }
     } catch (_) {}
   }
+
+  if (!allowSynthetic || !state.wasm) return null;
 
   const fallback = JSON.parse(
     state.wasm.wasm_generate_stress_candles_json(upper, timeframe, safeLimit, 0, nowSec)

@@ -1,6 +1,6 @@
 {
   "name": "oxide-quant",
-  "version": "6.4.1",
+  "version": "6.5.0",
   "private": true,
   "type": "module",
   "description": "OxideQuant — Live Market Research, 10-Category SEC 13F Explorer, 8-Model Rust-WASM Quant Engine & 24/7 Cloudflare SQLite Durable Object Paper Broker",

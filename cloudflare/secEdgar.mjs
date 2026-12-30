@@ -425,13 +425,14 @@ function mapSymbologyItem(item) {
 }
 
 export async function buildBroadEdgeUniverse(env) {
-  // 22 generic asset-class & sector phrases (zero hardcoded tickers or institution names)
+  // 24 generic asset-class & sector phrases (zero hardcoded tickers or institution names)
   const discoveryPhrases = [
     "S&P 500",
     "500 Index",
     "Total Stock",
     "Nasdaq 100",
     "Russell 2000",
+    "Small Cap ETF",
     "International Index",
     "Emerging Markets",
     "Dividend Equity",
@@ -448,6 +449,7 @@ export async function buildBroadEdgeUniverse(env) {
     "Financial Select",
     "Energy Select",
     "Real Estate",
+    "Growth Fund",
     "Balanced Fund",
   ];
 
@@ -459,32 +461,32 @@ export async function buildBroadEdgeUniverse(env) {
       .then((r) => (r.ok ? r.json() : []))
       .catch(() => []),
     fetch("https://api.coinbase.com/api/v3/brokerage/market/products?product_type=SPOT&limit=80", {
-      headers: { "User-Agent": "OxideQuant-Cloudflare-Edge/4.4", Accept: "application/json" },
+      headers: { "User-Agent": "OxideQuant-Cloudflare-Edge/6.5", Accept: "application/json" },
       signal: AbortSignal.timeout(5_500),
     })
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null),
-    ...discoveryPhrases.map((p) => cnbcSymLookup(p, 14)),
+    ...discoveryPhrases.map((p) => cnbcSymLookup(p, 18)),
   ]);
 
   const bySymbol = new Map();
 
-  // 1. Top 650 primary US exchange-listed (NYSE / Nasdaq / CBOE) SEC Equities across 12 sectors & 4 cap tiers
+  // 1. Top 1,000 primary US exchange-listed (NYSE / Nasdaq / CBOE) SEC Equities across 12 sectors & 4 cap tiers
   const primaryListedEquities = secCompanies.filter((c) => {
     const ex = String(c.exchange || "").toUpperCase();
     return ex === "NASDAQ" || ex === "NYSE" || ex === "CBOE";
   });
   const equityPool = primaryListedEquities.length >= 200 ? primaryListedEquities : secCompanies;
   const classifiedEquities = [];
-  for (let idx = 0; idx < Math.min(650, equityPool.length); idx++) {
+  for (let idx = 0; idx < Math.min(1000, equityPool.length); idx++) {
     const c = equityPool[idx];
     const cls = classifyEquityOrEtfSector(c.name, false, false, c.exchange);
     const tier =
-      idx < 45
+      idx < 80
         ? "Mega-Cap"
-        : idx < 180
+        : idx < 280
         ? "Large-Cap"
-        : idx < 420
+        : idx < 620
         ? "Mid-Cap"
         : "Emerging Cap";
     const entry = {
@@ -525,9 +527,9 @@ export async function buildBroadEdgeUniverse(env) {
   }
 
   const quotes = await cnbcBatchQuotes([
-    ...rawEtfSyms.slice(0, 30),
-    ...rawBondCmdSyms.slice(0, 20),
-    ...rawFundSyms.slice(0, 30),
+    ...rawEtfSyms.slice(0, 50),
+    ...rawBondCmdSyms.slice(0, 30),
+    ...rawFundSyms.slice(0, 45),
   ]);
 
   const etfSymbols = rawEtfSyms
@@ -659,11 +661,14 @@ export async function buildBroadEdgeUniverse(env) {
   };
 
   const instruments = Array.from(bySymbol.values());
-  const megaStratified = sampleStratifiedEquities(0, 45, 14);
-  const largeStratified = sampleStratifiedEquities(45, 190, 16);
-  const midStratified = sampleStratifiedEquities(190, 440, 12);
-  const specialistMidPool = sampleStratifiedEquities(45, 380, 44);
-  const emergingGrowthPool = sampleStratifiedEquities(280, 650, 46);
+  const megaStratified = sampleStratifiedEquities(0, 80, 55);
+  const largeStratified = sampleStratifiedEquities(80, 280, 75);
+  const midStratified = sampleStratifiedEquities(280, 620, 55);
+  const emergingStratified = sampleStratifiedEquities(620, 1000, 25);
+  const megaLargePool = sampleStratifiedEquities(0, 280, 150);
+  const specialistMidPool = sampleStratifiedEquities(220, 650, 106);
+  const emergingGrowthPool = sampleStratifiedEquities(520, 1000, 106);
+  const deepSec500Pool = sampleStratifiedEquities(0, 1000, 500);
 
   const defaultWatchlist = Array.from(
     new Set([
@@ -693,36 +698,39 @@ export async function buildBroadEdgeUniverse(env) {
       ...megaStratified,
       ...largeStratified,
       ...midStratified,
-      ...etfSymbols.slice(0, 9),
-      ...bondCmdSymbols.slice(0, 6),
-      ...fundSymbols.slice(0, 7),
-      ...cryptoSymbols.slice(0, 6),
+      ...emergingStratified,
+      ...etfSymbols.slice(0, 16),
+      ...bondCmdSymbols.slice(0, 10),
+      ...fundSymbols.slice(0, 10),
+      ...cryptoSymbols.slice(0, 8),
     ])
-  ).slice(0, 70);
+  ).slice(0, 250);
+
+  const megaLargeLeadersCohort = Array.from(new Set(megaLargePool)).slice(0, 150);
 
   const midCapSpecialistsCohort = Array.from(
     new Set([
       ...specialistMidPool,
-      ...etfSymbols.slice(3, 9),
-      ...fundSymbols.slice(0, 6),
+      ...etfSymbols.slice(3, 12),
+      ...fundSymbols.slice(0, 8),
     ])
-  ).slice(0, 56);
+  ).slice(0, 120);
 
   const emergingGrowthCohort = Array.from(
     new Set([
       ...emergingGrowthPool,
-      ...etfSymbols.slice(0, 4),
-      ...cryptoSymbols.slice(0, 6),
+      ...etfSymbols.slice(0, 6),
+      ...cryptoSymbols.slice(0, 10),
     ])
-  ).slice(0, 56);
+  ).slice(0, 120);
 
   const etfsFundsIncomeCohort = Array.from(
     new Set([
-      ...etfSymbols.slice(0, 16),
-      ...bondCmdSymbols.slice(0, 12),
-      ...fundSymbols.slice(0, 14),
+      ...etfSymbols.slice(0, 32),
+      ...bondCmdSymbols.slice(0, 22),
+      ...fundSymbols.slice(0, 26),
     ])
-  ).slice(0, 42);
+  ).slice(0, 80);
 
   return {
     fetched_at: new Date().toISOString(),
@@ -734,9 +742,11 @@ export async function buildBroadEdgeUniverse(env) {
     screener_symbols: broadMultiCapCohort,
     screener_cohorts: {
       broad_multi_cap: broadMultiCapCohort,
+      mega_large_leaders: megaLargeLeadersCohort,
       mid_cap_specialists: midCapSpecialistsCohort,
       emerging_growth: emergingGrowthCohort,
       etfs_funds_income: etfsFundsIncomeCohort,
+      deep_sec_500: deepSec500Pool,
     },
   };
 }

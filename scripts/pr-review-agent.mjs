@@ -225,11 +225,17 @@ function walkFiles(relDir, filterFn) {
   );
 }
 
-// 6. Strict $0.00 Free-Tier Cost & Idle Quota Guardrails Audit
+// 6. Strict $0.00 Free-Tier Cost, Rate-Limit & Idle Quota Guardrails Audit
 {
   const cfCfg = fs.readFileSync(path.join(ROOT, "cloudflare.config.ts"), "utf8");
   const cfDeploy = fs.readFileSync(path.join(ROOT, "scripts/deploy-cloudflare.mjs"), "utf8");
   const doSrc = fs.readFileSync(path.join(ROOT, "cloudflare/brokerDO.mjs"), "utf8");
+  const workerSrc = fs.readFileSync(path.join(ROOT, "cloudflare/worker.mjs"), "utf8");
+  const mdSrc = fs.readFileSync(path.join(ROOT, "cloudflare/marketData.mjs"), "utf8");
+  const sbFnSrc = fs.readFileSync(
+    path.join(ROOT, "supabase/functions/live-intel/index.ts"),
+    "utf8"
+  );
   const wfFiles = walkFiles(".github/workflows", (f) => f.endsWith(".yml"));
 
   const issues = [];
@@ -243,6 +249,15 @@ function walkFiles(relDir, filterFn) {
   ) {
     issues.push("brokerDO.mjs missing >=60s/12h idle free-quota alarm guardrails");
   }
+  if (!workerSrc.includes("checkApiRateLimit(") || !workerSrc.includes("429")) {
+    issues.push("cloudflare/worker.mjs missing tiered per-IP API rate limiter (HTTP 429)");
+  }
+  if (!mdSrc.includes("MAX_KV_WRITES_PER_HOUR")) {
+    issues.push("cloudflare/marketData.mjs missing Free-Tier hourly KV write budget guard");
+  }
+  if (!sbFnSrc.includes("checkSupabaseRateLimit(")) {
+    issues.push("supabase/functions/live-intel/index.ts missing per-IP rate limiter");
+  }
   for (const wf of wfFiles) {
     const yml = fs.readFileSync(path.join(ROOT, wf), "utf8");
     if (/\b(OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY)\b/.test(yml)) {
@@ -253,10 +268,10 @@ function walkFiles(relDir, filterFn) {
   recordCheck(
     "free-tier-zero-cost",
     "Cost & Quotas",
-    "Strict $0.00 free-tier bindings, zero paid API keys & idle DO quota guardrails",
+    "Strict $0.00 free-tier bindings, tiered rate limits, KV budget guard & idle DO caps",
     issues.length === 0,
     issues.length === 0
-      ? "0 paid bindings/keys; 60s unattended alarm throttle + 12h auto-pause + preview KV write isolation active"
+      ? "0 paid bindings/keys; tiered CF+SB rate limits + 35/hr KV write guard + 60s/12h DO auto-pause active"
       : issues.join("; ")
   );
 }

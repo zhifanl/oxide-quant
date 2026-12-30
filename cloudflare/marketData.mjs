@@ -355,7 +355,58 @@ async function fetchEdgeAnalystTargets(rawSymbol) {
   };
 }
 
-export async function fetchCachedIntel(env, ctx, action, searchParams) {
+const MAX_KV_WRITES_PER_HOUR = 35; // 35/hr <= 840/day << 1,000/day Free-Tier KV write cap
+let kvBudgetHourBucket = Math.floor(Date.now() / 3_600_000);
+let kvWritesThisHour = 0;
+let kvWarnedBucket = -1;
+
+export function getKvBudgetSnapshot() {
+  const curBucket = Math.floor(Date.now() / 3_600_000);
+  if (curBucket !== kvBudgetHourBucket) {
+    kvBudgetHourBucket = curBucket;
+    kvWritesThisHour = 0;
+  }
+  return {
+    writes_this_hour: kvWritesThisHour,
+    hourly_cap: MAX_KV_WRITES_PER_HOUR,
+    daily_free_limit: 1000,
+    edge_cache_only_fallback: kvWritesThisHour >= MAX_KV_WRITES_PER_HOUR,
+  };
+}
+
+function tryConsumeKvWriteSlot(onWarn = null) {
+  const curBucket = Math.floor(Date.now() / 3_600_000);
+  if (curBucket !== kvBudgetHourBucket) {
+    kvBudgetHourBucket = curBucket;
+    kvWritesThisHour = 0;
+  }
+  if (kvWritesThisHour >= MAX_KV_WRITES_PER_HOUR) {
+    return false;
+  }
+  kvWritesThisHour += 1;
+  if (kvWritesThisHour >= Math.floor(MAX_KV_WRITES_PER_HOUR * 0.8) && kvWarnedBucket !== curBucket) {
+    kvWarnedBucket = curBucket;
+    console.warn(
+      JSON.stringify({
+        event: "kv_write_budget_warning",
+        writes_this_hour: kvWritesThisHour,
+        hourly_cap: MAX_KV_WRITES_PER_HOUR,
+        action: "approaching_free_tier_guardrail",
+      })
+    );
+    if (typeof onWarn === "function") {
+      try {
+        onWarn({
+          writes_this_hour: kvWritesThisHour,
+          hourly_cap: MAX_KV_WRITES_PER_HOUR,
+        });
+      } catch (_) {}
+    }
+  }
+  return true;
+}
+
+export async function fetchCachedIntel(env, ctx, action, searchParams, onBudgetWarn = null) {
   const q = (searchParams.get("q") || "").trim();
   const cik = (searchParams.get("cik") || "").trim();
   const category = (searchParams.get("category") || "all_recent").trim();
@@ -402,9 +453,9 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
     kvTtl = 1800;
     edgeMaxAge = 600;
   } else if (action === "universe") {
-    kvKey = "universe:v6";
-    kvTtl = 900;
-    edgeMaxAge = 300;
+    kvKey = "universe:v7";
+    kvTtl = 1800;
+    edgeMaxAge = 600;
   } else if (action === "search") {
     kvKey = `sym_search:v2:${q.toLowerCase()}`;
     kvTtl = 600;
@@ -519,7 +570,12 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
       action === "company_filings" ||
       action === "xbrl_financials" ||
       action === "insider_flow";
-    if (shouldPersistKv && env.OXIDE_INTEL_KV && String(env.OXIDE_ENV || "") !== "preview") {
+    if (
+      shouldPersistKv &&
+      env.OXIDE_INTEL_KV &&
+      String(env.OXIDE_ENV || "") !== "preview" &&
+      tryConsumeKvWriteSlot(onBudgetWarn)
+    ) {
       writes.push(
         env.OXIDE_INTEL_KV.put(kvKey, JSON.stringify(data), {
           expirationTtl: kvTtl,

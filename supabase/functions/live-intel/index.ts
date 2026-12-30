@@ -4,8 +4,40 @@ const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Expose-Headers": "X-RateLimit-Limit, X-RateLimit-Remaining, Retry-After",
   "Content-Type": "application/json; charset=utf-8",
 };
+
+// Free-Tier Guardrail: per-IP sliding-window rate limiter protecting 500k/mo Supabase Edge quota
+const SB_RATE_LIMIT = 90;
+const SB_RATE_WINDOW_MS = 60_000;
+const sbRateMap = new Map<string, { count: number; resetAt: number }>();
+
+function checkSupabaseRateLimit(req: Request) {
+  const ip =
+    req.headers.get("cf-connecting-ip") ||
+    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    "unknown";
+  const now = Date.now();
+  if (sbRateMap.size > 1000) sbRateMap.clear();
+  let rec = sbRateMap.get(ip);
+  if (!rec || now >= rec.resetAt) {
+    rec = { count: 1, resetAt: now + SB_RATE_WINDOW_MS };
+    sbRateMap.set(ip, rec);
+  } else {
+    rec.count += 1;
+  }
+  const remaining = Math.max(0, SB_RATE_LIMIT - rec.count);
+  const retryAfterSec = Math.max(1, Math.ceil((rec.resetAt - now) / 1000));
+  return {
+    allowed: rec.count <= SB_RATE_LIMIT,
+    retryAfterSec,
+    headers: {
+      "X-RateLimit-Limit": String(SB_RATE_LIMIT),
+      "X-RateLimit-Remaining": String(remaining),
+    },
+  };
+}
 
 const SEC_HEADERS: Record<string, string> = {
   "User-Agent": "OxideQuantLiveResearch/5.0 (live-edgar-institutional-engine@oxidequant.org)",
@@ -511,13 +543,14 @@ async function buildLiveMarketUniverse(): Promise<Record<string, unknown>> {
     return universeCache.data;
   }
 
-  // 22 generic asset-class & sector phrases (zero hardcoded tickers or institution names)
+  // 24 generic asset-class & sector phrases (zero hardcoded tickers or institution names)
   const discoveryPrefixes = [
     "S&P 500",
     "500 Index",
     "Total Stock",
     "Nasdaq 100",
     "Russell 2000",
+    "Small Cap ETF",
     "International Index",
     "Emerging Markets",
     "Dividend Equity",
@@ -534,6 +567,7 @@ async function buildLiveMarketUniverse(): Promise<Record<string, unknown>> {
     "Financial Select",
     "Energy Select",
     "Real Estate",
+    "Growth Fund",
     "Balanced Fund",
   ];
 
@@ -550,7 +584,7 @@ async function buildLiveMarketUniverse(): Promise<Record<string, unknown>> {
     })
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null),
-    ...discoveryPrefixes.map((q) => cnbcSymLookup(q, 14)),
+    ...discoveryPrefixes.map((q) => cnbcSymLookup(q, 18)),
   ]);
 
   const bySymbol = new Map<string, Record<string, unknown>>();
@@ -561,15 +595,15 @@ async function buildLiveMarketUniverse(): Promise<Record<string, unknown>> {
   });
   const equityPool = primaryListedEquities.length >= 200 ? primaryListedEquities : secCompanies;
   const classifiedEquities: Array<Record<string, unknown>> = [];
-  for (let idx = 0; idx < Math.min(650, equityPool.length); idx++) {
+  for (let idx = 0; idx < Math.min(1000, equityPool.length); idx++) {
     const c = equityPool[idx];
     const cls = classifyEquityOrEtfSector(c.name, false, false, c.exchange);
     const tier =
-      idx < 45
+      idx < 80
         ? "Mega-Cap"
-        : idx < 180
+        : idx < 280
         ? "Large-Cap"
-        : idx < 420
+        : idx < 620
         ? "Mid-Cap"
         : "Emerging Cap";
     const entry = {
@@ -609,9 +643,9 @@ async function buildLiveMarketUniverse(): Promise<Record<string, unknown>> {
   }
 
   const fundAndEtfQuotes = await cnbcBatchQuotes([
-    ...rawEtfCandidates.slice(0, 30),
-    ...rawBondCmdCandidates.slice(0, 20),
-    ...rawFundCandidates.slice(0, 30),
+    ...rawEtfCandidates.slice(0, 50),
+    ...rawBondCmdCandidates.slice(0, 30),
+    ...rawFundCandidates.slice(0, 45),
   ]);
 
   const etfSymbols = rawEtfCandidates
@@ -732,11 +766,14 @@ async function buildLiveMarketUniverse(): Promise<Record<string, unknown>> {
   };
 
   const instruments = Array.from(bySymbol.values());
-  const megaStratified = sampleStratifiedEquities(0, 45, 14);
-  const largeStratified = sampleStratifiedEquities(45, 190, 16);
-  const midStratified = sampleStratifiedEquities(190, 440, 12);
-  const specialistMidPool = sampleStratifiedEquities(45, 380, 44);
-  const emergingGrowthPool = sampleStratifiedEquities(280, 650, 46);
+  const megaStratified = sampleStratifiedEquities(0, 80, 55);
+  const largeStratified = sampleStratifiedEquities(80, 280, 75);
+  const midStratified = sampleStratifiedEquities(280, 620, 55);
+  const emergingStratified = sampleStratifiedEquities(620, 1000, 25);
+  const megaLargePool = sampleStratifiedEquities(0, 280, 150);
+  const specialistMidPool = sampleStratifiedEquities(220, 650, 106);
+  const emergingGrowthPool = sampleStratifiedEquities(520, 1000, 106);
+  const deepSec500Pool = sampleStratifiedEquities(0, 1000, 500);
 
   const defaultWatchlist = Array.from(
     new Set([
@@ -766,36 +803,39 @@ async function buildLiveMarketUniverse(): Promise<Record<string, unknown>> {
       ...megaStratified,
       ...largeStratified,
       ...midStratified,
-      ...etfSymbols.slice(0, 9),
-      ...bondCmdSymbols.slice(0, 6),
-      ...fundSymbols.slice(0, 7),
-      ...cryptoSymbols.slice(0, 6),
+      ...emergingStratified,
+      ...etfSymbols.slice(0, 16),
+      ...bondCmdSymbols.slice(0, 10),
+      ...fundSymbols.slice(0, 10),
+      ...cryptoSymbols.slice(0, 8),
     ])
-  ).slice(0, 70);
+  ).slice(0, 250);
+
+  const megaLargeLeadersCohort = Array.from(new Set(megaLargePool)).slice(0, 150);
 
   const midCapSpecialistsCohort = Array.from(
     new Set([
       ...specialistMidPool,
-      ...etfSymbols.slice(3, 9),
-      ...fundSymbols.slice(0, 6),
+      ...etfSymbols.slice(3, 12),
+      ...fundSymbols.slice(0, 8),
     ])
-  ).slice(0, 56);
+  ).slice(0, 120);
 
   const emergingGrowthCohort = Array.from(
     new Set([
       ...emergingGrowthPool,
-      ...etfSymbols.slice(0, 4),
-      ...cryptoSymbols.slice(0, 6),
+      ...etfSymbols.slice(0, 6),
+      ...cryptoSymbols.slice(0, 10),
     ])
-  ).slice(0, 56);
+  ).slice(0, 120);
 
   const etfsFundsIncomeCohort = Array.from(
     new Set([
-      ...etfSymbols.slice(0, 16),
-      ...bondCmdSymbols.slice(0, 12),
-      ...fundSymbols.slice(0, 14),
+      ...etfSymbols.slice(0, 32),
+      ...bondCmdSymbols.slice(0, 22),
+      ...fundSymbols.slice(0, 26),
     ])
-  ).slice(0, 42);
+  ).slice(0, 80);
 
   const payload = {
     fetched_at: new Date().toISOString(),
@@ -807,9 +847,11 @@ async function buildLiveMarketUniverse(): Promise<Record<string, unknown>> {
     screener_symbols: broadMultiCapCohort,
     screener_cohorts: {
       broad_multi_cap: broadMultiCapCohort,
+      mega_large_leaders: megaLargeLeadersCohort,
       mid_cap_specialists: midCapSpecialistsCohort,
       emerging_growth: emergingGrowthCohort,
       etfs_funds_income: etfsFundsIncomeCohort,
+      deep_sec_500: deepSec500Pool,
     },
   };
 
@@ -2683,27 +2725,51 @@ Deno.serve(async (req: Request) => {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
 
+  const rl = checkSupabaseRateLimit(req);
+  if (!rl.allowed) {
+    return new Response(
+      JSON.stringify({
+        error: "rate_limited",
+        retry_after_sec: rl.retryAfterSec,
+      }),
+      {
+        status: 429,
+        headers: {
+          ...CORS_HEADERS,
+          ...rl.headers,
+          "Retry-After": String(rl.retryAfterSec),
+          "Cache-Control": "no-store",
+        },
+      }
+    );
+  }
+  const okHeaders = {
+    ...CORS_HEADERS,
+    ...rl.headers,
+    "Cache-Control": "public, max-age=300, s-maxage=900",
+  };
+
   try {
     const url = new URL(req.url);
     const action = (url.searchParams.get("action") || "universe").toLowerCase();
 
     if (action === "universe") {
       const data = await buildLiveMarketUniverse();
-      return new Response(JSON.stringify(data), { headers: CORS_HEADERS });
+      return new Response(JSON.stringify(data), { headers: okHeaders });
     }
 
     if (action === "search") {
       const q = url.searchParams.get("q") || "";
       const items = await liveSymbolSearch(q);
       return new Response(JSON.stringify({ query: q, results: items }), {
-        headers: CORS_HEADERS,
+        headers: okHeaders,
       });
     }
 
     if (action === "discover_institutions") {
       const data = await discoverLive13fInstitutions(url.searchParams);
       return new Response(JSON.stringify(data), {
-        headers: CORS_HEADERS,
+        headers: okHeaders,
       });
     }
 
@@ -2715,9 +2781,9 @@ Deno.serve(async (req: Request) => {
           headers: CORS_HEADERS,
         });
       }
-      const limit = Math.max(10, Math.min(40, Number(url.searchParams.get("limit")) || 25));
+      const limit = Math.max(10, Math.min(100, Number(url.searchParams.get("limit")) || 25));
       const data = await fetchLiveInstitution13F(cik, limit);
-      return new Response(JSON.stringify(data), { headers: CORS_HEADERS });
+      return new Response(JSON.stringify(data), { headers: okHeaders });
     }
 
     if (action === "company_filings") {
@@ -2727,7 +2793,7 @@ Deno.serve(async (req: Request) => {
         url.searchParams.get("q") ||
         "";
       const data = await fetchLiveCompanyFilings(target);
-      return new Response(JSON.stringify(data), { headers: CORS_HEADERS });
+      return new Response(JSON.stringify(data), { headers: okHeaders });
     }
 
     if (action === "xbrl_financials") {
@@ -2737,7 +2803,7 @@ Deno.serve(async (req: Request) => {
         url.searchParams.get("q") ||
         "";
       const data = await fetchLiveXbrlFinancials(target);
-      return new Response(JSON.stringify(data), { headers: CORS_HEADERS });
+      return new Response(JSON.stringify(data), { headers: okHeaders });
     }
 
     if (action === "insider_flow") {
@@ -2747,7 +2813,7 @@ Deno.serve(async (req: Request) => {
         url.searchParams.get("q") ||
         "";
       const data = await fetchLiveInsiderFlow(target);
-      return new Response(JSON.stringify(data), { headers: CORS_HEADERS });
+      return new Response(JSON.stringify(data), { headers: okHeaders });
     }
 
     if (action === "reverse_13f") {
@@ -2757,7 +2823,7 @@ Deno.serve(async (req: Request) => {
         "";
       const hint = url.searchParams.get("q") || "";
       const data = await fetchReverse13fHolders(target, hint);
-      return new Response(JSON.stringify(data), { headers: CORS_HEADERS });
+      return new Response(JSON.stringify(data), { headers: okHeaders });
     }
 
     if (action === "analyst_targets") {
@@ -2766,7 +2832,7 @@ Deno.serve(async (req: Request) => {
         url.searchParams.get("q") ||
         "";
       const data = await fetchLiveAnalystTargets(target);
-      return new Response(JSON.stringify(data), { headers: CORS_HEADERS });
+      return new Response(JSON.stringify(data), { headers: okHeaders });
     }
 
     return new Response(JSON.stringify({ error: `Unknown action: ${action}` }), {

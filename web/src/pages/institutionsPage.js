@@ -44,10 +44,13 @@ const INSTITUTION_CATEGORIES = [
 ];
 
 const SCREENER_COHORTS = [
-  ["broad_multi_cap", "Broad Multi-Cap (70)"],
-  ["mid_cap_specialists", "Mid-Cap Specialists"],
-  ["emerging_growth", "Emerging Growth"],
-  ["etfs_funds_income", "ETFs, Funds & Bonds"],
+  ["broad_multi_cap", "Broad Multi-Cap (250)"],
+  ["mega_large_leaders", "Mega & Large Leaders (150)"],
+  ["mid_cap_specialists", "Mid-Cap Specialists (120)"],
+  ["emerging_growth", "Small & Emerging Growth (120)"],
+  ["etfs_funds_income", "ETFs, Funds & Bonds (80)"],
+  ["deep_sec_500", "Full U.S. 500 Scan (500)"],
+  ["my_watchlist", "My Watchlist"],
   ["active_13f_holdings", "Active 13F Holdings"],
 ];
 
@@ -962,7 +965,11 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       SCREENER_COHORTS.find((c) => c[0] === state.screenerCohort)?.[1] || "Broad Multi-Cap";
     if ($("ms-picks-page-meta")) {
       if (state.screenerLoading) {
-        $("ms-picks-page-meta").textContent = `Scanning live quotes & fundamentals for ${cohortLabel}...`;
+        const p = state.screenerProgress;
+        $("ms-picks-page-meta").textContent =
+          p && p.total
+            ? `Scanning ${p.done}/${p.total} live securities for ${cohortLabel}...`
+            : `Scanning live quotes & fundamentals for ${cohortLabel}...`;
       } else if (allMatches.length > 0) {
         $("ms-picks-page-meta").textContent = `${cohortLabel} · Showing #${startIdx + 1}–${
           startIdx + pageRows.length
@@ -1269,7 +1276,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       });
 
       unsubStore = subscribeStore((topic) => {
-        if (topic === "screener" || topic === "screener_loading") renderDisciplines();
+        if (topic === "screener" || topic === "screener_loading" || topic === "screener_progress") {
+          renderDisciplines();
+        }
         if (topic === "institutions") {
           renderInstitutionPills();
           renderActive13F();
