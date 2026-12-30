@@ -11,7 +11,7 @@ name = "oxide-quant"
 path = "src/main.rs"
 
 [dependencies]
-axum = { version = "0.7", features = ["ws"] }
+axum = { version = "0.8", features = ["ws"] }
 chrono = { version = "0.4", features = ["serde"] }
 oxide-core = { path = "../oxide-core" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
