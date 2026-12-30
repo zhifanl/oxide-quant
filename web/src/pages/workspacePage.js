@@ -38,6 +38,10 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             <p>Organize focused watchlists by sector or single fund family, manage your risk defaults, and launch saved multi-asset portfolios or strategy snapshots across devices.</p>
           </div>
           <div class="hero-actions" id="workspace-account-actions" style="flex-wrap:wrap;">
+            <a href="/coach" class="btn-tonal compact" data-route="coach" title="Sync Wealthsimple / brokerage CSVs and inspect behavioral trading patterns">
+              <svg class="icon-14"><use href="#ic-compass"></use></svg>
+              <span>AI Trade Coach</span>
+            </a>
             <button type="button" class="btn-outline compact" id="btn-ws-export-json" title="Download portable JSON backup of your watchlists, portfolios, and preferences">
               <svg class="icon-14"><use href="#ic-download"></use></svg>
               <span>Export JSON</span>

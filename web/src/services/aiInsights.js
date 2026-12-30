@@ -465,6 +465,84 @@ export function buildGroundedTelemetry(scope, raw) {
     return { context, facts };
   }
 
+  if (scope === "psychology") {
+    const s = raw.summary || {};
+    const facts = [
+      {
+        label: "Discipline Score",
+        value: `${(raw.discipline_score ?? 0).toFixed(0)}/100 (${raw.discipline_grade || "—"})`,
+        targetId: "coach-score-card",
+      },
+      {
+        label: "Win Rate / Profit Factor",
+        value: `${(s.win_rate_pct ?? 0).toFixed(1)}% / ${(s.profit_factor ?? 0).toFixed(2)}x (${s.closed_round_trips ?? 0} closed)`,
+        targetId: "coach-kpi-strip",
+      },
+      {
+        label: "Disposition Hold Ratio",
+        value: `${(s.disposition_hold_ratio ?? 1).toFixed(2)}x (Losers ${(s.avg_loser_hold_days ?? 0).toFixed(1)}d vs Winners ${(s.avg_winner_hold_days ?? 0).toFixed(1)}d)`,
+        targetId: "coach-bias-grid",
+      },
+      {
+        label: "Revenge / Tilt Trades",
+        value: `${s.tilt_trade_count ?? 0} trades (${(s.tilt_win_rate_pct ?? 0).toFixed(0)}% win vs ${(s.calm_win_rate_pct ?? 0).toFixed(0)}% calm)`,
+        targetId: "coach-bias-grid",
+      },
+      {
+        label: "FOMO Chased Entries",
+        value: `${s.fomo_trade_count ?? 0} buys (${(s.fomo_win_rate_pct ?? 0).toFixed(0)}% win vs ${(s.pullback_win_rate_pct ?? 0).toFixed(0)}% pullback)`,
+        targetId: "coach-bias-grid",
+      },
+      {
+        label: "Active vs Zero-Churn Hold",
+        value: `${fmtCompactUsd(s.total_net_pnl ?? 0)} vs ${fmtCompactUsd(s.zero_churn_hold_pnl ?? 0)}`,
+        targetId: "coach-kpi-strip",
+      },
+    ];
+    const context = {
+      lot_method: raw.lot_method,
+      discipline_score: raw.discipline_score,
+      discipline_grade: raw.discipline_grade,
+      trader_archetype: raw.trader_archetype,
+      summary: s,
+      bias_cards: raw.bias_cards || [],
+      by_horizon: raw.by_horizon || [],
+      by_day_of_week: raw.by_day_of_week || [],
+      by_account: raw.by_account || [],
+      by_emotion: raw.by_emotion || [],
+      top_symbols: (raw.by_symbol || []).slice(0, 8),
+      worst_round_trips: [...(raw.round_trips || [])]
+        .sort((a, b) => (a.net_pnl || 0) - (b.net_pnl || 0))
+        .slice(0, 6)
+        .map((t) => ({
+          symbol: t.symbol,
+          entry_date: t.entry_date,
+          exit_date: t.exit_date,
+          hold_days: Number((t.hold_days || 0).toFixed(1)),
+          net_pnl: Number((t.net_pnl || 0).toFixed(2)),
+          return_pct: Number((t.return_pct || 0).toFixed(2)),
+          entry_rsi_14: t.entry_rsi_14 != null ? Number(t.entry_rsi_14.toFixed(1)) : null,
+          mfe_capture_pct: t.mfe_capture_pct != null ? Number(t.mfe_capture_pct.toFixed(0)) : null,
+          post_exit_30d_pct: t.post_exit_30d_pct != null ? Number(t.post_exit_30d_pct.toFixed(1)) : null,
+          tags: t.behavior_tags || [],
+          emotion: t.emotion_tag,
+        })),
+      best_round_trips: [...(raw.round_trips || [])]
+        .sort((a, b) => (b.net_pnl || 0) - (a.net_pnl || 0))
+        .slice(0, 4)
+        .map((t) => ({
+          symbol: t.symbol,
+          hold_days: Number((t.hold_days || 0).toFixed(1)),
+          net_pnl: Number((t.net_pnl || 0).toFixed(2)),
+          return_pct: Number((t.return_pct || 0).toFixed(2)),
+          mfe_capture_pct: t.mfe_capture_pct != null ? Number(t.mfe_capture_pct.toFixed(0)) : null,
+        })),
+      thesis_audit: (raw.thesis_audit || []).slice(0, 6),
+      recommended_guardrails: raw.recommended_guardrails || [],
+    };
+    return { context, facts };
+  }
+
   return { context: raw, facts: [] };
 }
 
@@ -642,6 +720,67 @@ export function synthesizeDeterministicBrief(scope, raw, question = "", facts = 
     };
   }
 
+  if (scope === "psychology") {
+    const s = raw.summary || {};
+    const cards = [...(raw.bias_cards || [])].sort(
+      (a, b) => (a.score_0_to_100 ?? 100) - (b.score_0_to_100 ?? 100)
+    );
+    const worst = cards[0];
+    const bestHorizon = (raw.by_horizon || [])[0];
+    const tone =
+      (raw.discipline_score ?? 0) >= 75
+        ? "bullish"
+        : (raw.discipline_score ?? 0) >= 55
+        ? "neutral"
+        : (raw.discipline_score ?? 0) >= 40
+        ? "cautious"
+        : "bearish";
+
+    let summaryText = raw.headline_diagnosis || "Import trade history to evaluate psychological patterns.";
+    if (qLow.includes("revenge") || qLow.includes("tilt") || qLow.includes("loss")) {
+      summaryText = `Post-loss behavior shows ${s.tilt_trade_count ?? 0} rapid (<=48h) or oversized re-entries with a ${(s.tilt_win_rate_pct ?? 0).toFixed(0)}% win rate (${fmtCompactUsd(s.tilt_net_pnl ?? 0)} net) versus ${(s.calm_win_rate_pct ?? 0).toFixed(0)}% win rate on calm entries. Post-loss buy notional averaged ${(s.post_loss_size_ratio ?? 1).toFixed(2)}x post-win trade size.`;
+    } else if (qLow.includes("fomo") || qLow.includes("chase") || qLow.includes("entry") || qLow.includes("rsi")) {
+      summaryText = `Entry discipline flagged ${s.fomo_trade_count ?? 0} overextended FOMO buys (RSI >= 68 or >12% above 50D SMA), winning ${(s.fomo_win_rate_pct ?? 0).toFixed(0)}% (${fmtCompactUsd(s.fomo_net_pnl ?? 0)} net) compared to ${(s.pullback_win_rate_pct ?? 0).toFixed(0)}% win rate on disciplined non-extended entries.`;
+    } else if (qLow.includes("disposition") || qLow.includes("early") || qLow.includes("winner") || qLow.includes("loser") || qLow.includes("mfe")) {
+      summaryText = `Disposition analysis shows losers held ${(s.avg_loser_hold_days ?? 0).toFixed(1)} days vs winners ${(s.avg_winner_hold_days ?? 0).toFixed(1)} days (${(s.disposition_hold_ratio ?? 1).toFixed(2)}x ratio), with average win ${fmtPct(s.avg_winner_pct ?? 0)} vs average loss ${fmtPct(s.avg_loser_pct ?? 0)}${s.avg_mfe_capture_pct != null ? ` and ${s.avg_mfe_capture_pct.toFixed(0)}% MFE profit capture` : ""}.`;
+    } else if (qLow.includes("churn") || qLow.includes("hold") || qLow.includes("overtrad") || qLow.includes("fee")) {
+      summaryText = `Overtrading audit: active trading produced ${fmtCompactUsd(s.total_net_pnl ?? 0)} net across ${s.total_fills ?? 0} fills (${fmtCompactUsd(s.total_fees_paid ?? 0)} in fees) versus ${fmtCompactUsd(s.zero_churn_hold_pnl ?? 0)} if every initial buy had simply been held without selling (${s.churn_alpha_vs_hold_usd >= 0 ? "+" : "-"}${fmtCompactUsd(Math.abs(s.churn_alpha_vs_hold_usd ?? 0))} active differential).`;
+    } else if (qLow.includes("rule") || qLow.includes("checklist") || qLow.includes("fix") || qLow.includes("plan")) {
+      summaryText = `Top priority behavioral fix: ${(raw.recommended_guardrails || [])[0] || "Standardize entry sizing and log pre-trade thesis stops."}${bestHorizon ? ` Your strongest statistical edge appears in ${bestHorizon.label} holds (${bestHorizon.win_rate_pct.toFixed(0)}% win rate, ${fmtCompactUsd(bestHorizon.net_pnl)} net).` : ""}`;
+    }
+
+    return {
+      scope,
+      source_mode: "quant_engine",
+      model: "Behavioral Finance Auditor",
+      stance_badge: `${raw.discipline_grade || "—"} · ${raw.trader_archetype || "Evaluated"}`,
+      stance_tone: tone,
+      headline: `${raw.trader_archetype || "Behavioral Profile"} — ${(raw.discipline_score ?? 0).toFixed(0)}/100 Discipline Score (${s.closed_round_trips ?? 0} closed round-trips audited)`,
+      executive_summary: summaryText,
+      key_drivers: [
+        bestHorizon
+          ? `Strongest holding-horizon edge: ${bestHorizon.label} (${bestHorizon.trades} trades, ${bestHorizon.win_rate_pct.toFixed(0)}% win rate, ${bestHorizon.profit_factor.toFixed(2)}x profit factor).`
+          : `Analyzed ${s.total_fills ?? 0} synced fills across ${s.open_positions_count ?? 0} open positions and ${s.closed_round_trips ?? 0} closed trades.`,
+        `Calm non-tilt trades achieved ${(s.calm_win_rate_pct ?? 0).toFixed(0)}% win rate vs ${(s.tilt_win_rate_pct ?? 0).toFixed(0)}% on post-loss tilt re-entries.`,
+        `Market-candle enrichment verified exact entry RSI, intra-trade MAE/MFE, and 30D post-exit drift on ${s.market_enriched_trades ?? 0} closed trades.`,
+      ],
+      risk_watchpoints: cards
+        .slice(0, 3)
+        .filter((c) => c.severity !== "healthy")
+        .map((c) => `${c.title}: ${c.headline_metric} — ${c.evidence}`)
+        .concat(
+          cards.every((c) => c.severity === "healthy")
+            ? ["No severe behavioral leaks detected; continue tagging emotions before each fill to monitor regime shifts."]
+            : []
+        )
+        .slice(0, 3),
+      action_plan: (raw.recommended_guardrails || []).join(" | "),
+      citations: facts.map((x) => ({ ...x, verified: true })),
+      verified_citations_count: facts.length,
+      total_citations_count: facts.length,
+    };
+  }
+
   // research / terminal
   const bt = raw.backtest || raw;
   const m = bt?.metrics || {};
@@ -729,7 +868,9 @@ export async function generateGroundedAiInsight({
         (modelPref !== "auto" && models.find((m) => m.id === modelPref)?.id) || models[0].id;
 
       const systemText =
-        "You are an institutional quantitative & buy-side equity research co-analyst. Analyze strictly the live JSON telemetry provided. Rules: (1) Every number, price, percentage, ratio, Sharpe, or holding you mention MUST match the provided JSON telemetry — never invent or extrapolate unstated figures. (2) Keep prose crisp, objective, and decision-oriented; zero emojis and zero internal software jargon. (3) Provide balanced upside drivers, concrete risk watchpoints, and a clear risk-managed action framework referencing support/stop/risk metrics when present. (4) Populate 4 to 6 exact metric citations from the JSON.";
+        scope === "psychology"
+          ? "You are an institutional behavioral finance & trading psychology coach. Analyze strictly the audited trade-history & behavioral metrics JSON provided. Rules: (1) Every percentage, dollar leak, hold-day ratio, win rate, ticker, date, or MFE/MAE figure you state MUST match the supplied JSON — never invent numbers. (2) Diagnose psychological patterns (Disposition Effect, Revenge/Tilt, FOMO chasing, Panic Selling, Overtrading vs Zero-Churn Hold, Position Sizing) constructively. (3) Provide concrete, measurable pre-trade rules in action_plan. (4) Zero emojis, zero internal software jargon, 4 to 6 exact citations."
+          : "You are an institutional quantitative & buy-side equity research co-analyst. Analyze strictly the live JSON telemetry provided. Rules: (1) Every number, price, percentage, ratio, Sharpe, or holding you mention MUST match the provided JSON telemetry — never invent or extrapolate unstated figures. (2) Keep prose crisp, objective, and decision-oriented; zero emojis and zero internal software jargon. (3) Provide balanced upside drivers, concrete risk watchpoints, and a clear risk-managed action framework referencing support/stop/risk metrics when present. (4) Populate 4 to 6 exact metric citations from the JSON.";
       const userPrompt = `Scope: ${scope}\n${
         question
           ? `Specific Analyst Question: "${question}"\nAnswer the question directly in executive_summary while grounding every figure in the JSON.`

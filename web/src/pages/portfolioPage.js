@@ -186,6 +186,10 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             <p>Track real tax-lot holdings with <strong>cost basis, ST/LT capital gains &amp; Tax-Loss Harvesting</strong>, optimize baskets on the <strong>Ledoit-Wolf Efficient Frontier</strong>, replay <strong>actual 2000/2008/2020/2022 crises</strong>, and model <strong>5–30Y DRIP income</strong>.</p>
           </div>
           <div class="hero-actions">
+            <a href="/coach" class="btn-outline" data-route="coach" title="Import Wealthsimple / broker CSVs and run AI Trading Psychology Audit">
+              <svg class="icon-14"><use href="#ic-compass"></use></svg>
+              <span>Trade Coach</span>
+            </a>
             <button type="button" class="btn-outline" id="btn-port-audit-masters">
               <svg class="icon-14"><use href="#ic-award"></use></svg>
               <span>Factor Audit</span>

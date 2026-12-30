@@ -371,6 +371,7 @@ export async function syncFromSupabaseCloud({ silent = false } = {}) {
       alertsRes,
       journalRes,
       valsRes,
+      syncedTradesRes,
     ] = await Promise.all([
       state.sb.from("user_preferences").select("*").maybeSingle(),
       state.sb.from("user_watchlists").select("*").order("created_at", { ascending: false }),
@@ -385,6 +386,11 @@ export async function syncFromSupabaseCloud({ silent = false } = {}) {
       state.sb.from("price_alerts").select("*").order("created_at", { ascending: false }),
       state.sb.from("investment_journal").select("*").order("created_at", { ascending: false }),
       state.sb.from("saved_valuations").select("*").order("created_at", { ascending: false }),
+      state.sb
+        .from("synced_trades")
+        .select("*")
+        .order("executed_at", { ascending: false })
+        .limit(2000),
     ]);
 
     if (prefRes.data) {
@@ -452,6 +458,15 @@ export async function syncFromSupabaseCloud({ silent = false } = {}) {
         ),
       }));
       saveJsonStorage("oxide_saved_valuations_v6", state.savedValuations);
+    }
+    if (Array.isArray(syncedTradesRes?.data) && !syncedTradesRes.error) {
+      state.syncedTrades = syncedTradesRes.data.map((t) => ({
+        ...t,
+        quantity: Number(t.quantity),
+        price: Number(t.price),
+        fee: Number(t.fee || 0),
+      }));
+      saveJsonStorage("oxide_synced_trades_v61", state.syncedTrades);
     }
     if (Array.isArray(trackedRes.data)) {
       state.trackedInstitutions = trackedRes.data.map((r) => ({
@@ -609,6 +624,7 @@ export function exportWorkspaceBackupJson() {
       metrics_snapshot: s.metrics_snapshot || {},
       created_at: s.created_at || new Date().toISOString(),
     })),
+    synced_trades: (state.syncedTrades || []).slice(0, 2000),
   };
 
   const blob = new Blob([JSON.stringify(backup, null, 2)], {
@@ -1058,6 +1074,112 @@ export async function deleteSavedValuation(id) {
   state.savedValuations = (state.savedValuations || []).filter((v) => v.id !== id);
   saveJsonStorage("oxide_saved_valuations_v6", state.savedValuations);
   notifyStore("valuations");
+}
+
+export async function persistSyncedTradesBatch(newFills) {
+  const existingHashes = new Set(
+    (state.syncedTrades || []).map((t) => t.dedupe_hash).filter(Boolean)
+  );
+  const uniqueIncoming = [];
+  let skippedCount = 0;
+
+  for (const f of newFills || []) {
+    if (!f || !f.symbol || !f.dedupe_hash) continue;
+    if (existingHashes.has(f.dedupe_hash)) {
+      skippedCount++;
+      continue;
+    }
+    existingHashes.add(f.dedupe_hash);
+    uniqueIncoming.push({
+      id: f.id || crypto.randomUUID(),
+      dedupe_hash: String(f.dedupe_hash).slice(0, 128),
+      broker: String(f.broker || "Wealthsimple").slice(0, 48),
+      account_label: String(f.account_label || "Personal").slice(0, 64),
+      symbol: String(f.symbol).trim().toUpperCase().slice(0, 20),
+      side: ["buy", "sell", "dividend", "drip"].includes(f.side) ? f.side : "buy",
+      quantity: Number(f.quantity),
+      price: Number(f.price),
+      fee: Math.max(0, Number(f.fee || 0)),
+      currency: String(f.currency || "USD").toUpperCase().slice(0, 8),
+      executed_at: f.executed_at || new Date().toISOString(),
+      emotion_tag: f.emotion_tag ? String(f.emotion_tag).slice(0, 32) : null,
+      notes: String(f.notes || "").slice(0, 300),
+    });
+  }
+
+  let persistedRows = uniqueIncoming;
+  if (state.sb && state.user && uniqueIncoming.length > 0) {
+    const cloudAdded = [];
+    for (let i = 0; i < uniqueIncoming.length; i += 200) {
+      const chunk = uniqueIncoming.slice(i, i + 200).map((r) => ({
+        ...r,
+        user_id: state.user.id,
+      }));
+      const { data, error } = await state.sb
+        .from("synced_trades")
+        .upsert(chunk, { onConflict: "user_id,dedupe_hash", ignoreDuplicates: true })
+        .select("*");
+      if (!error && Array.isArray(data)) {
+        cloudAdded.push(
+          ...data.map((t) => ({
+            ...t,
+            quantity: Number(t.quantity),
+            price: Number(t.price),
+            fee: Number(t.fee || 0),
+          }))
+        );
+      }
+    }
+    if (cloudAdded.length > 0) {
+      persistedRows = cloudAdded;
+    }
+  }
+
+  const merged = [...persistedRows, ...(state.syncedTrades || [])].sort((a, b) =>
+    String(b.executed_at || "").localeCompare(String(a.executed_at || ""))
+  );
+  state.syncedTrades = merged.slice(0, 2500);
+  saveJsonStorage("oxide_synced_trades_v61", state.syncedTrades);
+  notifyStore("synced_trades");
+  return { addedCount: uniqueIncoming.length, skippedCount };
+}
+
+export async function updateSyncedTradeEmotion(id, emotionTag, notes = undefined) {
+  const cleanTag = emotionTag && emotionTag !== "Untagged" ? String(emotionTag).slice(0, 32) : null;
+  const patch = { emotion_tag: cleanTag };
+  if (notes !== undefined) patch.notes = String(notes || "").slice(0, 300);
+
+  if (state.sb && state.user) {
+    await state.sb.from("synced_trades").update(patch).eq("id", id).catch(() => {});
+  }
+  state.syncedTrades = (state.syncedTrades || []).map((t) =>
+    t.id === id ? { ...t, ...patch } : t
+  );
+  saveJsonStorage("oxide_synced_trades_v61", state.syncedTrades);
+  notifyStore("synced_trades");
+}
+
+export async function deleteSyncedTrade(id) {
+  if (state.sb && state.user) {
+    await state.sb.from("synced_trades").delete().eq("id", id).catch(() => {});
+  }
+  state.syncedTrades = (state.syncedTrades || []).filter((t) => t.id !== id);
+  saveJsonStorage("oxide_synced_trades_v61", state.syncedTrades);
+  notifyStore("synced_trades");
+}
+
+export async function clearSyncedTrades(brokerFilter = "ALL") {
+  if (state.sb && state.user) {
+    let q = state.sb.from("synced_trades").delete().eq("user_id", state.user.id);
+    if (brokerFilter && brokerFilter !== "ALL") q = q.eq("broker", brokerFilter);
+    await q.catch(() => {});
+  }
+  state.syncedTrades =
+    brokerFilter && brokerFilter !== "ALL"
+      ? (state.syncedTrades || []).filter((t) => t.broker !== brokerFilter)
+      : [];
+  saveJsonStorage("oxide_synced_trades_v61", state.syncedTrades);
+  notifyStore("synced_trades");
 }
 
 export async function signOutCloud(scope = "local") {

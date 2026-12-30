@@ -136,6 +136,9 @@ export function isCryptoSymbol(sym) {
 export function normalizeCnbcEquitySymbol(sym) {
   const upper = String(sym || "").trim().toUpperCase();
   if (isCryptoSymbol(upper) || upper.startsWith("STRESS-")) return upper;
+  if (upper.endsWith(".TO")) return `${upper.slice(0, -3)}-CA`;
+  if (upper.endsWith(".V")) return `${upper.slice(0, -2)}-V`;
+  if (upper.endsWith("-CA") || upper.endsWith("-V")) return upper;
   return upper.replace(/-/g, ".");
 }
 

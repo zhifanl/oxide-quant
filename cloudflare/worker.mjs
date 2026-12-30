@@ -459,7 +459,7 @@ export default {
           {
             status: "ok",
             engine: "cloudflare-edge-rust-wasm",
-            version: "6.0.0",
+            version: "6.1.0",
             edge_colo: colo,
             turnstile_sitekey: tsEnabled ? env.TURNSTILE_SITEKEY : null,
             capabilities: {
@@ -471,7 +471,7 @@ export default {
               market_sectors: 12,
               quant_strategies: 8,
               factor_disciplines: 10,
-              validation_invariants: 18,
+              validation_invariants: 20,
               browser_wasm_offload: true,
             },
           },
@@ -662,6 +662,15 @@ export default {
         return replyRawJson(wasm.wasm_compute_drip_json(JSON.stringify(req)), 200, {
           "X-Oxide-Colo": colo,
         });
+      }
+
+      if (path === "/api/psychology/analyze" && request.method === "POST") {
+        const req = await readBoundedJson(request);
+        return replyRawJson(
+          wasm.wasm_analyze_trading_psychology_json(JSON.stringify(req)),
+          200,
+          { "X-Oxide-Colo": colo }
+        );
       }
 
       if (path === "/api/compare/tickers" && request.method === "POST") {

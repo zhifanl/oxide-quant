@@ -2063,7 +2063,7 @@ async function fetchLiveXbrlFinancials(rawSymbolOrCik: string): Promise<Record<s
     ])
   )
     .sort()
-    .slice(-10);
+    .slice(-25);
 
   const annual = allYears.map((yr) => {
     const r = rev.annual.get(yr) ?? null;
@@ -2117,7 +2117,7 @@ async function fetchLiveXbrlFinancials(rawSymbolOrCik: string): Promise<Record<s
     new Set([...rev.quarterly.keys(), ...netInc.quarterly.keys()])
   )
     .sort()
-    .slice(-12);
+    .slice(-24);
 
   const quarterly = allQuarters.map((q) => {
     const r = rev.quarterly.get(q) ?? null;
@@ -2401,6 +2401,205 @@ async function fetchReverse13fHolders(
   };
 }
 
+const analystTargetsCache = new Map<string, CacheBox<Record<string, unknown>>>();
+
+function unflattenSvelteKitData(arr: unknown[], idx: unknown = 0, depth = 0): unknown {
+  if (depth > 12 || typeof idx !== "number" || !Number.isInteger(idx) || idx < 0 || idx >= arr.length) {
+    return idx;
+  }
+  const v = arr[idx];
+  if (v && typeof v === "object") {
+    if (Array.isArray(v)) {
+      return v.map((item) => unflattenSvelteKitData(arr, item, depth + 1));
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+      out[k] = unflattenSvelteKitData(arr, val, depth + 1);
+    }
+    return out;
+  }
+  return v;
+}
+
+async function fetchLiveAnalystTargets(rawSymbol: string): Promise<Record<string, unknown>> {
+  const symbol = String(rawSymbol || "").trim().toUpperCase();
+  if (!symbol || symbol.startsWith("STRESS-") || symbol.endsWith("-USD") || symbol.includes(".")) {
+    return { symbol, available: false, individual_ratings: [], monthly_recommendations: [] };
+  }
+  const cached = analystTargetsCache.get(symbol);
+  if (cached && Date.now() - cached.ts < 4 * 3600_000) return cached.data;
+  if (analystTargetsCache.size > 200) analystTargetsCache.clear();
+
+  const slug = symbol.toLowerCase().replace(/\./g, "-");
+  const [fResp, rResp] = await Promise.all([
+    fetch(`https://stockanalysis.com/stocks/${encodeURIComponent(slug)}/forecast/__data.json`, {
+      headers: BROWSER_HEADERS,
+      signal: AbortSignal.timeout(8000),
+    }).catch(() => null),
+    fetch(`https://stockanalysis.com/stocks/${encodeURIComponent(slug)}/ratings/__data.json`, {
+      headers: BROWSER_HEADERS,
+      signal: AbortSignal.timeout(8000),
+    }).catch(() => null),
+  ]);
+
+  if (!fResp?.ok && !rResp?.ok) {
+    return { symbol, available: false, individual_ratings: [], monthly_recommendations: [] };
+  }
+
+  let forecastObj: Record<string, unknown> = {};
+  if (fResp?.ok) {
+    try {
+      const fJson = await fResp.json();
+      const node2 = fJson?.nodes?.[2]?.data;
+      if (Array.isArray(node2)) {
+        forecastObj = (unflattenSvelteKitData(node2, 0) as Record<string, unknown>) || {};
+      }
+    } catch {
+      // ignore parse failure
+    }
+  }
+
+  let ratingsObj: Record<string, unknown> = {};
+  if (rResp?.ok) {
+    try {
+      const rJson = await rResp.json();
+      const node2 = rJson?.nodes?.[2]?.data;
+      if (Array.isArray(node2)) {
+        ratingsObj = (unflattenSvelteKitData(node2, 0) as Record<string, unknown>) || {};
+      }
+    } catch {
+      // ignore parse failure
+    }
+  }
+
+  const ptObj = (forecastObj.priceTargets || {}) as Record<string, unknown>;
+  const targetsObj = (forecastObj.targets || {}) as Record<string, unknown>;
+  const curRatings = (forecastObj.currentRatings || {}) as Record<string, unknown>;
+
+  const avgTarget = parseNum(ptObj.avg) ?? parseNum(targetsObj.average);
+  const medianTarget = parseNum(ptObj.median) ?? parseNum(targetsObj.median);
+  const highTarget = parseNum(ptObj.high) ?? parseNum(targetsObj.high);
+  const lowTarget = parseNum(ptObj.low) ?? parseNum(targetsObj.low);
+  const targetCount = Number(ptObj.numPriceTargets ?? targetsObj.count ?? 0) || 0;
+
+  const rawIndividual = [
+    ...(Array.isArray(ratingsObj.ratings) ? (ratingsObj.ratings as Record<string, unknown>[]) : []),
+    ...(Array.isArray(forecastObj.ratings) ? (forecastObj.ratings as Record<string, unknown>[]) : []),
+  ];
+  const seenRat = new Set<string>();
+  const individualRatings = [];
+  for (const r of rawIndividual) {
+    const firm = String(r.firm || "").trim();
+    const analyst = String(r.analyst || "").trim();
+    const date = String(r.date || "").trim();
+    if (!firm && !analyst) continue;
+    const key = `${firm}|${analyst}|${date}|${r.pt_now}`;
+    if (seenRat.has(key)) continue;
+    seenRat.add(key);
+    const ptNow = parseNum(r.pt_now);
+    const ptOld = parseNum(r.pt_old);
+    const scores = (r.scores || {}) as Record<string, unknown>;
+    individualRatings.push({
+      firm: firm || "Wall Street Desk",
+      analyst: analyst || "Research Desk",
+      stars: parseNum(scores.stars),
+      date,
+      action: String(r.action_rt || r.action_pt || "Maintains").trim(),
+      rating_new: String(r.rating_new || "").trim(),
+      rating_old: String(r.rating_old || "").trim() || null,
+      pt_old: ptOld,
+      pt_now: ptNow,
+      pt_change_pct:
+        ptOld != null && ptNow != null && ptOld > 0
+          ? Number((((ptNow - ptOld) / ptOld) * 100).toFixed(1))
+          : null,
+      currency: String(r.curr || ptObj.currency || "USD"),
+    });
+  }
+  individualRatings.sort((a, b) => b.date.localeCompare(a.date));
+
+  const monthlyRecs = (
+    Array.isArray(forecastObj.recommendations)
+      ? (forecastObj.recommendations as Record<string, unknown>[])
+      : []
+  ).map((m) => ({
+    month: String(m.month || ""),
+    strong_buy: Number(m.strongBuy || 0),
+    buy: Number(m.buy || 0),
+    hold: Number(m.hold || 0),
+    sell: Number(m.sell || 0),
+    strong_sell: Number(m.strongSell || 0),
+    total: Number(m.total || 0),
+  }));
+
+  const targetChart = (
+    Array.isArray(targetsObj.chart)
+      ? (targetsObj.chart as Record<string, unknown>[])
+      : []
+  )
+    .map((pt) => ({
+      date: String(pt.t || ""),
+      close: parseNum(pt.c),
+    }))
+    .filter((pt) => pt.date);
+
+  // Extract forward consensus annual Revenue & EPS estimates
+  const estAnnual = ((forecastObj.estimates as Record<string, unknown>)?.table as Record<string, unknown>)
+    ?.annual as Record<string, unknown> | undefined;
+  const forwardAnnual = [];
+  if (estAnnual && Array.isArray(estAnnual.dates)) {
+    const dates = estAnnual.dates as string[];
+    const revs = Array.isArray(estAnnual.revenue) ? (estAnnual.revenue as unknown[]) : [];
+    const revGr = Array.isArray(estAnnual.revenueGrowth)
+      ? (estAnnual.revenueGrowth as unknown[])
+      : [];
+    const epsArr = Array.isArray(estAnnual.eps) ? (estAnnual.eps as unknown[]) : [];
+    const epsGr = Array.isArray(estAnnual.epsGrowth) ? (estAnnual.epsGrowth as unknown[]) : [];
+    for (let i = 0; i < dates.length; i++) {
+      forwardAnnual.push({
+        fiscal_date: String(dates[i] || ""),
+        revenue: parseNum(revs[i]),
+        revenue_growth_pct: parseNum(revGr[i]),
+        eps: parseNum(epsArr[i]),
+        eps_growth_pct: parseNum(epsGr[i]),
+      });
+    }
+  }
+
+  const available = avgTarget != null || individualRatings.length > 0 || monthlyRecs.length > 0;
+  const payload = {
+    symbol,
+    available,
+    fetched_at: new Date().toISOString(),
+    consensus: String(curRatings.consensus || "Evaluated"),
+    consensus_score: parseNum(curRatings.score),
+    price_targets: {
+      average: avgTarget,
+      median: medianTarget,
+      high: highTarget,
+      low: lowTarget,
+      count: targetCount,
+      updated: String(targetsObj.updated || ""),
+      currency: String(ptObj.currency || targetsObj.currency || "USD"),
+    },
+    rating_breakdown: {
+      count: Number(curRatings.count || 0),
+      strong_buy: Number(curRatings.strongBuy || 0),
+      buy: Number(curRatings.buy || 0),
+      hold: Number(curRatings.hold || 0),
+      sell: Number(curRatings.sell || 0),
+      strong_sell: Number(curRatings.strongSell || 0),
+    },
+    monthly_recommendations: monthlyRecs,
+    target_chart: targetChart,
+    individual_ratings: individualRatings.slice(0, 25),
+    forward_estimates: forwardAnnual.slice(-8),
+  };
+
+  analystTargetsCache.set(symbol, { ts: Date.now(), data: payload });
+  return payload;
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -2480,6 +2679,15 @@ Deno.serve(async (req: Request) => {
         "";
       const hint = url.searchParams.get("q") || "";
       const data = await fetchReverse13fHolders(target, hint);
+      return new Response(JSON.stringify(data), { headers: CORS_HEADERS });
+    }
+
+    if (action === "analyst_targets") {
+      const target =
+        url.searchParams.get("symbol") ||
+        url.searchParams.get("q") ||
+        "";
+      const data = await fetchLiveAnalystTargets(target);
       return new Response(JSON.stringify(data), { headers: CORS_HEADERS });
     }
 

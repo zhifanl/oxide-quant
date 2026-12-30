@@ -259,6 +259,7 @@ pub async fn api_ai_insight(
         .unwrap_or_else(|| models[0].id.clone());
 
     let is_nl = scope == "screener_nl";
+    let is_psych = scope == "psychology";
     let (sys_text, schema) = if is_nl {
         (
             "You translate natural-language stock/ETF/crypto screener queries into structured numeric filter thresholds. Only set fields explicitly implied by the user query. Never use emojis.",
@@ -293,7 +294,11 @@ pub async fn api_ai_insight(
         )
     } else {
         (
-            "You are an institutional quantitative & buy-side equity research co-analyst. Use strictly figures present in the live JSON telemetry; never invent prices, ratios, or metrics. Zero emojis, crisp institutional prose, 4 to 6 exact citations.",
+            if is_psych {
+                "You are an institutional behavioral finance & trading psychology coach. Diagnose strictly from the audited trade-history & behavioral metrics JSON; never invent figures. Zero emojis, constructive actionable guardrails, 4 to 6 exact citations."
+            } else {
+                "You are an institutional quantitative & buy-side equity research co-analyst. Use strictly figures present in the live JSON telemetry; never invent prices, ratios, or metrics. Zero emojis, crisp institutional prose, 4 to 6 exact citations."
+            },
             serde_json::json!({
                 "type": "OBJECT",
                 "required": ["stance_badge", "stance_tone", "headline", "executive_summary", "key_drivers", "risk_watchpoints", "action_plan", "citations"],

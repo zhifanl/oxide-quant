@@ -156,6 +156,12 @@ fn normalize_cnbc_equity_symbol(symbol: &str) -> String {
     let upper = sanitize_market_symbol(symbol);
     if upper.ends_with("-USD") || upper.starts_with("STRESS-") {
         upper
+    } else if let Some(base) = upper.strip_suffix(".TO") {
+        format!("{base}-CA")
+    } else if let Some(base) = upper.strip_suffix(".V") {
+        format!("{base}-V")
+    } else if upper.ends_with("-CA") || upper.ends_with("-V") {
+        upper
     } else {
         upper.replace('-', ".")
     }

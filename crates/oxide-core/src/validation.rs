@@ -8,6 +8,7 @@ use crate::portfolio::{
     RebalanceCadence,
 };
 use crate::prng::DeterministicRng;
+use crate::psychology::{analyze_trading_psychology, PsychologyAnalysisRequest, SyncedTradeFill};
 use crate::stress_scenarios::generate_stress_scenario_candles;
 use crate::types::{
     Candle, EngineValidationReport, EquityPoint, ExecutionRiskConfig, StrategyId,
@@ -52,6 +53,8 @@ pub fn run_engine_validation_suite() -> EngineValidationReport {
         check_purged_walk_forward_zero_oos_guard(),
         check_reverse_dcf_roundtrip_and_monotonicity(),
         check_long_short_capital_conservation(),
+        check_fifo_and_acb_cost_basis_conservation(),
+        check_behavioral_psychology_bias_monotonicity(),
     ];
 
     let passed_count = checks.iter().filter(|c| c.passed).count();
@@ -835,12 +838,129 @@ fn check_long_short_capital_conservation() -> ValidationCheckResult {
     }
 }
 
+fn check_fifo_and_acb_cost_basis_conservation() -> ValidationCheckResult {
+    let mk = |sym: &str, side: &str, qty: f64, price: f64, fee: f64, dt: &str| SyncedTradeFill {
+        broker: "AuditBroker".to_string(),
+        account_label: "TFSA".to_string(),
+        symbol: sym.to_string(),
+        side: side.to_string(),
+        quantity: qty,
+        price,
+        fee,
+        currency: "CAD".to_string(),
+        executed_at: dt.to_string(),
+        ..Default::default()
+    };
+    let fills = vec![
+        mk("SYNTH_CA", "buy", 10.0, 100.0, 2.0, "2025-01-05"),
+        mk("SYNTH_CA", "buy", 10.0, 120.0, 2.0, "2025-02-05"),
+        mk("SYNTH_CA", "sell", 10.0, 130.0, 2.0, "2025-03-05"),
+    ];
+    let fifo = analyze_trading_psychology(&PsychologyAnalysisRequest {
+        fills: fills.clone(),
+        lot_method: "fifo".to_string(),
+        ..Default::default()
+    });
+    let acb = analyze_trading_psychology(&PsychologyAnalysisRequest {
+        fills,
+        lot_method: "acb".to_string(),
+        ..Default::default()
+    });
+    // FIFO: (130 - 100)*10 - (2 + 2) = +296.0; open avg cost = 120.0
+    // ACB: (130 - 110)*10 - (2 + 2) = +196.0; open avg cost = 110.0
+    let fifo_ok = (fifo.summary.realized_net_pnl - 296.0).abs() < 1e-6
+        && fifo
+            .open_positions
+            .first()
+            .is_some_and(|p| (p.avg_cost - 120.0).abs() < 1e-6);
+    let acb_ok = (acb.summary.realized_net_pnl - 196.0).abs() < 1e-6
+        && acb
+            .open_positions
+            .first()
+            .is_some_and(|p| (p.avg_cost - 110.0).abs() < 1e-6);
+    let passed = fifo_ok && acb_ok;
+
+    ValidationCheckResult {
+        id: "fifo_and_acb_cost_basis_conservation".to_string(),
+        name: "FIFO & Canadian ACB Lot-Matching P&L Conservation".to_string(),
+        category: "Behavioral & Ledger Accounting".to_string(),
+        passed,
+        measured_value: format!(
+            "FIFO Net ${:.2} (rem avg ${:.2}) | ACB Net ${:.2} (rem avg ${:.2})",
+            fifo.summary.realized_net_pnl,
+            fifo.open_positions.first().map(|p| p.avg_cost).unwrap_or(0.0),
+            acb.summary.realized_net_pnl,
+            acb.open_positions.first().map(|p| p.avg_cost).unwrap_or(0.0),
+        ),
+        standard_requirement:
+            "FIFO and Canadian Adjusted Cost Base (ACB) match exact lot basis & fee allocation within 1e-6"
+                .to_string(),
+    }
+}
+
+fn check_behavioral_psychology_bias_monotonicity() -> ValidationCheckResult {
+    let mk = |sym: &str, side: &str, qty: f64, price: f64, dt: &str| SyncedTradeFill {
+        broker: "AuditBroker".to_string(),
+        account_label: "Personal".to_string(),
+        symbol: sym.to_string(),
+        side: side.to_string(),
+        quantity: qty,
+        price,
+        fee: 0.0,
+        currency: "USD".to_string(),
+        executed_at: dt.to_string(),
+        ..Default::default()
+    };
+    let tilted = analyze_trading_psychology(&PsychologyAnalysisRequest {
+        fills: vec![
+            mk("SYN_A", "buy", 10.0, 100.0, "2025-01-02"),
+            mk("SYN_A", "sell", 10.0, 102.0, "2025-01-04"),
+            mk("SYN_B", "buy", 10.0, 100.0, "2025-01-10"),
+            mk("SYN_B", "sell", 10.0, 82.0, "2025-02-12"),
+            mk("SYN_B", "buy", 25.0, 82.0, "2025-02-13"),
+            mk("SYN_B", "sell", 25.0, 76.0, "2025-02-15"),
+        ],
+        lot_method: "fifo".to_string(),
+        ..Default::default()
+    });
+    let disciplined = analyze_trading_psychology(&PsychologyAnalysisRequest {
+        fills: vec![
+            mk("SYN_A", "buy", 10.0, 100.0, "2025-01-02"),
+            mk("SYN_A", "sell", 10.0, 122.0, "2025-02-15"),
+            mk("SYN_B", "buy", 10.0, 100.0, "2025-03-01"),
+            mk("SYN_B", "sell", 10.0, 95.0, "2025-03-06"),
+        ],
+        lot_method: "fifo".to_string(),
+        ..Default::default()
+    });
+    let passed = tilted.summary.disposition_hold_ratio > 5.0
+        && tilted.summary.tilt_trade_count >= 1
+        && disciplined.discipline_score > tilted.discipline_score + 20.0;
+
+    ValidationCheckResult {
+        id: "behavioral_psychology_bias_monotonicity".to_string(),
+        name: "Behavioral Disposition Effect & Tilt Monotonicity".to_string(),
+        category: "Behavioral & Ledger Accounting".to_string(),
+        passed,
+        measured_value: format!(
+            "Disciplined {:.1}/100 vs Tilted {:.1}/100 (Hold Ratio {:.1}x, Tilt Trades={})",
+            disciplined.discipline_score,
+            tilted.discipline_score,
+            tilted.summary.disposition_hold_ratio,
+            tilted.summary.tilt_trade_count
+        ),
+        standard_requirement:
+            "Disposition effect & rapid post-loss revenge sizing must strictly reduce Discipline Score"
+                .to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_all_eighteen_industry_standard_validations_pass() {
+    fn test_all_twenty_industry_standard_validations_pass() {
         let report = run_engine_validation_suite();
         for check in &report.checks {
             assert!(
@@ -850,6 +970,6 @@ mod tests {
             );
         }
         assert!(report.all_passed);
-        assert_eq!(report.total_checks, 18);
+        assert_eq!(report.total_checks, 20);
     }
 }

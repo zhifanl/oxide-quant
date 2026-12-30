@@ -13,6 +13,7 @@ use oxide_core::{
         run_multi_asset_portfolio_with_options, AssetSeriesInput, PortfolioAllocationMode,
         RebalanceCadence,
     },
+    psychology::{analyze_trading_psychology, PsychologyAnalysisRequest},
     screener::run_multi_factor_screener,
     stress_scenarios::{default_seed_for, generate_stress_scenario_candles},
     types::{
@@ -331,6 +332,14 @@ pub fn wasm_compute_dcf_json(request_json: &str) -> Result<String, JsValue> {
     let req: DcfRequest = serde_json::from_str(request_json)
         .map_err(|e| JsValue::from_str(&format!("Invalid DCF payload: {e}")))?;
     let report = compute_dcf_and_reverse_dcf(&req);
+    serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen]
+pub fn wasm_analyze_trading_psychology_json(request_json: &str) -> Result<String, JsValue> {
+    let req: PsychologyAnalysisRequest = serde_json::from_str(request_json)
+        .map_err(|e| JsValue::from_str(&format!("Invalid psychology payload: {e}")))?;
+    let report = analyze_trading_psychology(&req);
     serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 

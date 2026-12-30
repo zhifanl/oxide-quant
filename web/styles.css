@@ -4724,3 +4724,150 @@ html[data-theme="dark"] .select-input option {
     padding: 0 !important;
   }
 }
+
+/* ==================== v6.1 TRADE COACH & BEHAVIORAL PSYCHOLOGY STYLES ==================== */
+.coach-score-banner {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 16px 20px;
+}
+
+.coach-score-ring {
+  min-width: 88px;
+  height: 88px;
+  border-radius: 50%;
+  border: 2px solid var(--accent-primary);
+  background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.coach-score-num {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--text-primary);
+}
+
+.coach-score-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.coach-bias-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.coach-bias-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+}
+
+.coach-rule-callout {
+  margin-top: auto;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border-left: 2px solid var(--accent-primary);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-primary);
+}
+
+.coach-broker-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 14px 16px;
+}
+
+.coach-broker-tile {
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.coach-broker-tile span {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+.coach-broker-tile:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.coach-broker-tile.active {
+  border-color: var(--accent-primary);
+  background: var(--bg-tonal);
+}
+
+.coach-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 6px;
+  padding: 26px 18px;
+  border-radius: var(--radius-md);
+  border: 1.5px dashed var(--border-strong);
+  background: var(--bg-canvas);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.coach-dropzone strong {
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.coach-dropzone span {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.coach-dropzone:hover,
+.coach-dropzone.drag-over {
+  border-color: var(--accent-primary);
+  background: var(--bg-tonal);
+}
+
+@media (max-width: 1080px) {
+  .coach-bias-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 768px) {
+  .coach-score-banner {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .coach-bias-grid,
+  .coach-broker-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -138,6 +138,7 @@ export const state = {
   liveRiskFreeRatePct: 4.25,
   watchlistQuotes: new Map(),
   xbrlCache: new Map(),
+  analystTargetsCache: new Map(),
   insiderFlowCache: new Map(),
   reverse13fCache: new Map(),
   quantLabExpanded:
@@ -146,6 +147,10 @@ export const state = {
   portfolioActiveSubtab: "optimizer",
   portfolioBuilderExpanded: false,
   portfolioLots: loadJsonStorage("oxide_portfolio_lots_v6", []),
+  syncedTrades: loadJsonStorage("oxide_synced_trades_v61", []),
+  psychologyReport: null,
+  psychologyLotMethod: localStorage.getItem("oxide_psych_lot_method_v61") || "acb",
+  coachActiveSubtab: "overview",
   priceAlerts: loadJsonStorage("oxide_price_alerts_v6", []),
   investmentJournal: loadJsonStorage("oxide_investment_journal_v6", []),
   savedValuations: loadJsonStorage("oxide_saved_valuations_v6", []),

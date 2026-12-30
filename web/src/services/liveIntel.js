@@ -613,6 +613,29 @@ export async function fetchWatchlistQuotes(symbols, includeSparklines = false) {
   return quotes;
 }
 
+export async function fetchAnalystTargets(symbol) {
+  const upper = String(symbol || "").trim().toUpperCase();
+  if (!upper || upper.startsWith("STRESS-") || isCryptoSymbol(upper) || upper.includes(".")) {
+    return { symbol: upper, available: false, individual_ratings: [], monthly_recommendations: [] };
+  }
+  const cached = state.analystTargetsCache.get(upper);
+  if (cached && Date.now() - cached.ts < 30 * 60_000) return cached.data;
+  try {
+    const resp = await fetch(
+      buildIntelUrl(`action=analyst_targets&symbol=${encodeURIComponent(upper)}`)
+    );
+    if (resp.ok) {
+      recordEdgeCacheHeader(resp);
+      const data = await resp.json();
+      if (data && !data.error) {
+        state.analystTargetsCache.set(upper, { ts: Date.now(), data });
+        return data;
+      }
+    }
+  } catch (_) {}
+  return { symbol: upper, available: false, individual_ratings: [], monthly_recommendations: [] };
+}
+
 export async function fetchXbrlFinancials(symbol) {
   const upper = String(symbol || "").trim().toUpperCase();
   if (!upper || upper.startsWith("STRESS-") || isCryptoSymbol(upper)) return null;

@@ -45,9 +45,15 @@ fn embedded_src_module(rel: &str) -> Option<&'static str> {
         "services/engine.js" => Some(include_str!("../../../web/src/services/engine.js")),
         "services/cloudSync.js" => Some(include_str!("../../../web/src/services/cloudSync.js")),
         "services/aiInsights.js" => Some(include_str!("../../../web/src/services/aiInsights.js")),
+        "services/brokerImporter.js" => {
+            Some(include_str!("../../../web/src/services/brokerImporter.js"))
+        }
         "charts/theme.js" => Some(include_str!("../../../web/src/charts/theme.js")),
         "charts/gestures.js" => Some(include_str!("../../../web/src/charts/gestures.js")),
         "charts/canvases.js" => Some(include_str!("../../../web/src/charts/canvases.js")),
+        "charts/investorVisuals.js" => {
+            Some(include_str!("../../../web/src/charts/investorVisuals.js"))
+        }
         "charts/terminalCharts.js" => {
             Some(include_str!("../../../web/src/charts/terminalCharts.js"))
         }
@@ -69,6 +75,7 @@ fn embedded_src_module(rel: &str) -> Option<&'static str> {
         "pages/ideasPage.js" => Some(include_str!("../../../web/src/pages/ideasPage.js")),
         "pages/screenerPage.js" => Some(include_str!("../../../web/src/pages/screenerPage.js")),
         "pages/portfolioPage.js" => Some(include_str!("../../../web/src/pages/portfolioPage.js")),
+        "pages/coachPage.js" => Some(include_str!("../../../web/src/pages/coachPage.js")),
         "pages/terminalPage.js" => Some(include_str!("../../../web/src/pages/terminalPage.js")),
         "pages/researchPage.js" => Some(include_str!("../../../web/src/pages/researchPage.js")),
         "pages/brokerPage.js" => Some(include_str!("../../../web/src/pages/brokerPage.js")),

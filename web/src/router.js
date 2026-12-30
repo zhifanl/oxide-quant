@@ -1,7 +1,7 @@
 import { APP_BASE, notifyStore, state } from "./store.js";
 import { $ } from "./utils/format.js";
 
-const ASSET_VER = "?v=6.0.0";
+const ASSET_VER = "?v=6.1.0";
 
 const QUANT_ROUTES = new Set(["terminal", "research", "broker", "audit"]);
 
@@ -35,6 +35,11 @@ const ROUTE_TABLE = {
     title: "Portfolio Holdings, Markowitz Optimizer & DRIP Studio",
     hasSymbolParam: false,
     loader: () => import(`./pages/portfolioPage.js${ASSET_VER}`),
+  },
+  coach: {
+    title: "Trade Coach — Multi-Broker Sync & AI Psychology Audit",
+    hasSymbolParam: false,
+    loader: () => import(`./pages/coachPage.js${ASSET_VER}`),
   },
   terminal: {
     title: "Causal T+1 Quant Terminal",

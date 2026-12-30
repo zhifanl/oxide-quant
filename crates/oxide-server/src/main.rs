@@ -308,7 +308,7 @@ async fn main() {
         )
         .init();
 
-    tracing::info!("Running 16-point quantitative engine validation audit...");
+    tracing::info!("Running 20-point quantitative engine validation audit...");
     let audit = run_engine_validation_suite();
     tracing::info!(
         "Engine audit passed: {}/{} mathematical & execution checks",
@@ -340,6 +340,7 @@ async fn main() {
         .route("/terminal", get(serve_index))
         .route("/terminal/:symbol", get(serve_index))
         .route("/portfolio", get(serve_index))
+        .route("/coach", get(serve_index))
         .route("/research", get(serve_index))
         .route("/broker", get(serve_index))
         .route("/workspace", get(serve_index))
@@ -373,6 +374,7 @@ async fn main() {
         .route("/api/valuation/dcf", post(api_valuation_dcf))
         .route("/api/income/drip", post(api_income_drip))
         .route("/api/compare/tickers", post(api_compare_tickers))
+        .route("/api/psychology/analyze", post(api_psychology_analyze))
         .route(
             "/api/disciplines/portfolio",
             post(api_portfolio_disciplines),
@@ -1152,5 +1154,20 @@ async fn api_screener(
         rows: Vec::new(),
     });
 
+    Json(report)
+}
+
+async fn api_psychology_analyze(
+    Json(req): Json<oxide_core::psychology::PsychologyAnalysisRequest>,
+) -> Json<oxide_core::psychology::TradingPsychologyReport> {
+    let report = tokio::task::spawn_blocking(move || {
+        oxide_core::psychology::analyze_trading_psychology(&req)
+    })
+    .await
+    .unwrap_or_else(|_| {
+        oxide_core::psychology::analyze_trading_psychology(
+            &oxide_core::psychology::PsychologyAnalysisRequest::default(),
+        )
+    });
     Json(report)
 }

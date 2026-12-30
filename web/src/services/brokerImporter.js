@@ -1,0 +1,637 @@
+/**
+ * Universal Multi-Broker Trade History Smart Importer (100% Browser-Side, Zero Credential Sharing).
+ * Auto-detects official CSV exports from:
+ *   1. Wealthsimple (Custom Activity Statement CSV + Monthly Activity CSV — TFSA/RRSP/FHSA/Personal, CAD/USD, TSX .TO)
+ *   2. Questrade (Account Activity CSV)
+ *   3. Interactive Brokers (IBKR Activity Statement & Flex Query CSV)
+ *   4. Fidelity (History CSV)
+ *   5. Charles Schwab (Transactions CSV)
+ *   6. Robinhood (Account Activity CSV)
+ *   7. Webull (Orders CSV)
+ *   8. Coinbase (Transaction History CSV)
+ *   9. Generic Brokerage CSV fallback
+ *
+ * Computes deterministic SHA-256 deduplication hashes so re-importing a newer monthly export
+ * appends only brand-new executions with zero duplicate rows.
+ */
+
+export const BROKER_EXPORT_GUIDES = [
+  {
+    id: "Wealthsimple",
+    region: "Canada",
+    lotDefault: "acb",
+    summary: "TFSA, RRSP, FHSA, Non-Registered & Crypto (CAD / USD / .TO)",
+    steps: [
+      "Open my.wealthsimple.com in a desktop browser (CSV export is web-only).",
+      "Click your Profile icon -> Documents -> Generate document -> Custom activity statement.",
+      "Select your investing account(s) and date range, then click Download CSV.",
+      "Drop the downloaded CSV here — re-uploading newer months automatically skips already-synced fills.",
+    ],
+  },
+  {
+    id: "Questrade",
+    region: "Canada",
+    lotDefault: "acb",
+    summary: "TFSA, RRSP, Margin & FHSA Activity CSV",
+    steps: [
+      "Sign into my.questrade.com -> Reports -> Account activity.",
+      "Choose your date range and select Export to Excel / CSV.",
+      "Upload the CSV file directly here (Questrade CAD/USD commissions & TSX .TO tickers supported).",
+    ],
+  },
+  {
+    id: "Interactive Brokers",
+    region: "Global",
+    lotDefault: "fifo",
+    summary: "IBKR Activity Statement CSV or Trade Flex Query CSV",
+    steps: [
+      "Sign into IBKR Client Portal -> Performance & Reports -> Statements -> Activity.",
+      "Choose Period (e.g., Year-to-Date or Custom) and Format: CSV -> Download.",
+      "Drop the Activity Statement or Flex CSV here; Trade & Dividend sections are extracted automatically.",
+    ],
+  },
+  {
+    id: "Fidelity",
+    region: "US",
+    lotDefault: "fifo",
+    summary: "Brokerage, IRA & Roth IRA Accounts_History CSV",
+    steps: [
+      "Sign into Fidelity.com -> Accounts & Trade -> Portfolio -> Activity & Orders.",
+      "Select History, pick your timeframe, and click the Download icon (CSV).",
+    ],
+  },
+  {
+    id: "Charles Schwab",
+    region: "US",
+    lotDefault: "fifo",
+    summary: "Schwab Brokerage & IRA Transactions CSV",
+    steps: [
+      "Sign into Schwab.com -> Accounts -> History -> Select timeframe -> Export (CSV).",
+    ],
+  },
+  {
+    id: "Robinhood",
+    region: "US",
+    lotDefault: "fifo",
+    summary: "Robinhood Account Activity CSV Report",
+    steps: [
+      "Open Robinhood -> Account -> Reports and Statements -> Generate New Report (CSV).",
+    ],
+  },
+  {
+    id: "Webull",
+    region: "US / Canada",
+    lotDefault: "fifo",
+    summary: "Webull Filled Orders History CSV",
+    steps: [
+      "Open Webull Desktop/Web -> Orders -> Order History -> Export CSV (only Filled orders are imported).",
+    ],
+  },
+  {
+    id: "Coinbase",
+    region: "Global (24/7)",
+    lotDefault: "fifo",
+    summary: "Coinbase Spot Crypto Transaction History CSV",
+    steps: [
+      "Open Coinbase.com -> Taxes / Statements -> Generate Custom CSV report.",
+    ],
+  },
+];
+
+export const EMOTION_TAGS = [
+  "Untagged",
+  "Calm / Planned",
+  "FOMO / Chasing",
+  "Anxious / Fear",
+  "Revenge / Tilt",
+  "Impatient / Bored",
+  "Overconfident",
+];
+
+/** RFC-4180 compliant CSV parser handling quoted commas, escaped quotes, CRLF & UTF-8 BOM. */
+export function parseCsvMatrix(rawText) {
+  const text = String(rawText || "").replace(/^\uFEFF/, "");
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(cell.trim());
+      cell = "";
+    } else if (ch === "\n") {
+      row.push(cell.trim());
+      if (row.some((c) => c !== "")) rows.push(row);
+      row = [];
+      cell = "";
+    } else if (ch !== "\r") {
+      cell += ch;
+    }
+  }
+  row.push(cell.trim());
+  if (row.some((c) => c !== "")) rows.push(row);
+  return rows;
+}
+
+function cleanNum(raw) {
+  if (raw == null) return NaN;
+  const s = String(raw).trim();
+  if (!s || s === "--" || s === "N/A") return NaN;
+  const negParen = s.startsWith("(") && s.endsWith(")");
+  const stripped = s.replace(/[$,\s()CADUSD]/gi, "");
+  const n = Number(stripped);
+  if (!Number.isFinite(n)) return NaN;
+  return negParen ? -Math.abs(n) : n;
+}
+
+function normalizeIsoTimestamp(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  // ISO already: YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS or YYYY-MM-DD HH:MM:SS
+  const isoMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+  if (isoMatch) {
+    const y = isoMatch[1];
+    const m = isoMatch[2].padStart(2, "0");
+    const d = isoMatch[3].padStart(2, "0");
+    if (isoMatch[4]) {
+      const hh = isoMatch[4].padStart(2, "0");
+      const mm = isoMatch[5].padStart(2, "0");
+      const ss = (isoMatch[6] || "00").padStart(2, "0");
+      return `${y}-${m}-${d}T${hh}:${mm}:${ss}Z`;
+    }
+    return `${y}-${m}-${d}T16:00:00Z`;
+  }
+  // US MM/DD/YYYY (with optional time)
+  const usMatch = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?/i);
+  if (usMatch) {
+    const m = usMatch[1].padStart(2, "0");
+    const d = usMatch[2].padStart(2, "0");
+    const y = usMatch[3];
+    if (usMatch[4]) {
+      let hh = Number(usMatch[4]);
+      const ap = (usMatch[7] || "").toUpperCase();
+      if (ap === "PM" && hh < 12) hh += 12;
+      if (ap === "AM" && hh === 12) hh = 0;
+      const mm = usMatch[5].padStart(2, "0");
+      const ss = (usMatch[6] || "00").padStart(2, "0");
+      return `${y}-${m}-${d}T${String(hh).padStart(2, "0")}:${mm}:${ss}Z`;
+    }
+    return `${y}-${m}-${d}T16:00:00Z`;
+  }
+  // Fallback Date.parse
+  const parsed = Date.parse(s);
+  if (Number.isFinite(parsed)) {
+    return new Date(parsed).toISOString();
+  }
+  return "";
+}
+
+function normalizeSymbol(rawSym, broker = "", currency = "USD", exchangeHint = "") {
+  let sym = String(rawSym || "")
+    .trim()
+    .toUpperCase()
+    .replace(/^\$/, "")
+    .replace(/^TSX:/, "")
+    .replace(/^XTSE:/, "")
+    .replace(/^NASDAQ:/, "")
+    .replace(/^NYSE:/, "");
+  if (!sym) return "";
+  // Wealthsimple / Questrade Canadian suffixes
+  if (sym.endsWith("-CA")) sym = `${sym.slice(0, -3)}.TO`;
+  if (sym.endsWith(".TSX")) sym = `${sym.slice(0, -4)}.TO`;
+  if (
+    (exchangeHint.toUpperCase().includes("TSX") || exchangeHint.toUpperCase().includes("TSE")) &&
+    !sym.includes(".") &&
+    !sym.endsWith("-USD")
+  ) {
+    sym = `${sym}.TO`;
+  }
+  if (broker === "Coinbase" && !sym.includes("-") && sym !== "USD" && sym !== "USDC" && sym !== "CAD") {
+    sym = `${sym}-USD`;
+  }
+  if ((broker === "Wealthsimple" || broker === "Questrade") && currency === "CAD") {
+    // Keep explicit .TO / .V / -USD intact; clean stray spaces
+    sym = sym.replace(/\s+/g, "");
+  }
+  return sym.replace(/[^A-Z0-9.\-]/g, "").slice(0, 20);
+}
+
+function mapActionToSide(rawAction, rawDescription = "") {
+  const txt = `${rawAction || ""} ${rawDescription || ""}`.toUpperCase();
+  if (/\b(DRIP|REINVEST|DIVIDEND REINVEST)\b/.test(txt)) return "drip";
+  if (/\b(DIV|DIVIDEND|CDIV|DIST|DISTRIBUTION)\b/.test(txt) && !/\b(BUY|SELL|BOUGHT|SOLD)\b/.test(txt)) {
+    return "dividend";
+  }
+  if (/\b(SELL|SOLD|SLD|SELL TO CLOSE|YOU SOLD)\b/.test(txt)) return "sell";
+  if (/\b(BUY|BOUGHT|BOT|BUY TO OPEN|YOU BOUGHT|CONVERT|PURCHASE)\b/.test(txt)) return "buy";
+  return "";
+}
+
+function extractWealthsimpleFromDescription(desc) {
+  const s = String(desc || "");
+  // Pattern 1: "AAPL - Apple Inc.: Bought 2.5000 shares @ $225.10" or "VFV - Vanguard...: Sold 10 shares"
+  const mSym = s.match(/^([A-Z0-9.\-]{1,10})\s*[-–:]/);
+  const mQty = s.match(/(?:bought|sold|reinvested)\s+([\d,.]+)\s*(?:shares?|units?)/i);
+  const mPx = s.match(/@\s*\$?([\d,.]+)/);
+  return {
+    symbol: mSym ? mSym[1] : "",
+    quantity: mQty ? cleanNum(mQty[1]) : NaN,
+    price: mPx ? cleanNum(mPx[1]) : NaN,
+  };
+}
+
+function findHeaderRow(matrix) {
+  // Check for IBKR multi-section Activity Statement first
+  const isIbkrMulti = matrix.some(
+    (r) =>
+      r.length >= 6 &&
+      r[0].toLowerCase() === "trades" &&
+      r[1].toLowerCase() === "header"
+  );
+  if (isIbkrMulti) return { format: "Interactive Brokers", headerIndex: -1 };
+
+  for (let idx = 0; idx < Math.min(matrix.length, 20); idx++) {
+    const lower = matrix[idx].map((c) => c.toLowerCase().trim());
+    const joined = lower.join("|");
+    if (lower.length < 4) continue;
+
+    // Wealthsimple
+    if (
+      (joined.includes("transaction") || joined.includes("type")) &&
+      (joined.includes("account") || joined.includes("description") || joined.includes("symbol")) &&
+      (joined.includes("date") || joined.includes("transaction_date")) &&
+      (joined.includes("amount") || joined.includes("quantity") || joined.includes("balance"))
+    ) {
+      if (joined.includes("run date") && joined.includes("commission")) {
+        return { format: "Fidelity", headerIndex: idx };
+      }
+      if (joined.includes("fees & comm") || (joined.includes("action") && joined.includes("fees & comm"))) {
+        return { format: "Charles Schwab", headerIndex: idx };
+      }
+      if (joined.includes("trans code") && joined.includes("instrument")) {
+        return { format: "Robinhood", headerIndex: idx };
+      }
+      if (joined.includes("account #") && joined.includes("net amount")) {
+        return { format: "Questrade", headerIndex: idx };
+      }
+      if (joined.includes("spot price at transaction") && joined.includes("quantity transacted")) {
+        return { format: "Coinbase", headerIndex: idx };
+      }
+      if (joined.includes("filled time") && joined.includes("avg price")) {
+        return { format: "Webull", headerIndex: idx };
+      }
+      if (joined.includes("ibcommission") || joined.includes("tradeprice")) {
+        return { format: "Interactive Brokers", headerIndex: idx };
+      }
+      if (
+        joined.includes("transaction_date") ||
+        (joined.includes("transaction") && joined.includes("description") && joined.includes("balance")) ||
+        (joined.includes("account") && joined.includes("currency") && joined.includes("symbol"))
+      ) {
+        return { format: "Wealthsimple", headerIndex: idx };
+      }
+      return { format: "Generic CSV", headerIndex: idx };
+    }
+
+    // Specific broker signatures with fewer shared words
+    if (joined.includes("spot price at transaction") && joined.includes("asset")) {
+      return { format: "Coinbase", headerIndex: idx };
+    }
+    if (joined.includes("filled time") && joined.includes("avg price") && joined.includes("symbol")) {
+      return { format: "Webull", headerIndex: idx };
+    }
+    if (joined.includes("activity date") && joined.includes("instrument") && joined.includes("trans code")) {
+      return { format: "Robinhood", headerIndex: idx };
+    }
+    if (joined.includes("run date") && joined.includes("action") && joined.includes("symbol")) {
+      return { format: "Fidelity", headerIndex: idx };
+    }
+    if (joined.includes("tradeprice") && joined.includes("symbol")) {
+      return { format: "Interactive Brokers", headerIndex: idx };
+    }
+    if (
+      (joined.includes("symbol") || joined.includes("ticker")) &&
+      (joined.includes("date") || joined.includes("time")) &&
+      (joined.includes("qty") || joined.includes("quantity") || joined.includes("shares"))
+    ) {
+      return { format: "Generic CSV", headerIndex: idx };
+    }
+  }
+  return { format: "Generic CSV", headerIndex: 0 };
+}
+
+async function computeDedupeHash(str) {
+  try {
+    if (typeof crypto !== "undefined" && crypto.subtle?.digest) {
+      const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
+      return Array.from(new Uint8Array(buf))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("")
+        .slice(0, 40);
+    }
+  } catch (_) {}
+  // Deterministic 64-bit FNV-1a fallback
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+  }
+  return `fnv_${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+}
+
+function parseIbkrMultiSection(matrix) {
+  const fills = [];
+  let tradeCols = null;
+  let skipped = 0;
+
+  for (const r of matrix) {
+    if (r.length < 6) continue;
+    const sec = r[0].toLowerCase();
+    const kind = r[1].toLowerCase();
+    if (sec === "trades" && kind === "header") {
+      tradeCols = {};
+      r.forEach((col, i) => {
+        tradeCols[col.toLowerCase().trim()] = i;
+      });
+      continue;
+    }
+    if (sec === "trades" && kind === "data" && tradeCols) {
+      const disc = (r[tradeCols["datadiscriminator"]] || "").toLowerCase();
+      if (disc && disc !== "order") {
+        skipped++;
+        continue;
+      }
+      const rawSym = r[tradeCols["symbol"]] || "";
+      const rawDate = r[tradeCols["date/time"]] || r[tradeCols["datetime"]] || "";
+      const rawQty = cleanNum(r[tradeCols["quantity"]]);
+      const rawPx = cleanNum(r[tradeCols["t. price"]] ?? r[tradeCols["tradeprice"]]);
+      const rawComm = Math.abs(
+        cleanNum(r[tradeCols["comm/fee"]] ?? r[tradeCols["comm in usd"]] ?? "0") || 0
+      );
+      const curr = (r[tradeCols["currency"]] || "USD").toUpperCase();
+      const iso = normalizeIsoTimestamp(rawDate);
+      const sym = normalizeSymbol(rawSym, "Interactive Brokers", curr);
+      if (!sym || !iso || !Number.isFinite(rawQty) || rawQty === 0 || !Number.isFinite(rawPx)) {
+        skipped++;
+        continue;
+      }
+      fills.push({
+        broker: "Interactive Brokers",
+        account_label: "IBKR",
+        symbol: sym,
+        side: rawQty > 0 ? "buy" : "sell",
+        quantity: Math.abs(rawQty),
+        price: Math.abs(rawPx),
+        fee: rawComm,
+        currency: curr,
+        executed_at: iso,
+        emotion_tag: null,
+        notes: "",
+      });
+    }
+  }
+  return { fills, skipped };
+}
+
+/**
+ * Parse a brokerage CSV file into normalized, deduplication-hashed trade fills.
+ * @param {string} rawCsvText
+ * @param {{ brokerOverride?: string, defaultAccount?: string }} options
+ */
+export async function parseBrokerageCsv(rawCsvText, options = {}) {
+  const matrix = parseCsvMatrix(rawCsvText);
+  if (matrix.length < 2) {
+    throw new Error("CSV file has fewer than 2 rows. Export an Activity or Trades CSV from your broker.");
+  }
+
+  const detected = findHeaderRow(matrix);
+  const broker =
+    options.brokerOverride && options.brokerOverride !== "auto"
+      ? options.brokerOverride
+      : detected.format;
+
+  let rawFills = [];
+  let skippedRows = 0;
+
+  if (detected.format === "Interactive Brokers" && detected.headerIndex === -1) {
+    const res = parseIbkrMultiSection(matrix);
+    rawFills = res.fills;
+    skippedRows = res.skipped;
+  } else {
+    const header = matrix[detected.headerIndex].map((h) => h.toLowerCase().trim());
+    const colIndex = (...aliases) => {
+      for (const a of aliases) {
+        const exact = header.indexOf(a);
+        if (exact >= 0) return exact;
+      }
+      for (const a of aliases) {
+        const partial = header.findIndex((h) => h.includes(a));
+        if (partial >= 0) return partial;
+      }
+      return -1;
+    };
+
+    const iDate = colIndex(
+      "transaction_date",
+      "executed_at",
+      "trade date",
+      "activity date",
+      "run date",
+      "filled time",
+      "date/time",
+      "datetime",
+      "timestamp",
+      "date"
+    );
+    const iSym = colIndex("symbol", "ticker", "instrument", "asset", "security");
+    const iAction = colIndex(
+      "transaction",
+      "transaction type",
+      "type",
+      "action",
+      "side",
+      "trans code",
+      "buy/sell"
+    );
+    const iDesc = colIndex("description", "notes", "name", "memo");
+    const iQty = colIndex("quantity transacted", "quantity", "shares", "filled", "qty", "units");
+    const iPrice = colIndex(
+      "spot price at transaction",
+      "avg price",
+      "unit_price",
+      "unit price",
+      "tradeprice",
+      "t. price",
+      "price ($)",
+      "price"
+    );
+    const iAmount = colIndex(
+      "net amount",
+      "total (inclusive of fees",
+      "subtotal",
+      "amount ($)",
+      "amount",
+      "proceeds"
+    );
+    const iFee = colIndex(
+      "fees & comm",
+      "fees and/or spread",
+      "commission ($)",
+      "commission",
+      "ibcommission",
+      "fees ($)",
+      "fee"
+    );
+    const iAcct = colIndex("account", "account #", "account type", "account_label");
+    const iCurr = colIndex("currency", "currencyprimary", "spot price currency");
+    const iExch = colIndex("exchange", "market");
+    const iStatus = colIndex("status");
+
+    for (let rIdx = detected.headerIndex + 1; rIdx < matrix.length; rIdx++) {
+      const r = matrix[rIdx];
+      if (r.length < 3) continue;
+
+      if (iStatus >= 0) {
+        const st = (r[iStatus] || "").toLowerCase();
+        if (st && (st.includes("cancel") || st.includes("reject") || st.includes("expired") || st.includes("fail"))) {
+          skippedRows++;
+          continue;
+        }
+      }
+
+      const rawDate = iDate >= 0 ? r[iDate] : "";
+      const iso = normalizeIsoTimestamp(rawDate);
+      if (!iso) {
+        skippedRows++;
+        continue;
+      }
+
+      const rawAction = iAction >= 0 ? r[iAction] : "";
+      const rawDesc = iDesc >= 0 ? r[iDesc] : "";
+      let side = mapActionToSide(rawAction, rawDesc);
+
+      let rawSym = iSym >= 0 ? r[iSym] : "";
+      let qty = iQty >= 0 ? cleanNum(r[iQty]) : NaN;
+      let price = iPrice >= 0 ? cleanNum(r[iPrice]) : NaN;
+      const amount = iAmount >= 0 ? cleanNum(r[iAmount]) : NaN;
+      const fee = iFee >= 0 ? Math.abs(cleanNum(r[iFee]) || 0) : 0;
+      const currency = ((iCurr >= 0 ? r[iCurr] : "") || "USD").toUpperCase().slice(0, 6) || "USD";
+      const exchHint = iExch >= 0 ? r[iExch] : "";
+      const acctRaw = (iAcct >= 0 ? r[iAcct] : "") || options.defaultAccount || "Primary";
+
+      // Wealthsimple monthly statements often pack symbol / shares / unit price into Description
+      if ((!rawSym || !Number.isFinite(qty) || !Number.isFinite(price)) && rawDesc) {
+        const wsEx = extractWealthsimpleFromDescription(rawDesc);
+        if (!rawSym && wsEx.symbol) rawSym = wsEx.symbol;
+        if (!Number.isFinite(qty) && Number.isFinite(wsEx.quantity)) qty = wsEx.quantity;
+        if (!Number.isFinite(price) && Number.isFinite(wsEx.price)) price = wsEx.price;
+      }
+
+      // Infer side from signed quantity when action column is missing
+      if (!side && Number.isFinite(qty) && qty !== 0) {
+        side = qty > 0 ? "buy" : "sell";
+      }
+      if (!side) {
+        skippedRows++;
+        continue;
+      }
+
+      const sym = normalizeSymbol(rawSym, broker, currency, exchHint);
+      if (!sym) {
+        skippedRows++;
+        continue;
+      }
+
+      if (side === "dividend") {
+        const divTotal = Number.isFinite(amount)
+          ? Math.abs(amount)
+          : Number.isFinite(qty) && Number.isFinite(price)
+          ? Math.abs(qty * price)
+          : NaN;
+        if (!Number.isFinite(divTotal) || divTotal <= 0) {
+          skippedRows++;
+          continue;
+        }
+        rawFills.push({
+          broker,
+          account_label: acctRaw.slice(0, 64),
+          symbol: sym,
+          side: "dividend",
+          quantity: 1,
+          price: Number(divTotal.toFixed(6)),
+          fee: 0,
+          currency,
+          executed_at: iso,
+          emotion_tag: null,
+          notes: rawDesc.slice(0, 180),
+        });
+        continue;
+      }
+
+      const absQty = Math.abs(qty);
+      let unitPx = Math.abs(price);
+      if ((!Number.isFinite(unitPx) || unitPx <= 0) && Number.isFinite(amount) && absQty > 0) {
+        unitPx = Math.abs(amount) / absQty;
+      }
+      if (!Number.isFinite(absQty) || absQty <= 0 || !Number.isFinite(unitPx) || unitPx < 0) {
+        skippedRows++;
+        continue;
+      }
+
+      rawFills.push({
+        broker,
+        account_label: acctRaw.slice(0, 64),
+        symbol: sym,
+        side,
+        quantity: Number(absQty.toFixed(6)),
+        price: Number(unitPx.toFixed(6)),
+        fee: Number(fee.toFixed(6)),
+        currency,
+        executed_at: iso,
+        emotion_tag: null,
+        notes: rawDesc.slice(0, 180),
+      });
+    }
+  }
+
+  // Assign deterministic dedupe_hash (with per-file occurrence index so twin same-day fills stay unique)
+  const occCounts = new Map();
+  const normalizedFills = [];
+  for (const f of rawFills) {
+    const baseSig = `${f.broker}|${f.account_label}|${f.executed_at}|${f.symbol}|${f.side}|${f.quantity.toFixed(
+      6
+    )}|${f.price.toFixed(4)}|${f.fee.toFixed(2)}|${f.currency}`;
+    const ord = occCounts.get(baseSig) || 0;
+    occCounts.set(baseSig, ord + 1);
+    const dedupe_hash = await computeDedupeHash(`${baseSig}#${ord}`);
+    normalizedFills.push({
+      id: crypto.randomUUID(),
+      dedupe_hash,
+      ...f,
+    });
+  }
+
+  return {
+    detectedBroker: broker,
+    totalParsedRows: matrix.length - 1,
+    skippedRows,
+    fills: normalizedFills,
+  };
+}

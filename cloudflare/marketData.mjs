@@ -43,6 +43,9 @@ export function isCryptoSymbol(sym) {
 export function normalizeCnbcEquitySymbol(sym) {
   const upper = String(sym || "").trim().toUpperCase();
   if (isCryptoSymbol(upper) || upper.startsWith("STRESS-")) return upper;
+  if (upper.endsWith(".TO")) return `${upper.slice(0, -3)}-CA`;
+  if (upper.endsWith(".V")) return `${upper.slice(0, -2)}-V`;
+  if (upper.endsWith("-CA") || upper.endsWith("-V")) return upper;
   return upper.replace(/-/g, ".");
 }
 
@@ -132,9 +135,14 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
     edgeMaxAge = 900;
   } else if (action === "xbrl_financials") {
     const symKey = (searchParams.get("symbol") || cik || q || "").trim().toUpperCase();
-    kvKey = `xbrl:v1:${symKey}`;
-    kvTtl = 604800; // 7 days in KV (quarterly SEC GAAP facts)
+    kvKey = `xbrl:v2:${symKey}`;
+    kvTtl = 604800; // 7 days in KV (multi-decade SEC GAAP facts)
     edgeMaxAge = 86400;
+  } else if (action === "analyst_targets") {
+    const symKey = (searchParams.get("symbol") || q || "").trim().toUpperCase();
+    kvKey = `analyst:v1:${symKey}`;
+    kvTtl = 21600; // 6 hours in KV
+    edgeMaxAge = 3600;
   } else if (action === "insider_flow") {
     const symKey = (searchParams.get("symbol") || cik || q || "").trim().toUpperCase();
     kvKey = `insider:v1:${symKey}`;
@@ -195,6 +203,7 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
   try {
     if (
       action === "xbrl_financials" ||
+      action === "analyst_targets" ||
       action === "insider_flow" ||
       action === "reverse_13f"
     ) {

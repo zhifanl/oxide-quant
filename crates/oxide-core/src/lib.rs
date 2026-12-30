@@ -9,6 +9,7 @@ pub mod investor_hub;
 pub mod optimizer;
 pub mod portfolio;
 pub mod prng;
+pub mod psychology;
 pub mod screener;
 pub mod strategies;
 pub mod stress_scenarios;

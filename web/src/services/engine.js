@@ -130,7 +130,7 @@ let browserWasmPromise = null;
 async function ensureBrowserWasm() {
   if (state.wasm) return state.wasm;
   if (!browserWasmPromise) {
-    const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.0.0", import.meta.url).href;
+    const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.1.0", import.meta.url).href;
     browserWasmPromise = import(wasmEntryUrl)
       .then(async (mod) => {
         await mod.default();
@@ -984,4 +984,89 @@ export async function executeRelativeComparator(symbols, limit = 1260) {
       })
     )
   );
+}
+
+export async function executeTradingPsychologyAnalysis(
+  fills,
+  lotMethod = state.psychologyLotMethod || "acb",
+  onProgress = null
+) {
+  const cleanFills = Array.isArray(fills) ? fills : [];
+  const uniqueSyms = Array.from(
+    new Set(
+      cleanFills
+        .filter((f) => f && f.symbol && f.side !== "dividend")
+        .map((f) => String(f.symbol).trim().toUpperCase())
+    )
+  ).slice(0, 24);
+
+  // Fetch real historical OHLCV bars for every traded symbol to compute exact RSI, MAE/MFE & post-exit drift
+  const marketSeries = {};
+  let loaded = 0;
+  const BATCH_SIZE = 4;
+  for (let i = 0; i < uniqueSyms.length; i += BATCH_SIZE) {
+    const batch = uniqueSyms.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map(async (sym) => {
+        try {
+          let ds = null;
+          if (state.runtimeMode === "server") {
+            ds = await fetchEdgeCandlesForOffload(sym, "1d", 2000).catch(() => null);
+          }
+          if (!ds?.candles?.length) {
+            ds = await loadWasmMarketDataset(sym, "1d", 2000).catch(() => null);
+          }
+          if (Array.isArray(ds?.candles) && ds.candles.length >= 20) {
+            marketSeries[sym] = ds.candles;
+          }
+        } catch (_) {}
+        loaded++;
+        if (onProgress) onProgress(loaded, uniqueSyms.length);
+      })
+    );
+  }
+
+  const journalEntries = (state.investmentJournal || []).slice(0, 80).map((j) => ({
+    symbol: String(j.symbol || "").toUpperCase(),
+    stance: String(j.stance || "buy_thesis"),
+    title: String(j.title || ""),
+    target_price: j.target_price != null ? Number(j.target_price) : null,
+    snapshot_price: j.snapshot_price != null ? Number(j.snapshot_price) : null,
+    created_at: String(j.created_at || ""),
+  }));
+
+  const payload = {
+    fills: cleanFills.map((f) => ({
+      id: String(f.id || ""),
+      broker: String(f.broker || "Wealthsimple"),
+      account_label: String(f.account_label || "Personal"),
+      symbol: String(f.symbol || "").toUpperCase(),
+      side: String(f.side || "buy").toLowerCase(),
+      quantity: Number(f.quantity || 0),
+      price: Number(f.price || 0),
+      fee: Number(f.fee || 0),
+      currency: String(f.currency || "USD"),
+      executed_at: String(f.executed_at || ""),
+      emotion_tag: f.emotion_tag || null,
+      notes: String(f.notes || ""),
+    })),
+    market_series: marketSeries,
+    journal_entries: journalEntries,
+    lot_method: lotMethod === "fifo" ? "fifo" : "acb",
+  };
+
+  let report = null;
+  try {
+    const wasm = await ensureBrowserWasm();
+    report = JSON.parse(wasm.wasm_analyze_trading_psychology_json(JSON.stringify(payload)));
+  } catch (_) {
+    report = await fetchJson(`${ASSET_PREFIX}api/psychology/analyze`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  }
+  state.psychologyReport = report;
+  notifyStore("psychology");
+  return report;
 }
