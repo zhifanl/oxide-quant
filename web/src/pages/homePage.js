@@ -107,7 +107,7 @@ export function createPageController({ navigateTo }) {
     const savedWls = state.savedWatchlists || [];
     return `
       <section class="route-view active">
-        <div class="section-hero">
+        <div class="section-hero hero-with-pulse-art">
           <div>
             <div class="route-breadcrumb">ONE-STOP MARKET COMMAND CENTER</div>
             <h2>Morning Market Pulse, Watchlist Radar &amp; Catalyst Calendar</h2>

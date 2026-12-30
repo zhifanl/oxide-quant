@@ -5228,3 +5228,154 @@ html[data-theme="light"] .invite-gate-overlay {
     overflow: visible !important;
   }
 }
+
+/* ==========================================================================
+   OXIDEQUANT v6.4 — EDITORIAL VISUAL SURFACES (PULSE, COACH, INVITE & DOCS)
+   ========================================================================== */
+
+.invite-visual-strip {
+  position: relative;
+  margin: -26px -26px 2px;
+  height: 112px;
+  overflow: hidden;
+  border-radius: 17px 17px 0 0;
+  border-bottom: 1px solid var(--border-subtle);
+  background: #0d1118;
+}
+
+.invite-visual-strip img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 68% center;
+  display: block;
+  opacity: 0.92;
+}
+
+.invite-visual-strip::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(15, 17, 21, 0.12) 0%, rgba(21, 24, 30, 0.88) 100%);
+}
+
+html[data-theme="light"] .invite-visual-strip::after {
+  background: linear-gradient(180deg, rgba(15, 23, 42, 0.08) 0%, rgba(255, 255, 255, 0.72) 100%);
+}
+
+.hero-with-pulse-art,
+.hero-with-coach-art {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.hero-with-pulse-art > *,
+.hero-with-coach-art > * {
+  position: relative;
+  z-index: 2;
+}
+
+.hero-with-pulse-art::before,
+.hero-with-coach-art::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background-size: cover;
+  background-position: right center;
+  background-repeat: no-repeat;
+  opacity: 0.36;
+  pointer-events: none;
+}
+
+.hero-with-pulse-art::before {
+  background-image: url("./assets/hero-pulse-art.jpg");
+}
+
+.hero-with-coach-art::before {
+  background-image: url("./assets/coach-visual.jpg");
+}
+
+.hero-with-pulse-art::after,
+.hero-with-coach-art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(
+    90deg,
+    var(--bg-surface) 0%,
+    var(--bg-surface) 44%,
+    rgba(21, 24, 30, 0.58) 76%,
+    rgba(21, 24, 30, 0.25) 100%
+  );
+  pointer-events: none;
+}
+
+html[data-theme="light"] .hero-with-pulse-art::before,
+html[data-theme="light"] .hero-with-coach-art::before {
+  opacity: 0.14;
+}
+
+html[data-theme="light"] .hero-with-pulse-art::after,
+html[data-theme="light"] .hero-with-coach-art::after {
+  background: linear-gradient(
+    90deg,
+    var(--bg-surface) 0%,
+    var(--bg-surface) 52%,
+    rgba(255, 255, 255, 0.72) 82%,
+    rgba(255, 255, 255, 0.45) 100%
+  );
+}
+
+.coach-empty-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(240px, 0.9fr);
+  gap: 20px;
+  align-items: center;
+}
+
+.editorial-art-frame {
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  background: #0d1118;
+  aspect-ratio: 16 / 9;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+}
+
+.editorial-art-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.guide-hero-visual {
+  width: 100%;
+  height: 150px;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  margin: 0 0 14px;
+  background: #0b0e14;
+}
+
+.guide-hero-visual img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  display: block;
+}
+
+@media (max-width: 820px) {
+  .coach-empty-grid {
+    grid-template-columns: 1fr;
+  }
+  .invite-visual-strip {
+    margin: -20px -18px 2px;
+    height: 92px;
+  }
+}

@@ -215,11 +215,12 @@ export async function handleEdgeAiInsight(request, env, ctx, payload) {
   }
 
   const scope = String(payload?.scope || "investor").slice(0, 32);
+  const lang = payload?.lang === "zh" ? "zh" : "en";
   const question = String(payload?.question || "").trim().slice(0, 320);
   const requestedModel = String(payload?.model || "").trim().slice(0, 64);
   const contextJson = JSON.stringify(payload?.context || {}).slice(0, 18_000);
 
-  const hash = await sha256Hex(`v1:${scope}:${requestedModel}:${question}:${contextJson}`);
+  const hash = await sha256Hex(`v2:${lang}:${scope}:${requestedModel}:${question}:${contextJson}`);
   const cacheUrl = `https://oxide-ai-cache.local/insight/${hash}`;
   const edgeCache = typeof caches !== "undefined" ? caches.default : null;
 
@@ -256,11 +257,16 @@ export async function handleEdgeAiInsight(request, env, ctx, payload) {
   const isScreenerNl = scope === "screener_nl";
   const isPsychology = scope === "psychology";
 
+  const langDirective =
+    lang === "zh"
+      ? " Respond entirely in clear, natural, professional Simplified Chinese (简体中文), keeping ticker symbols, standard financial abbreviations (P/E, EPS, RSI, MACD, ATR, DCF, MFE, MAE, ACB, FIFO), and exact figures accurate."
+      : "";
+
   const systemText = isScreenerNl
-    ? "You translate natural-language stock/ETF/crypto screener queries into structured numeric filter thresholds. Only set fields explicitly implied by the user query. Universe values when applicable: EQUITIES, TECH_SEMIS, HEALTH_FIN, REAL_CONS_IND, Passive ETFs, Bond & Commodity ETFs, Mutual Funds, Crypto Spot. Regime values when applicable: trending_bull, volatility_squeeze, ranging, trending_bear. Sort keys when applicable: composite_alpha_score, forward_pe, roe_pct, dividend_yield_pct, return_20d_pct, return_60d_pct, annualized_volatility_pct, rsi_14, hurst_exponent. Never use emojis."
+    ? "You translate natural-language stock/ETF/crypto screener queries (in English or Chinese) into structured numeric filter thresholds. Only set fields explicitly implied by the user query. Universe values when applicable: EQUITIES, TECH_SEMIS, HEALTH_FIN, REAL_CONS_IND, Passive ETFs, Bond & Commodity ETFs, Mutual Funds, Crypto Spot. Regime values when applicable: trending_bull, volatility_squeeze, ranging, trending_bear. Sort keys when applicable: composite_alpha_score, forward_pe, roe_pct, dividend_yield_pct, return_20d_pct, return_60d_pct, annualized_volatility_pct, rsi_14, hurst_exponent. Never use emojis." + langDirective
     : isPsychology
-    ? "You are an institutional behavioral finance & trading psychology coach. Analyze strictly the audited trade-history & behavioral metrics JSON provided. Rules: (1) Every percentage, dollar leak, hold-day ratio, win rate, ticker, date, or MFE/MAE figure you state MUST match the supplied JSON — never invent numbers. (2) Diagnose the investor's exact psychological patterns (Disposition Effect, Revenge/Tilt clustering, FOMO chasing, Panic Capitulation, Overtrading vs Zero-Churn Hold, Position Sizing discipline) objectively and constructively without judgment. (3) Provide concrete, measurable pre-trade rules in action_plan (cooldowns, stop placement, RSI chase limits, Core vs Tactical sleeve splits). (4) Zero emojis, zero internal software jargon, and populate 4 to 6 exact metric citations from the JSON."
-    : "You are an institutional quantitative & buy-side equity research co-analyst. Analyze strictly the live JSON telemetry provided. Rules: (1) Every single number, price, percentage, ratio, Sharpe, or holding you mention MUST match the provided JSON telemetry — never invent or extrapolate unstated figures. (2) Keep prose crisp, objective, and decision-oriented; zero emojis and zero internal software jargon. (3) Provide balanced upside drivers, concrete risk watchpoints, and a clear risk-managed action framework referencing support/stop/risk metrics when present. (4) Populate 4 to 6 exact metric citations from the JSON.";
+    ? "You are an institutional behavioral finance & trading psychology coach. Analyze strictly the audited trade-history & behavioral metrics JSON provided. Rules: (1) Every percentage, dollar leak, hold-day ratio, win rate, ticker, date, or MFE/MAE figure you state MUST match the supplied JSON — never invent numbers. (2) Diagnose the investor's exact psychological patterns (Disposition Effect, Revenge/Tilt clustering, FOMO chasing, Panic Capitulation, Overtrading vs Zero-Churn Hold, Position Sizing discipline) objectively and constructively without judgment. (3) Provide concrete, measurable pre-trade rules in action_plan (cooldowns, stop placement, RSI chase limits, Core vs Tactical sleeve splits). (4) Zero emojis, zero internal software jargon, and populate 4 to 6 exact metric citations from the JSON." + langDirective
+    : "You are an institutional quantitative & buy-side equity research co-analyst. Analyze strictly the live JSON telemetry provided. Rules: (1) Every single number, price, percentage, ratio, Sharpe, or holding you mention MUST match the provided JSON telemetry — never invent or extrapolate unstated figures. (2) Keep prose crisp, objective, and decision-oriented; zero emojis and zero internal software jargon. (3) Provide balanced upside drivers, concrete risk watchpoints, and a clear risk-managed action framework referencing support/stop/risk metrics when present. (4) Populate 4 to 6 exact metric citations from the JSON." + langDirective;
 
   const userPrompt = isScreenerNl
     ? `Translate this screener query into structured filter thresholds:\nQuery: "${question}"\nAvailable sample columns JSON: ${contextJson}`

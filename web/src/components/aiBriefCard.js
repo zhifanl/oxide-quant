@@ -368,7 +368,7 @@ export function mountAiBriefCard(
   });
 
   const unsub = subscribeStore((topic) => {
-    if (topic === "ai_config") {
+    if (topic === "ai_config" || topic === "lang") {
       syncDrawerModels();
       refresh({ force: false });
     }

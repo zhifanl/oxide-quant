@@ -7,7 +7,8 @@ mod state;
 mod ws_broker;
 
 use assets::{
-    serve_apple_icon_png, serve_css, serve_favicon_png, serve_index, serve_logo_128_png,
+    serve_apple_icon_png, serve_coach_visual_jpg, serve_css, serve_favicon_png,
+    serve_hero_banner_jpg, serve_hero_pulse_art_jpg, serve_index, serve_logo_128_png,
     serve_logo_512_png, serve_logo_64_png, serve_lwc_js, serve_manifest_json, serve_src_module,
     serve_supabase_js,
 };
@@ -356,6 +357,9 @@ async fn main() {
         .route("/assets/logo-64.png", get(serve_logo_64_png))
         .route("/assets/logo-128.png", get(serve_logo_128_png))
         .route("/assets/logo-512.png", get(serve_logo_512_png))
+        .route("/assets/hero-banner.jpg", get(serve_hero_banner_jpg))
+        .route("/assets/hero-pulse-art.jpg", get(serve_hero_pulse_art_jpg))
+        .route("/assets/coach-visual.jpg", get(serve_coach_visual_jpg))
         .route(
             "/vendor/lightweight-charts.standalone.production.js",
             get(serve_lwc_js),

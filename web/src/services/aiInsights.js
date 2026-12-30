@@ -9,6 +9,7 @@
  */
 import { ASSET_PREFIX, notifyStore, state } from "../store.js";
 import { fmtCompactUsd, fmtPct, fmtPrice } from "../utils/format.js";
+import { translatePhrase } from "../utils/i18n.js";
 
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 const AI_KEY_STORAGE = "oxide_free_ai_key_v1";
@@ -721,11 +722,11 @@ export function synthesizeDeterministicBrief(scope, raw, question = "", facts = 
   }
 
   if (scope === "psychology") {
+    const isZh = state.lang === "zh";
     const s = raw.summary || {};
     const cards = [...(raw.bias_cards || [])].sort(
       (a, b) => (a.score_0_to_100 ?? 100) - (b.score_0_to_100 ?? 100)
     );
-    const worst = cards[0];
     const bestHorizon = (raw.by_horizon || [])[0];
     const tone =
       (raw.discipline_score ?? 0) >= 75
@@ -735,6 +736,54 @@ export function synthesizeDeterministicBrief(scope, raw, question = "", facts = 
         : (raw.discipline_score ?? 0) >= 40
         ? "cautious"
         : "bearish";
+
+    if (isZh) {
+      const archZh = translatePhrase(raw.trader_archetype || "Behavioral Profile");
+      let summaryZh = translatePhrase(raw.headline_diagnosis || "");
+      if (qLow.includes("revenge") || qLow.includes("tilt") || qLow.includes("loss") || qLow.includes("报复") || qLow.includes("情绪")) {
+        summaryZh = `亏损后交易行为显示：您共发生了 ${s.tilt_trade_count ?? 0} 笔亏损后 48 小时内快速返场或加码交易，胜率为 ${(s.tilt_win_rate_pct ?? 0).toFixed(0)}%（净盈亏 ${fmtCompactUsd(s.tilt_net_pnl ?? 0)}），显著低于冷静交易的 ${(s.calm_win_rate_pct ?? 0).toFixed(0)}% 胜率。亏损后单笔买入仓位平均为盈利后的 ${(s.post_loss_size_ratio ?? 1).toFixed(2)} 倍。`;
+      } else if (qLow.includes("fomo") || qLow.includes("chase") || qLow.includes("entry") || qLow.includes("rsi") || qLow.includes("追高") || qLow.includes("回调")) {
+        summaryZh = `入场纪律扫描标记出 ${s.fomo_trade_count ?? 0} 笔高位追涨 (FOMO) 买入（RSI >= 68 或高于 50 日线 12%），胜率为 ${(s.fomo_win_rate_pct ?? 0).toFixed(0)}%（净盈亏 ${fmtCompactUsd(s.fomo_net_pnl ?? 0)}），而回调非超买区买入胜率达到 ${(s.pullback_win_rate_pct ?? 0).toFixed(0)}%。`;
+      } else if (qLow.includes("disposition") || qLow.includes("early") || qLow.includes("winner") || qLow.includes("loser") || qLow.includes("mfe") || qLow.includes("止盈") || qLow.includes("处置")) {
+        summaryZh = `处置效应诊断显示：亏损单平均持仓 ${(s.avg_loser_hold_days ?? 0).toFixed(1)} 天，盈利单平均持仓 ${(s.avg_winner_hold_days ?? 0).toFixed(1)} 天（持仓比 ${(s.disposition_hold_ratio ?? 1).toFixed(2)}x）；平均单笔盈利 ${fmtPct(s.avg_winner_pct ?? 0)} vs 平均亏损 ${fmtPct(s.avg_loser_pct ?? 0)}${s.avg_mfe_capture_pct != null ? `，持仓最大浮盈捕获率 (MFE) 为 ${s.avg_mfe_capture_pct.toFixed(0)}%` : ""}。`;
+      } else if (qLow.includes("churn") || qLow.includes("hold") || qLow.includes("overtrad") || qLow.includes("fee") || qLow.includes("折腾") || qLow.includes("频繁")) {
+        summaryZh = `过度交易对照：${s.total_fills ?? 0} 笔主动交易累计净盈亏 ${fmtCompactUsd(s.total_net_pnl ?? 0)}（手续费 ${fmtCompactUsd(s.total_fees_paid ?? 0)}），对比原地持有每笔原始买单的零折腾收益 ${fmtCompactUsd(s.zero_churn_hold_pnl ?? 0)}（主动择时差额 ${s.churn_alpha_vs_hold_usd >= 0 ? "+" : "-"}${fmtCompactUsd(Math.abs(s.churn_alpha_vs_hold_usd ?? 0))}）。`;
+      } else if (qLow.includes("rule") || qLow.includes("checklist") || qLow.includes("fix") || qLow.includes("plan") || qLow.includes("清单") || qLow.includes("纪律")) {
+        const topRule = translatePhrase((raw.recommended_guardrails || [])[0] || "Maintain pre-trade thesis notes in your Investment Journal before every new entry and review monthly MFE capture.");
+        summaryZh = `首要行为改进建议：${topRule}${bestHorizon ? ` 您最强的统计盈利优势出现在「${translatePhrase(bestHorizon.label)}」周期（胜率 ${bestHorizon.win_rate_pct.toFixed(0)}%，净盈亏 ${fmtCompactUsd(bestHorizon.net_pnl)}）。` : ""}`;
+      }
+
+      return {
+        scope,
+        source_mode: "quant_engine",
+        model: "交易行为金融审计引擎",
+        stance_badge: `${raw.discipline_grade || "—"} · ${archZh}`,
+        stance_tone: tone,
+        headline: `${archZh} — 交易纪律评分 ${(raw.discipline_score ?? 0).toFixed(0)}/100（共审计 ${s.closed_round_trips ?? 0} 笔已平仓交易）`,
+        executive_summary: summaryZh,
+        key_drivers: [
+          bestHorizon
+            ? `最强持仓周期优势：${translatePhrase(bestHorizon.label)}（${bestHorizon.trades} 笔交易，胜率 ${bestHorizon.win_rate_pct.toFixed(0)}%，盈亏比 ${bestHorizon.profit_factor.toFixed(2)}x）。`
+            : `已审计 ${s.total_fills ?? 0} 笔成交，覆盖 ${s.open_positions_count ?? 0} 个当前持仓与 ${s.closed_round_trips ?? 0} 笔已平仓交易。`,
+          `冷静按计划交易的胜率达 ${(s.calm_win_rate_pct ?? 0).toFixed(0)}%，明显优于亏损后情绪追单的 ${(s.tilt_win_rate_pct ?? 0).toFixed(0)}% 胜率。`,
+          `历史 K 线已精准校对 ${s.market_enriched_trades ?? 0} 笔已平仓交易的入场 RSI、持仓 MAE/MFE 及平仓后 30 日走势。`,
+        ],
+        risk_watchpoints: cards
+          .slice(0, 3)
+          .filter((c) => c.severity !== "healthy")
+          .map((c) => `${translatePhrase(c.title)}：${translatePhrase(c.headline_metric)} — ${translatePhrase(c.evidence)}`)
+          .concat(
+            cards.every((c) => c.severity === "healthy")
+              ? ["暂未发现严重心理资金漏损；建议继续在每笔成交前记录情绪标签以保持纪律。"]
+              : []
+          )
+          .slice(0, 3),
+        action_plan: (raw.recommended_guardrails || []).map((g) => translatePhrase(g)).join(" | "),
+        citations: facts.map((x) => ({ ...x, label: translatePhrase(x.label), verified: true })),
+        verified_citations_count: facts.length,
+        total_citations_count: facts.length,
+      };
+    }
 
     let summaryText = raw.headline_diagnosis || "Import trade history to evaluate psychological patterns.";
     if (qLow.includes("revenge") || qLow.includes("tilt") || qLow.includes("loss")) {
@@ -848,7 +897,8 @@ export async function generateGroundedAiInsight({
   const srvStatus = await checkServerAiStatus();
   const hasLiveAi = Boolean(browserKey) || (state.runtimeMode === "server" && srvStatus.server_key_configured);
 
-  const memoKey = `${scope}:${browserKey ? "bkey" : srvStatus.server_key_configured ? "skey" : "det"}:${modelPref}:${question}:${contextStr.slice(0, 640)}:${contextStr.length}`;
+  const lang = state.lang === "zh" ? "zh" : "en";
+  const memoKey = `${lang}:${scope}:${browserKey ? "bkey" : srvStatus.server_key_configured ? "skey" : "det"}:${modelPref}:${question}:${contextStr.slice(0, 640)}:${contextStr.length}`;
   if (!forceRefresh && insightMemo.has(memoKey)) {
     return insightMemo.get(memoKey);
   }
@@ -859,6 +909,11 @@ export async function generateGroundedAiInsight({
     return det;
   }
 
+  const langDirective =
+    lang === "zh"
+      ? " Respond entirely in clear, natural, professional Simplified Chinese (简体中文), keeping ticker symbols, standard financial abbreviations (P/E, EPS, RSI, MACD, ATR, DCF, MFE, MAE, ACB, FIFO), and exact figures accurate."
+      : "";
+
   // Path A: Browser-direct free Google AI Studio key (works on Edge, native server, and static GitHub Pages)
   if (browserKey) {
     try {
@@ -868,9 +923,9 @@ export async function generateGroundedAiInsight({
         (modelPref !== "auto" && models.find((m) => m.id === modelPref)?.id) || models[0].id;
 
       const systemText =
-        scope === "psychology"
+        (scope === "psychology"
           ? "You are an institutional behavioral finance & trading psychology coach. Analyze strictly the audited trade-history & behavioral metrics JSON provided. Rules: (1) Every percentage, dollar leak, hold-day ratio, win rate, ticker, date, or MFE/MAE figure you state MUST match the supplied JSON — never invent numbers. (2) Diagnose psychological patterns (Disposition Effect, Revenge/Tilt, FOMO chasing, Panic Selling, Overtrading vs Zero-Churn Hold, Position Sizing) constructively. (3) Provide concrete, measurable pre-trade rules in action_plan. (4) Zero emojis, zero internal software jargon, 4 to 6 exact citations."
-          : "You are an institutional quantitative & buy-side equity research co-analyst. Analyze strictly the live JSON telemetry provided. Rules: (1) Every number, price, percentage, ratio, Sharpe, or holding you mention MUST match the provided JSON telemetry — never invent or extrapolate unstated figures. (2) Keep prose crisp, objective, and decision-oriented; zero emojis and zero internal software jargon. (3) Provide balanced upside drivers, concrete risk watchpoints, and a clear risk-managed action framework referencing support/stop/risk metrics when present. (4) Populate 4 to 6 exact metric citations from the JSON.";
+          : "You are an institutional quantitative & buy-side equity research co-analyst. Analyze strictly the live JSON telemetry provided. Rules: (1) Every number, price, percentage, ratio, Sharpe, or holding you mention MUST match the provided JSON telemetry — never invent or extrapolate unstated figures. (2) Keep prose crisp, objective, and decision-oriented; zero emojis and zero internal software jargon. (3) Provide balanced upside drivers, concrete risk watchpoints, and a clear risk-managed action framework referencing support/stop/risk metrics when present. (4) Populate 4 to 6 exact metric citations from the JSON.") + langDirective;
       const userPrompt = `Scope: ${scope}\n${
         question
           ? `Specific Analyst Question: "${question}"\nAnswer the question directly in executive_summary while grounding every figure in the JSON.`
@@ -948,6 +1003,7 @@ export async function generateGroundedAiInsight({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         scope,
+        lang,
         question,
         model: modelPref === "auto" ? "" : modelPref,
         context,
@@ -980,73 +1036,73 @@ export function parseDeterministicScreenerQuery(rawQuery) {
   const filters = {};
   const notes = [];
 
-  if (/\b(tech|semi|semiconductor|software|ai\b|chip)/.test(q)) {
+  if (/\b(tech|semi|semiconductor|software|ai\b|chip)|科技|半导体|芯片|软件|人工智能/.test(q)) {
     filters.universe = "TECH_SEMIS";
     notes.push("Tech & Semiconductors");
-  } else if (/\b(health|biotech|pharma|bank|financ)/.test(q)) {
+  } else if (/\b(health|biotech|pharma|bank|financ)|医疗|医药|银行|金融/.test(q)) {
     filters.universe = "HEALTH_FIN";
     notes.push("Healthcare & Financials");
-  } else if (/\b(etf|index fund)/.test(q) && !/\bbond/.test(q)) {
+  } else if ((/\b(etf|index fund)/.test(q) || /指数基金/.test(q)) && !/\bbond|债/.test(q)) {
     filters.universe = "Passive ETFs";
     notes.push("Equity ETFs");
-  } else if (/\b(bond|treasury|gold|commodit)/.test(q)) {
+  } else if (/\b(bond|treasury|gold|commodit)|债券|国债|黄金|大宗/.test(q)) {
     filters.universe = "Bond & Commodity ETFs";
     notes.push("Bonds & Commodities");
-  } else if (/\b(mutual fund)/.test(q)) {
+  } else if (/\b(mutual fund)|共同基金|公募/.test(q)) {
     filters.universe = "Mutual Funds";
     notes.push("Mutual Funds");
-  } else if (/\b(crypto|bitcoin|digital asset)/.test(q)) {
+  } else if (/\b(crypto|bitcoin|digital asset)|加密|比特币|数字资产/.test(q)) {
     filters.universe = "Crypto Spot";
     notes.push("Digital Assets");
-  } else if (/\b(stock|equit)/.test(q)) {
+  } else if (/\b(stock|equit)|股票|美股/.test(q)) {
     filters.universe = "EQUITIES";
     notes.push("Listed Equities");
   }
 
-  const peMatch = q.match(/(?:p\/e|pe)\s*(?:under|below|<|<=|less than)\s*(\d+(?:\.\d+)?)/);
+  const peMatch = q.match(/(?:p\/e|pe|市盈率)\s*(?:under|below|<|<=|less than|低于|小于)\s*(\d+(?:\.\d+)?)/);
   if (peMatch) {
     filters.max_forward_pe = Number(peMatch[1]);
     notes.push(`Fwd P/E <= ${filters.max_forward_pe}x`);
-  } else if (/\b(low p\/e|low pe|cheap|value|undervalued|bargain)/.test(q)) {
+  } else if (/\b(low p\/e|low pe|cheap|value|undervalued|bargain)|低市盈率|低估|价值|便宜/.test(q)) {
     filters.max_forward_pe = 22;
     notes.push("Fwd P/E <= 22x");
   }
 
-  const roeMatch = q.match(/roe\s*(?:over|above|>|>=|at least)\s*(\d+(?:\.\d+)?)/);
+  const roeMatch = q.match(/roe\s*(?:over|above|>|>=|at least|高于|大于)\s*(\d+(?:\.\d+)?)/);
   if (roeMatch) {
     filters.min_roe_pct = Number(roeMatch[1]);
     notes.push(`ROE >= ${filters.min_roe_pct}%`);
-  } else if (/\b(high roe|profitable|quality|moat|compounder)/.test(q)) {
+  } else if (/\b(high roe|profitable|quality|moat|compounder)|高roe|高质量|护城河|盈利/.test(q)) {
     filters.min_roe_pct = 15;
     notes.push("ROE >= 15%");
   }
 
-  const divMatch = q.match(/(?:yield|dividend)\s*(?:over|above|>|>=|at least)\s*(\d+(?:\.\d+)?)/);
+  const divMatch = q.match(/(?:yield|dividend|股息率?|分红)\s*(?:over|above|>|>=|at least|高于|大于)\s*(\d+(?:\.\d+)?)/);
   if (divMatch) {
     filters.min_dividend_yield_pct = Number(divMatch[1]);
     notes.push(`Yield >= ${filters.min_dividend_yield_pct}%`);
-  } else if (/\b(dividend|income|high yield)/.test(q)) {
+  } else if (/\b(dividend|income|high yield)|高股息|高分红|红利/.test(q)) {
     filters.min_dividend_yield_pct = 1.5;
     notes.push("Div Yield >= 1.5%");
     filters.sort_by = "dividend_yield_pct";
     filters.sort_dir = "desc";
   }
 
-  const volMatch = q.match(/vol(?:atility)?\s*(?:under|below|<|<=)\s*(\d+(?:\.\d+)?)/);
+  const volMatch = q.match(/(?:vol(?:atility)?|波动率?)\s*(?:under|below|<|<=|低于|小于)\s*(\d+(?:\.\d+)?)/);
   if (volMatch) {
     filters.max_volatility_pct = Number(volMatch[1]);
     notes.push(`Ann. Vol <= ${filters.max_volatility_pct}%`);
-  } else if (/\b(low vol|low-vol|defensive|stable|safe)/.test(q)) {
+  } else if (/\b(low vol|low-vol|defensive|stable|safe)|低波动|防御|稳健/.test(q)) {
     filters.max_volatility_pct = 24;
     notes.push("Ann. Vol <= 24%");
   }
 
-  const rsiUnder = q.match(/rsi\s*(?:under|below|<|<=)\s*(\d+(?:\.\d+)?)/);
-  const rsiOver = q.match(/rsi\s*(?:over|above|>|>=)\s*(\d+(?:\.\d+)?)/);
+  const rsiUnder = q.match(/rsi\s*(?:under|below|<|<=|低于|小于)\s*(\d+(?:\.\d+)?)/);
+  const rsiOver = q.match(/rsi\s*(?:over|above|>|>=|高于|大于)\s*(\d+(?:\.\d+)?)/);
   if (rsiUnder) {
     filters.max_rsi = Number(rsiUnder[1]);
     notes.push(`RSI <= ${filters.max_rsi}`);
-  } else if (/\b(oversold|pullback|dip|mean reversion|contrarian|bounce)/.test(q)) {
+  } else if (/\b(oversold|pullback|dip|mean reversion|contrarian|bounce)|超卖|回调|反弹|均值回归/.test(q)) {
     filters.max_rsi = 42;
     notes.push("RSI <= 42");
   }

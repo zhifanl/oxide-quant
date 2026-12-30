@@ -1,23 +1,78 @@
-# OxideQuant v5.0
-
-<p align="left">
-  <img src="./web/assets/logo-128.png" alt="OxideQuant Brand Logo" width="76" height="76" />
+<p align="center">
+  <img src="./docs/images/hero-banner.jpg" alt="OxideQuant — Institutional Rust + WebAssembly Research, AI Trade Coach & Quant Workstation" width="100%" />
 </p>
 
-**100% live, zero-hardcoded Rust + WebAssembly institutional research & quantitative trading platform: 10,127+ live SEC EDGAR & exchange security discovery across 12 market sectors & 5 multi-cap screener cohorts, grounded \$0 Free-Tier Google Gemini AI Co-Analyst (`generativelanguage.googleapis.com/v1beta/models` live discovery), multi-pane Investor Hub technicals & SEC `10-K/10-Q/8-K/Form 4` filings, 10-category full-book SEC Form 13F-HR XML holdings & QoQ diff explorer, Hierarchical Risk Parity (`HRP`) & Ledoit-Wolf portfolio optimization, an 8-strategy causal T+1 Pure Quant Lab (`16/16` verified mathematical invariants), and a 24/7 multi-asset Cloudflare SQLite Durable Object paper execution desk backed by Supabase Postgres.**
+<h1 align="center">OxideQuant v6.4</h1>
 
-[![Rust Quant CI](https://github.com/zhifanl/oxide-quant/actions/workflows/ci.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/ci.yml)
-[![PR Review Agent](https://github.com/zhifanl/oxide-quant/actions/workflows/pr-review-agent.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/pr-review-agent.yml)
-[![Cloudflare Edge CI/CD](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-cloudflare.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-cloudflare.yml)
-[![Supabase Edge CI/CD](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-supabase.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-supabase.yml)
-[![Deploy WASM Terminal](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml)
-[![Cloudflare Edge](https://img.shields.io/badge/Cloudflare_Edge-Workers_%2B_Rust_WASM_%2B_SQLite_DO-f38020?style=flat&logo=cloudflare)](https://oxide-quant.zhifanli2000.workers.dev/)
-[![Live Mirror](https://img.shields.io/badge/GitHub_Pages-Static_Rust_WASM-2563eb?style=flat&logo=webassembly)](https://zhifanl.github.io/oxide-quant/)
-[![Database](https://img.shields.io/badge/Cloud_DB-Supabase_Postgres_%2B_RLS-16a34a?style=flat)](./supabase/migrations/20261229013755_user_tracked_institutions.sql)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+<p align="center">
+  <img src="./web/assets/logo-128.png" alt="OxideQuant Brand Logo" width="64" height="64" />
+</p>
+
+<p align="center">
+  <strong>100% Live, Zero-Hardcoded Rust + WebAssembly One-Stop Investment Research, Multi-Broker AI Trade Coach &amp; Causal Quant Workstation</strong><br/>
+  <em>Bilingual <code>EN / 中文</code> · 20-Year SEC XBRL &amp; Valuation Bands · Wall Street Analyst Targets · Multi-Broker Psychology Audit · 20/20 Mathematical Invariants · Strict \$0.00 Free-Tier Architecture</em>
+</p>
+
+<p align="center">
+  <a href="https://github.com/zhifanl/oxide-quant/actions/workflows/ci.yml"><img src="https://github.com/zhifanl/oxide-quant/actions/workflows/ci.yml/badge.svg" alt="Rust Quant CI" /></a>
+  <a href="https://github.com/zhifanl/oxide-quant/actions/workflows/pr-review-agent.yml"><img src="https://github.com/zhifanl/oxide-quant/actions/workflows/pr-review-agent.yml/badge.svg" alt="PR Review Agent" /></a>
+  <a href="https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-cloudflare.yml"><img src="https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-cloudflare.yml/badge.svg" alt="Cloudflare Edge CI/CD" /></a>
+  <a href="https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-supabase.yml"><img src="https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-supabase.yml/badge.svg" alt="Supabase Edge CI/CD" /></a>
+  <a href="https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml"><img src="https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml/badge.svg" alt="Deploy WASM Terminal" /></a>
+  <a href="https://oxide-quant.zhifanli2000.workers.dev/"><img src="https://img.shields.io/badge/Cloudflare_Edge-Workers_%2B_Rust_WASM_%2B_SQLite_DO-f38020?style=flat&logo=cloudflare" alt="Cloudflare Edge" /></a>
+  <a href="https://zhifanl.github.io/oxide-quant/"><img src="https://img.shields.io/badge/GitHub_Pages-Static_Rust_WASM-2563eb?style=flat&logo=webassembly" alt="GitHub Pages Mirror" /></a>
+  <a href="./supabase/migrations/20261229013755_user_tracked_institutions.sql"><img src="https://img.shields.io/badge/Cloud_DB-Supabase_Postgres_%2B_RLS-16a34a?style=flat" alt="Supabase Postgres" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+</p>
 
 > ### **[Launch Live on Cloudflare Edge](https://oxide-quant.zhifanli2000.workers.dev/)** · **[GitHub Pages Static WASM Mirror](https://zhifanl.github.io/oxide-quant/)**
-> *Strictly zero hardcoded stock catalogs, fund sponsors, institution CIKs, named gurus, or bundled candle snapshots. Every security universe, symbol search, split/dividend-adjusted OHLCV series, fundamental ratio, news headline, and SEC Form 13F-HR institutional portfolio streams live on demand—executing identically across Cloudflare Edge V8 WebAssembly, Browser WebAssembly, and the Native Tokio/Axum Rust Server.*
+> *Strictly zero hardcoded stock catalogs, fund sponsors, institution CIKs, named gurus, or bundled candle snapshots. Every security universe, symbol search, split/dividend-adjusted OHLCV series (US, Canadian TSX `.TO`, ETFs, Mutual Funds, 24/7 Crypto), Wall Street analyst target, 20-year SEC EDGAR XBRL statement, and SEC Form 13F-HR institutional book streams live on demand—executing identically across Cloudflare Edge V8 WebAssembly, a non-blocking Browser WASM Web Worker, and the Native Tokio/Axum Rust Server.*
+
+---
+
+## Visual Product Tour — Built for Both Everyday Investors & Quant Engineers
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="./docs/images/screen-analyst-targets.jpg" alt="Wall Street Analyst Price Targets & 12-Month Target Cone" width="100%" />
+      <br/>
+      <strong>Wall Street Analyst Targets &amp; 12M Target Cone (<code>/investor/:symbol</code>)</strong><br/>
+      Live consensus rating, Street High/Avg/Median/Low spread gauge, interactive 12-month target cone chart, monthly Buy/Hold/Sell distribution shift, and 1-click target alerts.
+    </td>
+    <td width="50%" valign="top">
+      <img src="./docs/images/screen-analyst-dispersion.jpg" alt="Wall Street Firm Dispersion Chart & Forward Consensus EPS" width="100%" />
+      <br/>
+      <strong>Firm-by-Firm Dispersion &amp; Annual/Quarterly Consensus EPS</strong><br/>
+      Visual dispersion of named institutional desks vs. Spot &amp; Street Average with prior-to-new target revision trails, analyst accuracy stars, and Annual (FY) / Quarterly (FQ) Revenue, Adjusted EPS, Gross Margin &amp; FCF forecasts.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="./docs/images/screen-bilingual-research.jpg" alt="One-Click Bilingual EN/Mandarin Institutional Research Hub" width="100%" />
+      <br/>
+      <strong>One-Click Bilingual <code>EN / 中文</code> Experience + 20Y XBRL &amp; Valuation Bands</strong><br/>
+      Instant English ↔ Simplified Chinese toggle across all 13 routes, AI Co-Analyst responses, 20-year SEC EDGAR XBRL bar charts (with right-axis YoY % growth overlay), and historical <code>P/E · P/S · P/FCF</code> valuation percentile bands.
+    </td>
+    <td width="50%" valign="top">
+      <img src="./docs/images/trade-coach-art.jpg" alt="AI Trade Coach — Separating Emotional Noise from Disciplined Compounding" width="100%" />
+      <br/>
+      <strong>Multi-Broker Trade Sync &amp; AI Trading Psychology Coach (<code>/coach</code>)</strong><br/>
+      Zero-password CSV auto-detection for Wealthsimple (TFSA/RRSP/FHSA, CAD/USD, TSX <code>.TO</code>), Questrade, IBKR, Fidelity, Schwab, Robinhood, Webull &amp; Coinbase with Canadian <code>ACB</code> + US <code>FIFO</code>, 6 audited behavioral bias scorecards, MAE/MFE &amp; +30D regret attribution, and behavioral equity curve vs. zero-churn hold.
+    </td>
+  </tr>
+</table>
+
+### What's Inside `v6.4` at a Glance
+
+| Pillar | What Everyday Investors Get | What Quant Engineers Get |
+| :--- | :--- | :--- |
+| **Morning Market Pulse (`/`)** | Live cross-asset tape, U.S. Treasury 1M–30Y Yield Curve, 11-sector rotation heatmap, 20D sparkline watchlist & upcoming earnings/ex-div calendar. | Edge-cached (`90s`) live macro feeds + automatic live 3M Risk-Free Rate ($R_f$) injection into Sharpe & DCF models. |
+| **Deep Research (`/investor/:symbol`)** | Up to 20Y SEC XBRL financial bar charts + YoY overlay, `P/E · P/S · P/FCF` valuation bands, interactive 2-Stage + Reverse DCF, Wall St Analyst Targets, Form 4 Insiders & 1-click level alerts. | Up to 46-year (`12,000`-bar) adjusted OHLCV history, Wilder RSI/MACD/ADX, Anis-Lloyd Hurst $H$, Kaufman ER, and 10 pure mathematical factor disciplines. |
+| **Trade Coach (`/coach`)** | Drag-and-drop Wealthsimple/IBKR/Questrade/Fidelity/Schwab CSVs, 0–100 Discipline Score, 6 bias leakages (Disposition, Revenge Tilt, FOMO, Panic, Overtrading, Falling-Knife), monthly heatmap & bilingual Gemini coaching. | Deterministic Rust-WASM `psychology.rs` lot matching (`ACB` & `FIFO`), live historical OHLCV enrichment for entry RSI/MAE/MFE/+30D drift, and SHA-256 Postgres deduplication. |
+| **Wealth & Portfolio (`/portfolio`)** | Real tax-lot holdings P&L, ST/LT capital gains, 30-day wash-sale Tax-Loss Harvesting scanner, 5–30Y DRIP/DCA income simulator & exact buy/sell rebalance trade sheet. | Analytical Ledoit-Wolf (2004) Markowitz Frontier, López de Prado (2016) HRP, 95% CVaR Parity, MCTR % attribution & real 2000/2008/2020/2022 historical crisis replay. |
+| **Pure Quant Lab (`/terminal`, `/research`, `/broker`, `/audit`)** | Optional `Quant Lab` toggle keeps everyday investing uncluttered while unlocking institutional tools in 1 click. | Browser-WASM Web Worker (`wasmWorker.js`) 8-strategy causal `T+1` backtester, 54-grid WFO, 250-path Block Bootstrap Monte Carlo, 24/7 SQLite DO Paper Broker & **20/20** live invariant audit. |
+| **Security, Bilingual & Access** | One-click `EN / 中文` switcher + frosted-glass invitation access gate (with encrypted server-side constant-time passkey verification & `HttpOnly` signed session cookie). | Zero hardcoded picks/keys, ES256 JWKS auth, RFC 6455 WS negotiation, Turnstile verification, and automated **8/8** `AGENTS.md` PR Review Agent. |
 
 ---
 
@@ -86,7 +141,7 @@ Before designing `v4.4`, we audited the leading open-source Rust quantitative tr
      - **8 Causal Alpha Models (`strategies.rs`)**: `Adaptive Regime Ensemble`, `Dual EMA + Macro Regime`, `Bollinger + RSI Reversion`, `Donchian ATR Breakout`, `MACD Volatility Squeeze`, `Kaufman Adaptive (KAMA) Trend`, `Rolling VWAP Institutional Reclaim`, and `Fractal Hurst & OU Regime Filter`.
      - **4 Position-Sizing Engines (`backtest.rs` & `broker.rs`)**: `ATR Risk-Parity`, `Target Annualized Volatility`, `Empirical Half-Kelly`, and `Tail-Risk 95% CVaR Parity`.
      - **8 Multi-Asset Portfolio Solvers (`portfolio.rs`)**: `Markowitz Max-Sharpe (Analytical Ledoit-Wolf 2004 Shrinkage)`, `Global Minimum-Variance`, `Hierarchical Risk Parity (López de Prado 2016 HRP)`, `Volatility Risk-Parity`, `95% CVaR Tail-Risk Parity`, `Equal-Weight`, `Momentum-Tilted`, and `Custom Target Weights`, complete with a 14-point Efficient Frontier, Marginal Volatility Contribution (`MCTR %`), and crisis/contagion stress scenarios.
-  5. **Self-Verifying 16/16 Mathematical Invariant Suite (`validation.rs`)**: Continuously verifies strict causality, `T+1` fill timing, capital accounting conservation, zero-commission friction monotonicity, Almgren-Chriss convex market impact, pessimistic intrabar stop priority, overnight gap-through-stop fills, drawdown circuit-breaker halting, `KAMA` efficiency monotonicity, fractal Hurst regime discrimination ($H_{\text{trend}} > H_{\text{mean-rev}}$), coherent tail risk ($CVaR_{95} \ge VaR_{95} \ge 0$), Omega gain/loss accounting identity, Anis-Lloyd (1976) finite-sample Hurst random-walk unbiasedness, compound risk-free cash-sweep conservation, Ledoit-Wolf & HRP covariance MCTR % conservation, and 3-bar purged walk-forward zero-trade OOS guards.
+  5. **Self-Verifying 20/20 Mathematical Invariant Suite (`validation.rs`)**: Continuously verifies strict causality, `T+1` fill timing, capital accounting conservation, zero-commission friction monotonicity, Almgren-Chriss convex market impact, pessimistic intrabar stop priority, overnight gap-through-stop fills, drawdown circuit-breaker halting, `KAMA` efficiency monotonicity, fractal Hurst regime discrimination ($H_{\text{trend}} > H_{\text{mean-rev}}$), coherent tail risk ($CVaR_{95} \ge VaR_{95} \ge 0$), Omega gain/loss accounting identity, Anis-Lloyd (1976) finite-sample Hurst random-walk unbiasedness, compound risk-free cash-sweep conservation, Ledoit-Wolf & HRP covariance MCTR % conservation, 3-bar purged walk-forward zero-trade OOS guards, Reverse-DCF exact round-trip & WACC monotonicity, DRIP compounding superiority, FIFO & Canadian ACB lot-matching P&L conservation, and behavioral Disposition Effect / Tilt monotonicity.
   6. **Grounded \$0 Free-Tier Google Gemini AI Co-Analyst (`cloudflare/geminiAi.mjs`, `web/src/services/aiInsights.js`)**: Dynamically discovers active `generateContent` Gemini models via live `GET /v1beta/models` (zero hardcoded stale model names), verifies every returned numeric citation against the live Rust/SEC JSON telemetry, powers natural-language factor screening, and falls back seamlessly to deterministic quantitative synthesis when unkeyed or cooling down.
 
 ---

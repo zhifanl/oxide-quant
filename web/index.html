@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=6.3.0" />
+  <link rel="stylesheet" href="./styles.css?v=6.4.0" />
   <script src="./vendor/lightweight-charts.standalone.production.js"></script>
   <script src="./vendor/supabase.min.js"></script>
 </head>
@@ -191,6 +191,9 @@
   <!-- Invitation-Only Frosted Glass Access Gate -->
   <div class="invite-gate-overlay open" id="invite-gate-overlay" role="dialog" aria-modal="true" aria-labelledby="invite-gate-title">
     <div class="invite-gate-card">
+      <div class="invite-visual-strip" aria-hidden="true">
+        <img src="./assets/hero-pulse-art.jpg" alt="" />
+      </div>
       <div class="invite-gate-top">
         <div class="invite-brand-row">
           <img src="./assets/logo-128.png" srcset="./assets/logo-64.png 1x, ./assets/logo-128.png 2x" alt="OxideQuant Logo" width="38" height="38" class="invite-logo-img" />
@@ -298,13 +301,17 @@
         <div class="modal-brand-head">
           <img src="./assets/logo-128.png" alt="OxideQuant Logo" class="modal-logo-img" width="42" height="42" />
           <div>
-            <h2>OxideQuant v6.0 — One-Stop Market Pulse, 10Y SEC XBRL Financials, DCF Lab, Real Portfolio Holdings &amp; Quant Workstation</h2>
-            <p class="card-subtitle">Morning Macro &amp; Yield Curve Pulse, 11-Sector Heatmap, 10-Year SEC XBRL GAAP Financials &amp; Reverse-DCF, Form 4 Insider Flow &amp; 8-K Decoder, Real Cost-Basis Holdings &amp; Tax-Loss Scanner, 2000/2008/2020/2022 Historical Crisis Replay, and 8-Strategy Causal T+1 Quant Lab.</p>
+            <h2>OxideQuant v6.4 — One-Stop Market Pulse, 20Y XBRL &amp; Valuation Bands, Wall St Targets, AI Trade Coach &amp; Quant Lab</h2>
+            <p class="card-subtitle">Morning Macro &amp; Yield Curve Pulse, 11-Sector Heatmap, 20-Year SEC XBRL Bar Charts &amp; P/E·P/S·P/FCF Valuation Bands, Wall Street Analyst Targets &amp; Quarterly Consensus EPS, Multi-Broker AI Trade Coach (Wealthsimple/IBKR/Questrade), Browser-WASM Web Worker Offload, and Bilingual EN/中文 UI.</p>
           </div>
         </div>
         <button type="button" class="icon-btn" id="btn-close-guide" aria-label="Close modal">
           <svg class="icon-16"><use href="#ic-close"></use></svg>
         </button>
+      </div>
+
+      <div class="guide-hero-visual" aria-hidden="true">
+        <img src="./assets/hero-banner.jpg" alt="" loading="lazy" />
       </div>
 
       <div class="pipeline-steps">
@@ -336,6 +343,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=6.3.0"></script>
+  <script type="module" src="./src/main.js?v=6.4.0"></script>
 </body>
 </html>

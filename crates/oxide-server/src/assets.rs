@@ -15,6 +15,9 @@ const APPLE_ICON_PNG_EMBED: &[u8] = include_bytes!("../../../web/apple-touch-ico
 const LOGO_64_PNG_EMBED: &[u8] = include_bytes!("../../../web/assets/logo-64.png");
 const LOGO_128_PNG_EMBED: &[u8] = include_bytes!("../../../web/assets/logo-128.png");
 const LOGO_512_PNG_EMBED: &[u8] = include_bytes!("../../../web/assets/logo-512.png");
+const HERO_BANNER_JPG_EMBED: &[u8] = include_bytes!("../../../web/assets/hero-banner.jpg");
+const HERO_PULSE_ART_JPG_EMBED: &[u8] = include_bytes!("../../../web/assets/hero-pulse-art.jpg");
+const COACH_VISUAL_JPG_EMBED: &[u8] = include_bytes!("../../../web/assets/coach-visual.jpg");
 
 pub async fn serve_index() -> Html<String> {
     let raw = tokio::fs::read_to_string("web/index.html")
@@ -193,4 +196,23 @@ pub async fn serve_logo_128_png() -> Response {
 
 pub async fn serve_logo_512_png() -> Response {
     serve_png_asset("web/assets/logo-512.png", LOGO_512_PNG_EMBED).await
+}
+
+async fn serve_jpeg_asset(disk_path: &str, embedded: &'static [u8]) -> Response {
+    let bytes = tokio::fs::read(disk_path)
+        .await
+        .unwrap_or_else(|_| embedded.to_vec());
+    ([(header::CONTENT_TYPE, "image/jpeg")], bytes).into_response()
+}
+
+pub async fn serve_hero_banner_jpg() -> Response {
+    serve_jpeg_asset("web/assets/hero-banner.jpg", HERO_BANNER_JPG_EMBED).await
+}
+
+pub async fn serve_hero_pulse_art_jpg() -> Response {
+    serve_jpeg_asset("web/assets/hero-pulse-art.jpg", HERO_PULSE_ART_JPG_EMBED).await
+}
+
+pub async fn serve_coach_visual_jpg() -> Response {
+    serve_jpeg_asset("web/assets/coach-visual.jpg", COACH_VISUAL_JPG_EMBED).await
 }

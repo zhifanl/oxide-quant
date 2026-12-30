@@ -67,7 +67,7 @@ export function createPageController({ navigateTo }) {
 
     return `
       <section class="route-view active">
-        <div class="section-hero">
+        <div class="section-hero hero-with-coach-art">
           <div>
             <div class="route-breadcrumb">TRADE SYNC &amp; BEHAVIORAL COACHING</div>
             <h2>Trade Coach — Brokerage Sync &amp; AI Trading Psychology Audit</h2>
@@ -101,25 +101,28 @@ export function createPageController({ navigateTo }) {
 
         <!-- ==================== TAB 1: PSYCHOLOGY AUDIT & AI COACH ==================== -->
         <div data-ctab-pane="overview" style="display:${tab === "overview" ? "flex" : "none"};flex-direction:column;gap:14px;">
-          <div class="surface-card" id="coach-empty-state" style="display:${fillsCount === 0 ? "block" : "none"};padding:22px;">
-            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;">
-              <div style="max-width:680px;">
+          <div class="surface-card coach-empty-showcase" id="coach-empty-state" style="display:${fillsCount === 0 ? "block" : "none"};padding:22px;">
+            <div class="coach-empty-grid">
+              <div style="min-width:0;">
                 <div class="route-breadcrumb">GET STARTED IN 30 SECONDS — ZERO PASSWORDS REQUIRED</div>
                 <h3 style="margin:4px 0 8px;font-size:17px;">Drop Your Official Wealthsimple or Brokerage Activity CSV</h3>
-                <p style="margin:0;color:var(--text-secondary);font-size:13px;line-height:1.55;">
+                <p style="margin:0 0 14px;color:var(--text-secondary);font-size:13px;line-height:1.55;">
                   Your trade history is parsed directly in your browser with automatic duplicate detection and synced securely to your account when signed in. Every buy and sell is cross-checked against real historical OHLCV market candles to compute exact RSI(14) entry chasing, intra-trade MAE/MFE, and 30-day post-exit regret.
                 </p>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                  <button type="button" class="btn-primary" id="btn-empty-open-import">
+                    <svg class="icon-14"><use href="#ic-upload"></use></svg>
+                    <span>Import Wealthsimple / Broker CSV</span>
+                  </button>
+                  <button type="button" class="btn-tonal" id="btn-empty-pull-lots" ${
+                    (state.portfolioLots || []).length > 0 ? "" : "hidden"
+                  }>
+                    <span>Analyze My ${(state.portfolioLots || []).length} Portfolio Lots</span>
+                  </button>
+                </div>
               </div>
-              <div style="display:flex;flex-wrap:wrap;gap:8px;">
-                <button type="button" class="btn-primary" id="btn-empty-open-import">
-                  <svg class="icon-14"><use href="#ic-upload"></use></svg>
-                  <span>Import Wealthsimple / Broker CSV</span>
-                </button>
-                <button type="button" class="btn-tonal" id="btn-empty-pull-lots" ${
-                  (state.portfolioLots || []).length > 0 ? "" : "hidden"
-                }>
-                  <span>Analyze My ${(state.portfolioLots || []).length} Portfolio Lots</span>
-                </button>
+              <div class="editorial-art-frame" aria-hidden="true">
+                <img src="./assets/coach-visual.jpg" alt="" loading="lazy" />
               </div>
             </div>
           </div>
@@ -220,7 +223,7 @@ export function createPageController({ navigateTo }) {
                     <h2 class="card-title">Thesis-vs-Action Drift Audit</h2>
                     <span class="card-subtitle">Cross-checking your written Investment Journal plans against real synced executions</span>
                   </div>
-                  <a href="/workspace" class="btn-outline xs" data-route="workspace">Open Journal</a>
+                  <a href="./workspace" class="btn-outline xs" data-route="workspace">Open Journal</a>
                 </div>
                 <div class="table-scroll compact">
                   <table class="quant-table">
