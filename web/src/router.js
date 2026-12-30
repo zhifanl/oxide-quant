@@ -2,7 +2,7 @@ import { APP_BASE, notifyStore, state } from "./store.js";
 import { $ } from "./utils/format.js";
 import { applyLanguageToSubtree } from "./utils/i18n.js";
 
-const ASSET_VER = "?v=6.8.8";
+const ASSET_VER = "?v=6.8.9";
 
 const QUANT_ROUTES = new Set(["terminal", "research", "broker", "audit"]);
 

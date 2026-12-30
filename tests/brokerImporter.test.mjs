@@ -14,6 +14,15 @@ test("BROKER_EXPORT_GUIDES and EMOTION_TAGS expose complete broker metadata", ()
   assert.equal(BROKER_EXPORT_GUIDES.length, 11);
   assert.ok(BROKER_EXPORT_GUIDES.every((g) => g.exportUrl?.startsWith("https://")));
   assert.ok(BROKER_EXPORT_GUIDES.some((g) => g.id === "TD Direct Investing"));
+  // Every guide ships bilingual steps with matching length (EN/zh parity)
+  for (const g of BROKER_EXPORT_GUIDES) {
+    assert.ok(Array.isArray(g.stepsZh), `${g.id} missing stepsZh`);
+    assert.equal(g.stepsZh.length, g.steps.length, `${g.id} EN/zh step count mismatch`);
+  }
+  // Canadian bank brokerages default to pooled ACB
+  for (const id of ["TD Direct Investing", "RBC Direct Investing", "BMO InvestorLine"]) {
+    assert.equal(BROKER_EXPORT_GUIDES.find((g) => g.id === id)?.lotDefault, "acb");
+  }
   assert.ok(BROKER_EXPORT_GUIDES.some((g) => g.id === "Wealthsimple" && g.lotDefault === "acb"));
   assert.ok(BROKER_EXPORT_GUIDES.some((g) => g.id === "Interactive Brokers" && g.lotDefault === "fifo"));
   assert.ok(EMOTION_TAGS.includes("Calm / Planned"));

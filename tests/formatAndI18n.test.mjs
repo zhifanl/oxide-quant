@@ -594,6 +594,18 @@ test("i18n translates exact phrases, dynamic callback patterns, t(), and lossles
   assert.equal(translatePhrase("24/7 Live · 12:00:00"), "24/7 实时 · 12:00:00");
   assert.equal(translatePhrase("US Market Open · S&P 500 +0.42%"), "美股开盘中 · S&P 500 +0.42%");
   assert.equal(translatePhrase("Day Range"), "日内区间");
+  assert.equal(translatePhrase("Open TD Direct Investing"), "打开 TD Direct Investing");
+  assert.equal(translatePhrase("Open Trade Coach Something"), "Open Trade Coach Something");
+  assert.equal(
+    translatePhrase(
+      "Your newest trade is 120 days old. Re-export from your broker and drop the CSV here to refresh Trade Coach — duplicates are skipped automatically."
+    ),
+    "你最新的一笔交易已经是 120 天前。请从券商重新导出 CSV 并拖到这里刷新交易教练，重复成交会自动跳过。"
+  );
+  assert.equal(
+    translatePhrase("Last trade on file is 45 days old. A fresh monthly export keeps your ACB and bias audits current."),
+    "已导入的最新交易是 45 天前。每月导出一次，可以让 ACB 成本和行为审计保持最新。"
+  );
   assert.equal(translatePhrase("NVDA"), "NVDA");
   assert.equal(translatePhrase("BRK.B"), "BRK.B");
 

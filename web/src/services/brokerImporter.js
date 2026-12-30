@@ -28,6 +28,12 @@ export const BROKER_EXPORT_GUIDES = [
       "Select your investing account(s) and date range, then click Download CSV.",
       "Drop the downloaded CSV here — re-uploading newer months automatically skips already-synced fills.",
     ],
+    stepsZh: [
+      "在电脑浏览器打开 my.wealthsimple.com（CSV 只能在网页版导出）。",
+      "点击头像 -> 文件（Documents）-> 生成文件 -> 自定义交易明细（Custom activity statement）。",
+      "选择投资账户和日期范围，点击下载 CSV。",
+      "把 CSV 拖到这里；之后再上传新月份会自动跳过已同步的成交。",
+    ],
   },
   {
     id: "Questrade",
@@ -39,6 +45,11 @@ export const BROKER_EXPORT_GUIDES = [
       "Sign into my.questrade.com -> Reports -> Account activity.",
       "Choose your date range and select Export to Excel / CSV.",
       "Upload the CSV file directly here (Questrade CAD/USD commissions & TSX .TO tickers supported).",
+    ],
+    stepsZh: [
+      "登录 my.questrade.com -> 报告（Reports）-> 账户活动（Account activity）。",
+      "选择日期范围，导出为 Excel / CSV。",
+      "直接上传 CSV（支持 Questrade 加元/美元佣金和多伦多 .TO 代码）。",
     ],
   },
   {
@@ -52,6 +63,11 @@ export const BROKER_EXPORT_GUIDES = [
       "Choose Period (e.g., Year-to-Date or Custom) and Format: CSV -> Download.",
       "Drop the Activity Statement or Flex CSV here; Trade & Dividend sections are extracted automatically.",
     ],
+    stepsZh: [
+      "登录 IBKR Client Portal -> 业绩与报告 -> 结单 -> 活动结单（Activity）。",
+      "选择期间（如年初至今或自定义），格式选 CSV 后下载。",
+      "把活动结单或 Flex CSV 拖到这里；交易和分红部分会自动提取。",
+    ],
   },
   {
     id: "Fidelity",
@@ -63,6 +79,10 @@ export const BROKER_EXPORT_GUIDES = [
       "Sign into Fidelity.com -> Accounts & Trade -> Portfolio -> Activity & Orders.",
       "Select History, pick your timeframe, and click the Download icon (CSV).",
     ],
+    stepsZh: [
+      "登录 Fidelity.com -> Accounts & Trade -> Portfolio -> Activity & Orders。",
+      "选择 History 和时间范围，点击下载图标（CSV）。",
+    ],
   },
   {
     id: "Charles Schwab",
@@ -72,6 +92,9 @@ export const BROKER_EXPORT_GUIDES = [
     summary: "Schwab Brokerage & IRA Transactions CSV",
     steps: [
       "Sign into Schwab.com -> Accounts -> History -> Select timeframe -> Export (CSV).",
+    ],
+    stepsZh: [
+      "登录 Schwab.com -> Accounts -> History -> 选择时间范围 -> Export（CSV）。",
     ],
   },
   {
@@ -83,6 +106,9 @@ export const BROKER_EXPORT_GUIDES = [
     steps: [
       "Open Robinhood -> Account -> Reports and Statements -> Generate New Report (CSV).",
     ],
+    stepsZh: [
+      "打开 Robinhood -> Account -> Reports and Statements -> 生成新报告（CSV）。",
+    ],
   },
   {
     id: "Webull",
@@ -93,6 +119,9 @@ export const BROKER_EXPORT_GUIDES = [
     steps: [
       "Open Webull Desktop/Web -> Orders -> Order History -> Export CSV (only Filled orders are imported).",
     ],
+    stepsZh: [
+      "打开 Webull 桌面版或网页版 -> 订单 -> 历史订单 -> 导出 CSV（只导入已成交订单）。",
+    ],
   },
   {
     id: "Coinbase",
@@ -102,6 +131,9 @@ export const BROKER_EXPORT_GUIDES = [
     summary: "Coinbase Spot Crypto Transaction History CSV",
     steps: [
       "Open Coinbase.com -> Taxes / Statements -> Generate Custom CSV report.",
+    ],
+    stepsZh: [
+      "打开 Coinbase.com -> Taxes / Statements -> 生成自定义 CSV 报告。",
     ],
   },
   {
@@ -115,6 +147,11 @@ export const BROKER_EXPORT_GUIDES = [
       "Pick the account and date range, then Download / Export to CSV (Excel).",
       "Drop the CSV here — columns are auto-mapped; re-importing skips duplicates.",
     ],
+    stepsZh: [
+      "登录 TD Direct Investing（WebBroker）-> Accounts -> Activity。",
+      "选择账户和日期范围，下载 / 导出为 CSV（Excel）。",
+      "把 CSV 拖到这里；列会自动匹配，重复导入会自动跳过已有成交。",
+    ],
   },
   {
     id: "RBC Direct Investing",
@@ -127,6 +164,11 @@ export const BROKER_EXPORT_GUIDES = [
       "Choose account and period, then Export / Download CSV.",
       "Drop the CSV here — columns are auto-mapped; re-importing skips duplicates.",
     ],
+    stepsZh: [
+      "登录 RBC Direct Investing -> My Portfolio -> Activity。",
+      "选择账户和期间，导出 / 下载 CSV。",
+      "把 CSV 拖到这里；列会自动匹配，重复导入会自动跳过已有成交。",
+    ],
   },
   {
     id: "BMO InvestorLine",
@@ -138,6 +180,11 @@ export const BROKER_EXPORT_GUIDES = [
       "Sign into BMO InvestorLine -> Accounts -> Transaction History.",
       "Select account and date range, then Download CSV.",
       "Drop the CSV here — columns are auto-mapped; re-importing skips duplicates.",
+    ],
+    stepsZh: [
+      "登录 BMO InvestorLine -> Accounts -> Transaction History。",
+      "选择账户和日期范围，下载 CSV。",
+      "把 CSV 拖到这里；列会自动匹配，重复导入会自动跳过已有成交。",
     ],
   },
 ];

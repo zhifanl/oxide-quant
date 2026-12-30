@@ -24,6 +24,7 @@ import {
   gradeCssClass,
   showToast,
 } from "../utils/format.js";
+import { t } from "../utils/i18n.js";
 
 const BEHAVIOR_TAG_META = {
   FOMO_CHASE: { label: "FOMO Chase", cls: "badge-warn" },
@@ -545,11 +546,11 @@ export function createPageController({ navigateTo }) {
         spec.id
       )} (${escapeHtml(spec.region)}):</div>
       <ol style="margin:0;padding-left:18px;font-size:12px;line-height:1.55;color:var(--text-secondary);">
-        ${spec.steps.map((s) => `<li>${escapeHtml(s)}</li>`).join("")}
+        ${t(spec.steps, spec.stepsZh || spec.steps).map((s) => `<li>${escapeHtml(s)}</li>`).join("")}
       </ol>
       ${
         spec.exportUrl
-          ? `<a href="${escapeHtml(spec.exportUrl)}" target="_blank" rel="noopener noreferrer" class="btn-outline compact" style="display:inline-flex;margin-top:10px;">Open ${escapeHtml(spec.id)} export page</a>`
+          ? `<a href="${escapeHtml(spec.exportUrl)}" target="_blank" rel="noopener noreferrer" class="btn-outline compact" style="display:inline-flex;margin-top:10px;">Open ${escapeHtml(spec.id)}</a>`
           : ""
       }
     `;
@@ -1235,6 +1236,10 @@ export function createPageController({ navigateTo }) {
       });
 
       unsubStore = subscribeStore((topic) => {
+        if (topic === "lang") {
+          renderBrokerGuide();
+          renderSourcesList();
+        }
         if (topic === "cloud_synced") {
           renderSourcesList();
           renderRawFillsTable();

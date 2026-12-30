@@ -1605,6 +1605,18 @@ const ZH_PATTERNS = [
   [/^Market Closed · (.+)$/, "已休市 · $1"],
   [/^Live Feed · (.+)$/, "实时行情 · $1"],
   [/^Inspect ([A-Z0-9.\-]+)$/, "查看 $1"],
+  [
+    /^Open (Wealthsimple|Questrade|Interactive Brokers|Fidelity|Charles Schwab|Robinhood|Webull|Coinbase|TD Direct Investing|RBC Direct Investing|BMO InvestorLine)$/,
+    "打开 $1",
+  ],
+  [
+    /^Your newest trade is (\d+) days old\. Re-export from your broker and drop the CSV here to refresh Trade Coach — duplicates are skipped automatically\.$/,
+    "你最新的一笔交易已经是 $1 天前。请从券商重新导出 CSV 并拖到这里刷新交易教练，重复成交会自动跳过。",
+  ],
+  [
+    /^Last trade on file is (\d+) days old\. A fresh monthly export keeps your ACB and bias audits current\.$/,
+    "已导入的最新交易是 $1 天前。每月导出一次，可以让 ACB 成本和行为审计保持最新。",
+  ],
   [/^(\d+) trd$/, "$1 笔"],
   [/^WR (\d+)% · Top (.+)$/, "胜率 $1% · 领涨 $2"],
   // Sortable table headers with trailing arrows
