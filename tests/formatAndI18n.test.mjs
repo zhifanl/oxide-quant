@@ -82,6 +82,14 @@ test("i18n translates topbar Account, ALL-CAPS sortable headers, and dynamic pat
       translatePhrase("Page 1 · Showing 48 filers (15,811+ indexed filings)"),
       "第 1 页 · 当前显示 48 家机构（已索引 15,811+ 份报告）"
     );
+    assert.equal(translatePhrase("Smart Money 13F"), "机构 13F 持仓");
+    assert.equal(translatePhrase("Style Check"), "风格体检");
+    assert.equal(translatePhrase("High Conviction"), "高度集中");
+    assert.equal(translatePhrase("+14.2% Added"), "+14.2% 增持");
+    assert.equal(translatePhrase("-8.5% Trimmed"), "-8.5% 减持");
+    assert.equal(translatePhrase("All Holdings (25)"), "全部持仓 (25)");
+    assert.equal(translatePhrase("Holds AAPL (26.2%)"), "持有 AAPL (26.2%)");
+    assert.equal(translatePhrase("+2 New · -1 Exited"), "+2 新建 · -1 清仓");
     // Pure tickers stay untouched
     assert.equal(translatePhrase("NVDA"), "NVDA");
     assert.equal(translatePhrase("BRK.B"), "BRK.B");

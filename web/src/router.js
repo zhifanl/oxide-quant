@@ -2,7 +2,7 @@ import { APP_BASE, notifyStore, state } from "./store.js";
 import { $ } from "./utils/format.js";
 import { applyLanguageToSubtree } from "./utils/i18n.js";
 
-const ASSET_VER = "?v=6.8.3";
+const ASSET_VER = "?v=6.8.4";
 
 const QUANT_ROUTES = new Set(["terminal", "research", "broker", "audit"]);
 
@@ -18,7 +18,7 @@ const ROUTE_TABLE = {
     loader: () => import(`./pages/investorPage.js${ASSET_VER}`),
   },
   institutions: {
-    title: "Live SEC 13F Filings & Factor Disciplines",
+    title: "Smart Money — Live SEC 13F Tracker",
     hasSymbolParam: false,
     loader: () => import(`./pages/institutionsPage.js${ASSET_VER}`),
   },

@@ -648,7 +648,7 @@ export function createPageController({ navigateTo }) {
         pill.addEventListener("click", async () => {
           const cohort = pill.dataset.cohort;
           if (cohort === "active_13f_holdings" && !(state.active13fReport?.holdings?.length >= 3)) {
-            showToast("Load an institution on Institutions & 13F first to screen its holdings");
+            showToast("Load a fund on Smart Money 13F first to screen its holdings");
             return;
           }
           state.screenerCohort = cohort;

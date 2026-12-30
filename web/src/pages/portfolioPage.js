@@ -193,7 +193,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             </a>
             <button type="button" class="btn-outline" id="btn-port-audit-masters">
               <svg class="icon-14"><use href="#ic-award"></use></svg>
-              <span>Factor Audit</span>
+              <span>Style Check</span>
             </button>
             <button type="button" class="btn-tonal" id="btn-save-portfolio-cloud">
               <svg class="icon-15"><use href="#ic-save"></use></svg>
@@ -457,6 +457,21 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               <div class="corr-matrix-wrap" id="portfolio-corr-wrap"></div>
             </div>
           </div>
+            </div>
+          </details>
+
+          <details class="surface-card collapsible-section" id="port-style-check-details">
+            <summary class="collapsible-summary">
+              <div>
+                <h2 class="card-title">Portfolio Style &amp; Factor Check</h2>
+                <span class="card-subtitle" id="port-style-summary">Expand to score your active basket across value, quality, momentum, income, and risk-parity styles</span>
+              </div>
+              <span class="pill-tag mono-val" id="port-style-pill">On Demand</span>
+            </summary>
+            <div style="padding:14px 16px;">
+              <div class="portfolio-council-grid" id="port-style-verdicts">
+                <div class="empty-cell">Click Style Check above or expand this section to evaluate your active portfolio basket.</div>
+              </div>
             </div>
           </details>
         </div>
@@ -1436,12 +1451,65 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         await runSolver();
       });
 
+      function renderStyleCheck() {
+        const wrap = $("port-style-verdicts");
+        if (!wrap) return;
+        const verdicts = state.portfolioDisciplineVerdicts || [];
+        if (!verdicts.length) return;
+        const sorted = [...verdicts].sort((a, b) => Number(b.alignment_score || 0) - Number(a.alignment_score || 0));
+        const best = sorted[0];
+        const low = sorted[sorted.length - 1];
+        if ($("port-style-summary") && best && low) {
+          $("port-style-summary").textContent = `Strongest fit: ${best.title} (${best.alignment_score.toFixed(0)}/100) · Lowest fit: ${low.title} (${low.alignment_score.toFixed(0)}/100)`;
+        }
+        if ($("port-style-pill") && best) {
+          $("port-style-pill").textContent = `${best.alignment_score.toFixed(0)}/100 Top Fit`;
+        }
+        wrap.innerHTML = sorted
+          .map((v) => {
+            const bCls = v.alignment_score >= 75 ? "badge-pass" : v.alignment_score >= 55 ? "badge-warn" : "badge-fail";
+            return `
+              <div class="pc-verdict-card">
+                <div class="pc-head">
+                  <strong>${escapeHtml(v.title)}</strong>
+                  <span class="badge ${bCls}">${v.alignment_score.toFixed(0)} · ${escapeHtml(v.verdict)}</span>
+                </div>
+                <div style="font-size:10.5px;color:var(--text-muted)">${escapeHtml(v.category)}</div>
+                <div class="pc-feedback">${escapeHtml(v.feedback)}</div>
+              </div>`;
+          })
+          .join("");
+      }
+
+      async function runStyleCheck(scrollToCard = false) {
+        const det = $("port-style-check-details");
+        if (det) det.open = true;
+        if ($("port-style-pill")) $("port-style-pill").textContent = "Scoring...";
+        try {
+          await executePortfolioDisciplines();
+          renderStyleCheck();
+          if (scrollToCard) {
+            det?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+            showToast("Updated Portfolio Style & Factor Check for active basket");
+          }
+        } catch (err) {
+          if ($("port-style-pill")) $("port-style-pill").textContent = "Retry";
+          showToast(`Style check error: ${err?.message || err}`);
+        }
+      }
+
       $("btn-run-portfolio").addEventListener("click", runSolver);
       $("btn-save-portfolio-cloud").addEventListener("click", savePortfolioSnapshot);
       $("btn-port-audit-masters").addEventListener("click", async () => {
-        await executePortfolioDisciplines();
-        await setExperienceMode("advanced", { navigateIfHidden: false });
-        await navigateTo("institutions");
+        switchSubtab("optimizer");
+        await runStyleCheck(true);
+      });
+      $("port-style-check-details")?.addEventListener("toggle", (e) => {
+        if (e.currentTarget.open && !(state.portfolioDisciplineVerdicts?.length)) {
+          runStyleCheck(false);
+        } else if (e.currentTarget.open) {
+          renderStyleCheck();
+        }
       });
       $("btn-portfolio-pick-catalog").addEventListener("click", () => openCommandModal("portfolio"));
 
@@ -1570,6 +1638,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         }
         if (topic === "portfolio_lots" && activeTab() === "holdings") {
           await refreshHoldingsView();
+        }
+        if (topic === "portfolio_disciplines" && $("port-style-check-details")?.open) {
+          renderStyleCheck();
         }
         if (topic === "theme" && chart) {
           chart.applyOptions(tvThemeOptions(true));

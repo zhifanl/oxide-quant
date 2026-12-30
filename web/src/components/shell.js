@@ -259,7 +259,7 @@ export async function selectPrimarySymbol(symbol) {
   if (!clean) return;
   recordRecentSymbol(clean);
 
-  if (state.activeRoute === "institutions" || state.activeRoute === "research") {
+  if (state.activeRoute === "research") {
     await navigateTo(state.activeRoute, { symbol: clean });
   } else if (state.activeRoute === "broker") {
     state.symbol = clean;
