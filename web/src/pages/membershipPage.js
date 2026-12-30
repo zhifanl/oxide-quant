@@ -1,4 +1,9 @@
-import { MEMBERSHIP_RULES, MEMBERSHIP_TIERS } from "../services/membership.js";
+import {
+  MEMBERSHIP_RULES,
+  MEMBERSHIP_RULES_ZH,
+  MEMBERSHIP_TIERS,
+} from "../services/membership.js";
+import { t } from "../utils/i18n.js";
 import { escapeHtml } from "../utils/format.js";
 
 export function createPageController({ navigateTo }) {
@@ -18,14 +23,14 @@ export function createPageController({ navigateTo }) {
               (tier) => `
               <div class="surface-card">
                 <div class="card-header"><div>
-                  <h2 class="card-title">${escapeHtml(tier.name)}</h2>
-                  <span class="card-subtitle">${escapeHtml(tier.tagline)}</span>
+                  <h2 class="card-title">${escapeHtml(t(tier.name, tier.nameZh))}</h2>
+                  <span class="card-subtitle">${escapeHtml(t(tier.tagline, tier.taglineZh))}</span>
                 </div></div>
                 <div style="padding:0 15px 14px;">
-                  <div class="kpi-value">${escapeHtml(tier.priceLabel)}</div>
-                  ${tier.altPriceLabel ? `<div class="kpi-sub">${escapeHtml(tier.altPriceLabel)}</div>` : ""}
+                  <div class="kpi-value">${escapeHtml(t(tier.priceLabel, tier.priceLabelZh))}</div>
+                  ${tier.altPriceLabel ? `<div class="kpi-sub">${escapeHtml(t(tier.altPriceLabel, tier.altPriceLabelZh))}</div>` : ""}
                   <ul>
-                    ${tier.features.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}
+                    ${t(tier.features, tier.featuresZh).map((f) => `<li>${escapeHtml(f)}</li>`).join("")}
                   </ul>
                 </div>
               </div>`
@@ -36,14 +41,14 @@ export function createPageController({ navigateTo }) {
               <h2 class="card-title">How Membership Works</h2>
             </div></div>
             <div style="padding:0 15px 14px;">
-              <ul>${MEMBERSHIP_RULES.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul>
-              <button type="button" class="btn-primary" id="btn-membership-audit">Run the 60-Second Audit</button>
+              <ul>${t(MEMBERSHIP_RULES, MEMBERSHIP_RULES_ZH).map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul>
+              <button type="button" class="btn-primary" id="btn-membership-audit">${t("Open Trade Coach", "打开 Trade Coach")}</button>
             </div>
           </div>
         </section>`;
       outlet
         .querySelector("#btn-membership-audit")
-        ?.addEventListener("click", () => navigateTo("terminal"));
+        ?.addEventListener("click", () => navigateTo("coach"));
     },
     unmount() {},
   };

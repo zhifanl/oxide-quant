@@ -27,7 +27,7 @@ code get the terminal.
 |---|---|---|---|
 | Guest (public) | Free | Anyone | Public proof pages: badge samples, calculators, 13F lag pages, audit posts. No terminal. |
 | Member | $15/mo billed annually ($180/yr); $19/mo monthly | Access-code holders | Full terminal: dossier, backtest + Validation Badge, optimizer, paper desk, alerts, wheel tools, mobile app. |
-| Founding Member | $299 one-time, first 100 only | Early believers | Member forever, founding badge, direct feedback channel, name in the club ledger. |
+| Founding Member | $299 one-time, first 50 only | Early believers | Member forever, founding badge, direct feedback channel, name in the club ledger. |
 
 Rules:
 - Access code is the front door, membership is the house. Code gets you
