@@ -29,11 +29,25 @@ export function negHex() {
 }
 
 export function posAlpha(alpha) {
-  return state.colorblindSafe ? `rgba(56, 189, 248, ${alpha})` : `rgba(34, 197, 94, ${alpha})`;
+  if (state.colorblindSafe) {
+    return state.theme === "light"
+      ? `rgba(2, 132, 199, ${alpha})`
+      : `rgba(56, 189, 248, ${alpha})`;
+  }
+  return state.theme === "light"
+    ? `rgba(21, 128, 61, ${alpha})`
+    : `rgba(34, 197, 94, ${alpha})`;
 }
 
 export function negAlpha(alpha) {
-  return state.colorblindSafe ? `rgba(251, 146, 60, ${alpha})` : `rgba(244, 63, 94, ${alpha})`;
+  if (state.colorblindSafe) {
+    return state.theme === "light"
+      ? `rgba(217, 119, 6, ${alpha})`
+      : `rgba(251, 146, 60, ${alpha})`;
+  }
+  return state.theme === "light"
+    ? `rgba(190, 18, 60, ${alpha})`
+    : `rgba(244, 63, 94, ${alpha})`;
 }
 
 export function escapeHtml(str) {
@@ -101,10 +115,10 @@ export function fmtIsoDate(ts) {
   return ts ? new Date(ts * 1000).toISOString().slice(0, 10) : "";
 }
 
-export function fmtTime(ts) {
+export function fmtTime(ts, tf = state.timeframe) {
   if (!ts) return "—";
   const d = new Date(ts * 1000);
-  if (state.timeframe === "1d" || state.timeframe === "1w") return d.toISOString().slice(0, 10);
+  if (tf === "1d" || tf === "1w") return d.toISOString().slice(0, 10);
   return d.toLocaleString("en-US", {
     month: "short",
     day: "2-digit",

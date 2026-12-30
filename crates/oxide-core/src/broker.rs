@@ -36,6 +36,9 @@ pub struct LiveBotSnapshot {
     pub unrealized_pnl: f64,
     pub unrealized_pnl_pct: f64,
     pub realized_pnl: f64,
+    pub peak_equity: f64,
+    pub benchmark_base_price: f64,
+    pub cash_interest_usd: f64,
     pub max_drawdown_pct: f64,
     pub win_rate_pct: f64,
     pub last_price: f64,
@@ -69,6 +72,7 @@ pub struct PaperBroker {
     pub params: StrategyParameters,
     pub risk: ExecutionRiskConfig,
     pub cash: f64,
+    pub cash_interest_usd: f64,
     pub peak_equity: f64,
     pub max_drawdown_pct: f64,
     pub circuit_breaker_triggered: bool,
@@ -135,6 +139,7 @@ impl PaperBroker {
             strategy_id,
             params,
             cash: risk.initial_capital,
+            cash_interest_usd: 0.0,
             peak_equity: risk.initial_capital,
             max_drawdown_pct: 0.0,
             circuit_breaker_triggered: false,
@@ -187,6 +192,7 @@ impl PaperBroker {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn restore_hibernation_metadata(
         &mut self,
         pending_order: Option<PendingOrder>,
@@ -194,6 +200,8 @@ impl PaperBroker {
         ticks_processed: Option<u64>,
         circuit_breaker_triggered: Option<bool>,
         max_drawdown_pct: Option<f64>,
+        peak_equity: Option<f64>,
+        benchmark_base_price: Option<f64>,
     ) {
         if pending_order.is_some() {
             self.pending_order = pending_order;
@@ -207,9 +215,45 @@ impl PaperBroker {
         if let Some(cb) = circuit_breaker_triggered {
             self.circuit_breaker_triggered = cb;
         }
+        if let Some(pk) = peak_equity.filter(|p| p.is_finite() && *p > 0.0) {
+            if pk > self.peak_equity {
+                self.peak_equity = pk;
+            }
+        }
+        if let Some(bb) = benchmark_base_price.filter(|b| b.is_finite() && *b > 0.0) {
+            self.benchmark_base_price = bb;
+        }
         if let Some(dd) = max_drawdown_pct.filter(|d| d.is_finite() && *d >= 0.0) {
             if dd > self.max_drawdown_pct {
                 self.max_drawdown_pct = dd;
+            }
+        }
+        if let Some(last_c) = self.candles.last() {
+            let pos_val = self
+                .open_position
+                .as_ref()
+                .map(|p| p.quantity * last_c.close)
+                .unwrap_or(0.0);
+            let eq = self.cash + pos_val;
+            if eq > self.peak_equity {
+                self.peak_equity = eq;
+            }
+            let curr_dd = if self.peak_equity > 0.0 {
+                ((self.peak_equity - eq) / self.peak_equity) * 100.0
+            } else {
+                0.0
+            };
+            if curr_dd > self.max_drawdown_pct {
+                self.max_drawdown_pct = curr_dd;
+            }
+            let bench =
+                self.risk.initial_capital * (last_c.close / self.benchmark_base_price.max(1e-9));
+            if let Some(last_pt) = self.equity_curve.last_mut() {
+                last_pt.timestamp = last_c.timestamp;
+                last_pt.equity = eq;
+                last_pt.benchmark_equity = bench;
+                last_pt.drawdown_pct = curr_dd;
+                last_pt.position_value = pos_val;
             }
         }
     }
@@ -228,6 +272,7 @@ impl PaperBroker {
         self.candles = candles;
         self.indicators = build_indicators(&self.candles, &self.params, &self.risk);
         self.cash = self.risk.initial_capital;
+        self.cash_interest_usd = 0.0;
         self.peak_equity = self.risk.initial_capital;
         self.max_drawdown_pct = 0.0;
         self.circuit_breaker_triggered = false;
@@ -481,10 +526,14 @@ impl PaperBroker {
         let fee_rate = (self.risk.commission_bps / 10_000.0).max(0.0);
         let bars_per_year = infer_bars_per_year(&self.symbol, &self.candles);
 
-        // Uninvested cash sweep at risk-free rate on each new bar (parity with backtest.rs)
+        // Uninvested cash sweep at compound risk-free rate on each new bar (parity with backtest.rs)
         if is_new_bar && self.cash > 0.0 && self.risk.risk_free_rate_pct > 0.0 {
-            let cash_sweep_rate = (self.risk.risk_free_rate_pct / 100.0) / bars_per_year.max(12.0);
-            self.cash *= 1.0 + cash_sweep_rate;
+            let cash_sweep_rate = (1.0 + self.risk.risk_free_rate_pct / 100.0)
+                .powf(1.0 / bars_per_year.max(12.0))
+                - 1.0;
+            let interest = self.cash * cash_sweep_rate;
+            self.cash += interest;
+            self.cash_interest_usd += interest;
         }
 
         // 1. Execute queued pending order on new bar open (T+1 Open parity with backtester!)
@@ -773,7 +822,7 @@ impl PaperBroker {
         };
         let idx = self.candles.len().saturating_sub(1);
         let fee_rate = (self.risk.commission_bps / 10_000.0).max(0.0);
-        let impact_bps = (self.risk.spread_bps + self.risk.slippage_bps).max(0.0);
+        let impact_bps = (0.5 * self.risk.spread_bps + self.risk.slippage_bps).max(0.0);
         let fill = candle.close * (1.0 - (impact_bps / 10_000.0).clamp(0.0, 0.05));
         self.execute_close(
             pos,
@@ -884,7 +933,7 @@ impl PaperBroker {
             .map(|i| i.regime)
             .unwrap_or(MarketRegime::Ranging);
 
-        let tail_start = self.candles.len().saturating_sub(150);
+        let tail_start = self.candles.len().saturating_sub(260);
 
         LiveBotSnapshot {
             running: self.running,
@@ -902,6 +951,9 @@ impl PaperBroker {
             unrealized_pnl: round2(unrealized_pnl),
             unrealized_pnl_pct: round2(unrealized_pnl_pct),
             realized_pnl: round2(realized_pnl),
+            peak_equity: round2(self.peak_equity),
+            benchmark_base_price: self.benchmark_base_price,
+            cash_interest_usd: round2(self.cash_interest_usd),
             max_drawdown_pct: round2(self.max_drawdown_pct),
             win_rate_pct: round2(win_rate_pct),
             last_price,
@@ -997,5 +1049,36 @@ mod tests {
         assert!(broker.open_position.is_none());
         assert_eq!(broker.trades.len(), 1);
         assert!(broker.cash > cash_before);
+    }
+
+    #[test]
+    fn test_hibernation_restore_preserves_peak_equity_and_260_bar_window() {
+        let candles =
+            generate_stress_scenario_candles("STRESS-REGIME", "1d", 270, 42, 1_750_000_000);
+        let mut broker = PaperBroker::new(
+            "SYNTH_EQUITY".to_string(),
+            "1d".to_string(),
+            "UnitTest".to_string(),
+            candles,
+            StrategyId::RegimeEnsemble,
+            StrategyParameters::default(),
+            ExecutionRiskConfig::default(),
+            42,
+        );
+        broker.restore_cloud_account(9_200.0, None, Vec::new());
+        broker.restore_hibernation_metadata(
+            None,
+            Some(1),
+            Some(88),
+            Some(false),
+            Some(20.0),
+            Some(11_500.0),
+            Some(98.5),
+        );
+        let snap = broker.snapshot();
+        assert_eq!(snap.candles.len(), 260);
+        assert_eq!(snap.peak_equity, 11_500.0);
+        assert!((snap.benchmark_base_price - 98.5).abs() < 1e-9);
+        assert!(snap.max_drawdown_pct >= 20.0);
     }
 }

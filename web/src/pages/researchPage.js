@@ -5,6 +5,7 @@ import {
 } from "../charts/canvases.js";
 import { attachTwoFingerPinchZoom } from "../charts/gestures.js";
 import { getLwc, tvThemeOptions } from "../charts/theme.js";
+import { mountAiBriefCard } from "../components/aiBriefCard.js";
 import { openCommandModal } from "../components/commandModal.js";
 import {
   executeArenaComparison,
@@ -25,9 +26,22 @@ import {
 export function createPageController({ navigateTo }) {
   let arenaChart = null;
   let arenaSeriesList = [];
+  const hiddenStrategies = new Set();
   let detachPinch = null;
   let unsubStore = null;
   let onResize = null;
+  let aiBriefCtrl = null;
+
+  function formatCandidateParams(strategyId, c) {
+    const p = c.params || {};
+    if (strategyId === "bb_rsi_reversion" || strategyId === "vwap_institutional") {
+      return `BB ${p.bollinger_period} / ${Number(p.bollinger_std_dev || 2).toFixed(1)}σ / Stop ${c.atr_stop_multiplier.toFixed(1)}x / RSI ${Number(p.rsi_oversold || 34).toFixed(0)}`;
+    }
+    if (strategyId === "donchian_turtle") {
+      return `Donchian ${p.donchian_period} / Macro SMA ${p.macro_sma_period} / Stop ${c.atr_stop_multiplier.toFixed(1)}x`;
+    }
+    return `Fast ${p.fast_ema_period} / Slow ${p.slow_ema_period} / Stop ${c.atr_stop_multiplier.toFixed(1)}x / RSI ${Number(p.rsi_oversold || 34).toFixed(0)}`;
+  }
 
   function template() {
     return `
@@ -51,6 +65,8 @@ export function createPageController({ navigateTo }) {
             </button>
           </div>
         </div>
+
+        <div id="res-ai-brief-slot"></div>
 
         <div class="surface-card">
           <div class="card-header">
@@ -206,26 +222,59 @@ export function createPageController({ navigateTo }) {
     if (!cmp || !arenaChart || !$("arena-tbody")) return;
     const LWC = getLwc();
     $("arena-chart-title").textContent = `8-Strategy Equity Matrix — ${cmp.symbol} (${cmp.instrument_name})`;
-    for (const s of arenaSeriesList) arenaChart.removeSeries(s);
+    for (const s of arenaSeriesList) arenaChart.removeSeries(s.series || s);
     arenaSeriesList = [];
 
     const legendItems = [];
-    for (const entry of cmp.entries || []) {
+    (cmp.entries || []).forEach((entry, idx) => {
       const color = STRAT_COLORS[entry.strategy_id] || "#7aa7f7";
+      const isHidden = hiddenStrategies.has(entry.strategy_id);
       const series = arenaChart.addSeries(LWC.LineSeries, {
         color,
         lineWidth: 2,
         priceLineVisible: false,
+        visible: !isHidden,
       });
       series.setData(entry.equity_curve.map((p) => ({ time: p.timestamp, value: p.equity })));
-      arenaSeriesList.push(series);
+      arenaSeriesList.push({ id: entry.strategy_id, series });
       legendItems.push(
-        `<span class="leg-chip"><i class="dot" style="background:${color}"></i>${escapeHtml(
-          entry.strategy_name
-        )}</span>`
+        `<button type="button" class="leg-chip" data-arena-strat="${escapeHtml(
+          entry.strategy_id
+        )}" data-arena-idx="${idx}" style="cursor:pointer;background:transparent;border:1px solid var(--border-subtle);border-radius:999px;padding:2px 9px;opacity:${
+          isHidden ? "0.38" : "1"
+        }" title="Click to toggle curve · Alt/Shift-Click to solo">${
+          `<i class="dot" style="background:${color}"></i>${escapeHtml(entry.strategy_name)}`
+        }</button>`
       );
-    }
-    $("arena-legend").innerHTML = legendItems.join("");
+    });
+    const legEl = $("arena-legend");
+    legEl.innerHTML = legendItems.join("");
+    legEl.querySelectorAll("button[data-arena-strat]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        const sid = btn.dataset.arenaStrat;
+        if (ev.altKey || ev.shiftKey) {
+          const allIds = arenaSeriesList.map((s) => s.id);
+          const alreadySolo =
+            !hiddenStrategies.has(sid) && hiddenStrategies.size === allIds.length - 1;
+          hiddenStrategies.clear();
+          if (!alreadySolo) {
+            for (const id of allIds) {
+              if (id !== sid) hiddenStrategies.add(id);
+            }
+          }
+        } else if (hiddenStrategies.has(sid)) {
+          hiddenStrategies.delete(sid);
+        } else if (hiddenStrategies.size < arenaSeriesList.length - 1) {
+          hiddenStrategies.add(sid);
+        }
+        arenaSeriesList.forEach(({ id, series }) => {
+          series.applyOptions({ visible: !hiddenStrategies.has(id) });
+        });
+        legEl.querySelectorAll("button[data-arena-strat]").forEach((b) => {
+          b.style.opacity = hiddenStrategies.has(b.dataset.arenaStrat) ? "0.38" : "1";
+        });
+      });
+    });
     arenaChart.timeScale().fitContent();
 
     const tbody = $("arena-tbody");
@@ -305,9 +354,16 @@ export function createPageController({ navigateTo }) {
           const intensity = Math.min(0.32, Math.max(0.06, Math.abs(cell.total_return_pct) / 35));
           const bg = cell.total_return_pct >= 0 ? posAlpha(intensity) : negAlpha(intensity);
           const cls = cell.total_return_pct >= 0 ? "positive" : "negative";
+          const isActiveCell =
+            Number(cell.fast_ema_period) === Number(state.params.fast_ema_period) &&
+            Math.abs(Number(cell.atr_stop_multiplier) - Number(state.risk.atr_stop_multiplier)) < 0.06;
           return `
-            <div class="sens-cell" style="background:${bg}">
-              <div class="sens-params">EMA ${cell.fast_ema_period} · ${cell.atr_stop_multiplier.toFixed(1)}x ATR</div>
+            <div class="sens-cell" style="background:${bg};${
+            isActiveCell ? "outline:2px solid var(--accent-primary);outline-offset:-2px;" : ""
+          }">
+              <div class="sens-params">EMA ${cell.fast_ema_period} · ${cell.atr_stop_multiplier.toFixed(1)}x ATR${
+            isActiveCell ? " · ACTIVE" : ""
+          }</div>
               <div class="sens-ret ${cls}">${fmtPct(cell.total_return_pct)}</div>
               <div class="sens-sr">Sharpe ${cell.sharpe_ratio.toFixed(2)}</div>
             </div>`;
@@ -320,6 +376,7 @@ export function createPageController({ navigateTo }) {
     if ($("quant-expectancy-strip")) $("quant-expectancy-strip").innerHTML = expectancyHtml;
     drawTradeDistributionCanvas($("canvas-pnl-dist"), res.trades);
     drawMonteCarloCanvas($("canvas-mc"), mc);
+    aiBriefCtrl?.refresh();
   }
 
   function renderOptimizerCandidates(report) {
@@ -343,9 +400,10 @@ export function createPageController({ navigateTo }) {
           ? "badge-warn"
           : "badge-fail";
       const tr = document.createElement("tr");
+      const stratId = report.strategy_id || state.strategyId;
       tr.innerHTML = `
         <td class="mono-val">#${c.rank}</td>
-        <td class="mono-val">Fast ${c.params.fast_ema_period} / Slow ${c.params.slow_ema_period} / Stop ${c.atr_stop_multiplier.toFixed(1)}x / RSI ${c.params.rsi_oversold.toFixed(0)}</td>
+        <td class="mono-val">${escapeHtml(formatCandidateParams(stratId, c))}</td>
         <td class="num-col" style="font-weight:600">${c.objective_score.toFixed(2)}</td>
         <td class="num-col ${isCls}">${fmtPct(c.in_sample_return_pct)} (${c.in_sample_trades}T)</td>
         <td class="num-col negative">-${c.in_sample_max_dd_pct.toFixed(1)}%</td>
@@ -355,10 +413,11 @@ export function createPageController({ navigateTo }) {
         <td><button type="button" class="btn-tonal xs">Apply &amp; Open Terminal</button></td>
       `;
       tr.querySelector("button").addEventListener("click", async () => {
-        state.params.fast_ema_period = c.params.fast_ema_period;
-        state.params.slow_ema_period = c.params.slow_ema_period;
-        state.params.donchian_period = c.params.donchian_period;
-        state.params.rsi_oversold = Math.round(c.params.rsi_oversold);
+        Object.assign(state.params, {
+          ...state.params,
+          ...c.params,
+          rsi_oversold: Math.round(c.params.rsi_oversold),
+        });
         state.risk.atr_stop_multiplier = c.atr_stop_multiplier;
         state.backtestResult = null;
         showToast("Applied Walk-Forward candidate parameters");
@@ -371,6 +430,25 @@ export function createPageController({ navigateTo }) {
   return {
     async mount(outlet) {
       outlet.innerHTML = template();
+      aiBriefCtrl = mountAiBriefCard($("res-ai-brief-slot"), {
+        scope: "research",
+        title: "Walk-Forward Overfitting, DSR & Execution Friction Diagnostics",
+        subtitle:
+          "Cross-checks In-Sample vs. Unseen Out-of-Sample Sharpe, Deflated Sharpe (K=8), Block Bootstrap P95 drawdown, and 3x3 parameter stability",
+        getRawData: () =>
+          state.backtestResult
+            ? {
+                backtest: state.backtestResult,
+                arena: state.arenaResult,
+                optimizer: state.optimizerReport,
+              }
+            : null,
+        followUpChips: [
+          "Is This Strategy Overfit Out-of-Sample?",
+          "Best Strategy Among All 8 Models",
+          "Friction Drag & Parameter Plateau",
+        ],
+      });
       const LWC = getLwc();
       const chartEl = $("tv-arena-chart");
       arenaChart = LWC.createChart(chartEl, tvThemeOptions(true));
@@ -452,12 +530,17 @@ export function createPageController({ navigateTo }) {
     },
 
     async onSymbolChange() {
+      state.optimizerReport = null;
+      if ($("optimizer-tbody")) {
+        $("optimizer-tbody").innerHTML = `<tr><td colspan="9" class="empty-cell">Click "Run 54-Grid Optimizer" to search 54 parameter combinations on 70% In-Sample bars and validate on unseen 30% Out-of-Sample bars.</td></tr>`;
+      }
       await Promise.all([executeBacktest(), executeArenaComparison()]);
       renderArena(state.arenaResult);
       renderBacktestDiagnostics(state.backtestResult);
     },
 
     unmount() {
+      aiBriefCtrl?.destroy();
       if (detachPinch) detachPinch();
       if (unsubStore) unsubStore();
       if (onResize) window.removeEventListener("resize", onResize);

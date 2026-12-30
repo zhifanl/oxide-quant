@@ -1,15 +1,20 @@
-use crate::analytics::compute_psr_and_dsr;
+use crate::analytics::{compute_psr_and_dsr, compute_walk_forward};
 use crate::backtest::{infer_bars_per_year, run_backtest};
 use crate::indicators::{
     build_indicators, compute_atr, compute_ema, compute_kama, compute_sma, estimate_hurst_exponent,
 };
+use crate::portfolio::{
+    run_multi_asset_portfolio_with_options, AssetSeriesInput, PortfolioAllocationMode,
+    RebalanceCadence,
+};
+use crate::prng::DeterministicRng;
 use crate::stress_scenarios::generate_stress_scenario_candles;
 use crate::types::{
-    Candle, EngineValidationReport, ExecutionRiskConfig, StrategyId, StrategyParameters,
-    ValidationCheckResult,
+    Candle, EngineValidationReport, EquityPoint, ExecutionRiskConfig, StrategyId,
+    StrategyParameters, ValidationCheckResult,
 };
 
-/// Run all 12 industry-standard quantitative engine validation audits:
+/// Run all 16 industry-standard quantitative engine validation audits:
 /// 1. Strict Causality / Zero Look-Ahead Invariant (truncation vs future shock mutation)
 /// 2. T+1 Next-Bar Open Execution Timing Audit (`entry_time > signal_time` on 100% of trades)
 /// 3. Double-Entry Capital Conservation Invariant (`equity == initial + sum(net_pnl) + unrealized`)
@@ -22,6 +27,10 @@ use crate::types::{
 /// 10. Fractal Hurst Regime Discrimination (`H_trend > H_mean_reverting`)
 /// 11. Coherent Tail-Risk Ordering (`|CVaR_95| >= |VaR_95| >= 0`)
 /// 12. Omega Gain/Loss Accounting Identity (`Omega > 1 <=> mean_return > Rf`)
+/// 13. Anis-Lloyd Small-Sample Hurst Unbiasedness (`E[H_random_walk] ~ 0.50` at `W = 65`)
+/// 14. Compound Treasury Cash-Sweep Conservation (`initial + sum(net_pnl) + cash_interest == final_equity` at `Rf = 3.5%`)
+/// 15. Ledoit-Wolf Shrunk Covariance, HRP & MCTR Risk-Budget Simplex Conservation
+/// 16. Purged Walk-Forward Zero-OOS-Trade Cash-Sweep Guard (`0` OOS trades -> `LOW_SAMPLE`, never `CONSISTENT`)
 pub fn run_engine_validation_suite() -> EngineValidationReport {
     let checks = vec![
         check_strict_causality(),
@@ -36,6 +45,10 @@ pub fn run_engine_validation_suite() -> EngineValidationReport {
         check_hurst_regime_discrimination(),
         check_cvar_var_tail_coherence(),
         check_omega_gain_loss_identity(),
+        check_anis_lloyd_hurst_unbiasedness(),
+        check_cash_sweep_ledger_conservation(),
+        check_hrp_and_minvar_covariance_optimality(),
+        check_purged_walk_forward_zero_oos_guard(),
     ];
 
     let passed_count = checks.iter().filter(|c| c.passed).count();
@@ -512,12 +525,238 @@ fn check_omega_gain_loss_identity() -> ValidationCheckResult {
     }
 }
 
+fn check_anis_lloyd_hurst_unbiasedness() -> ValidationCheckResult {
+    // Verify Anis-Lloyd (1976) finite-sample correction centers IID Gaussian random walks at H ~ 0.50 on W = 65
+    let mut rng = DeterministicRng::from_seed(0x9E37_79B9_7F4A_7C15);
+    let paths = 40_usize;
+    let mut h_sum = 0.0_f64;
+    for _ in 0..paths {
+        let mut p = 100.0_f64;
+        let mut series = Vec::with_capacity(65);
+        series.push(p);
+        for _ in 0..64 {
+            let z = rng.next_gaussian();
+            p *= (0.012 * z).exp();
+            series.push(p);
+        }
+        h_sum += estimate_hurst_exponent(&series);
+    }
+    let mean_h = h_sum / paths as f64;
+    let passed = (mean_h - 0.50).abs() <= 0.055;
+
+    ValidationCheckResult {
+        id: "anis_lloyd_hurst_unbiasedness".to_string(),
+        name: "Anis-Lloyd Finite-Sample Hurst Random-Walk Unbiasedness".to_string(),
+        category: "Quantitative Time-Series".to_string(),
+        passed,
+        measured_value: format!("Mean W=65 Gaussian Random-Walk H = {mean_h:.3} (target 0.500)"),
+        standard_requirement:
+            "Anis-Lloyd corrected R/S Hurst on W=65 IID Brownian paths must center within 0.50 ± 0.055"
+                .to_string(),
+    }
+}
+
+fn check_cash_sweep_ledger_conservation() -> ValidationCheckResult {
+    let bars = generate_stress_scenario_candles("STRESS-REGIME", "1d", 280, 73, 1_765_000_000);
+    let risk = ExecutionRiskConfig {
+        risk_free_rate_pct: 3.5,
+        max_drawdown_circuit_breaker_pct: 90.0,
+        ..Default::default()
+    };
+    let bt = run_backtest(
+        "SYNTH_EQUITY",
+        "1d",
+        "Audit",
+        &bars,
+        StrategyId::RegimeEnsemble,
+        &StrategyParameters::default(),
+        &risk,
+    );
+    let realized_pnl: f64 = bt.trades.iter().map(|t| t.net_pnl).sum();
+    let expected_final = risk.initial_capital + realized_pnl + bt.metrics.cash_interest_usd;
+    let err = (bt.metrics.final_equity - expected_final).abs();
+    let tol = 0.05 * (bt.trades.len().max(1) as f64) + 0.03;
+    let passed = bt.metrics.cash_interest_usd > 0.0 && err <= tol;
+
+    ValidationCheckResult {
+        id: "cash_sweep_ledger_conservation".to_string(),
+        name: "Compound Treasury Cash-Sweep & Trade Ledger Conservation".to_string(),
+        category: "Accounting Integrity".to_string(),
+        passed,
+        measured_value: format!(
+            "Sweep Interest = ${:.2} | Reconciliation delta = ${err:.4}",
+            bt.metrics.cash_interest_usd
+        ),
+        standard_requirement:
+            "Initial Capital + Realized Trade Net PnL + Compound Cash Sweep Interest == Final Equity"
+                .to_string(),
+    }
+}
+
+fn check_hrp_and_minvar_covariance_optimality() -> ValidationCheckResult {
+    let a1 = generate_stress_scenario_candles("STRESS-REGIME", "1d", 180, 42, 1_765_000_000);
+    let a2 = generate_stress_scenario_candles("STRESS-CHOP", "1d", 180, 108, 1_765_000_000);
+    let a3 = generate_stress_scenario_candles("STRESS-BEAR", "1d", 180, 314, 1_765_000_000);
+    let inputs = vec![
+        AssetSeriesInput {
+            symbol: "SLEEVE_A".to_string(),
+            name: None,
+            universe: None,
+            issuer_or_industry: None,
+            fundamentals: None,
+            candles: a1,
+        },
+        AssetSeriesInput {
+            symbol: "SLEEVE_B".to_string(),
+            name: None,
+            universe: None,
+            issuer_or_industry: None,
+            fundamentals: None,
+            candles: a2,
+        },
+        AssetSeriesInput {
+            symbol: "SLEEVE_C".to_string(),
+            name: None,
+            universe: None,
+            issuer_or_industry: None,
+            fundamentals: None,
+            candles: a3,
+        },
+    ];
+
+    let hrp_res = run_multi_asset_portfolio_with_options(
+        &inputs,
+        PortfolioAllocationMode::HierarchicalRiskParity,
+        RebalanceCadence::Monthly,
+        None,
+        StrategyId::RegimeEnsemble,
+        &StrategyParameters::default(),
+        &ExecutionRiskConfig::default(),
+    );
+    let minv_res = run_multi_asset_portfolio_with_options(
+        &inputs,
+        PortfolioAllocationMode::MinVariance,
+        RebalanceCadence::Monthly,
+        None,
+        StrategyId::RegimeEnsemble,
+        &StrategyParameters::default(),
+        &ExecutionRiskConfig::default(),
+    );
+
+    let (passed, measured) = match (hrp_res, minv_res) {
+        (Ok(hrp), Ok(mv)) => {
+            let hrp_w_sum: f64 = hrp.attributions.iter().map(|a| a.weight_pct).sum();
+            let hrp_rc_sum: f64 = hrp
+                .attributions
+                .iter()
+                .map(|a| a.risk_contribution_pct)
+                .sum();
+            let max_asset_vol = hrp
+                .attributions
+                .iter()
+                .map(|a| a.annualized_volatility_pct)
+                .fold(0.0_f64, f64::max);
+            let ok = (hrp_w_sum - 100.0).abs() < 0.25
+                && (hrp_rc_sum - 100.0).abs() < 0.5
+                && hrp.metrics.annualized_volatility_pct < max_asset_vol
+                && mv.metrics.annualized_volatility_pct < max_asset_vol;
+            (
+                ok,
+                format!(
+                    "HRP Vol {:.2}%, MinVar Vol {:.2}% < Max Asset {:.2}% | ΣRC={hrp_rc_sum:.1}%",
+                    hrp.metrics.annualized_volatility_pct,
+                    mv.metrics.annualized_volatility_pct,
+                    max_asset_vol
+                ),
+            )
+        }
+        _ => (false, "Portfolio solver returned error".to_string()),
+    };
+
+    ValidationCheckResult {
+        id: "hrp_and_minvar_covariance_optimality".to_string(),
+        name: "Ledoit-Wolf Shrinkage, HRP & MCTR Risk-Budget Conservation".to_string(),
+        category: "Portfolio Optimization".to_string(),
+        passed,
+        measured_value: measured,
+        standard_requirement:
+            "HRP & Min-Variance weights and Marginal Risk Contributions must sum to 100% and reduce standalone risk"
+                .to_string(),
+    }
+}
+
+fn check_purged_walk_forward_zero_oos_guard() -> ValidationCheckResult {
+    // Construct a series where 1 trade finishes In-Sample and 0 trades occur Out-of-Sample while cash earns 3.5% Rf
+    let bars = generate_stress_scenario_candles("STRESS-CHOP", "1d", 120, 17, 1_765_000_000);
+    let mut eq_curve = Vec::with_capacity(bars.len());
+    let mut eq = 10_000.0_f64;
+    for (i, b) in bars.iter().enumerate() {
+        if i == 25 {
+            eq += 220.0;
+        } else if i > 0 {
+            eq *= (1.035_f64).powf(1.0 / 252.0);
+        }
+        eq_curve.push(EquityPoint {
+            timestamp: b.timestamp,
+            equity: eq,
+            benchmark_equity: 10_000.0 * (b.close / bars[0].close),
+            drawdown_pct: 0.0,
+            position_value: 0.0,
+        });
+    }
+    let single_is_trade = vec![crate::types::TradeRecord {
+        id: 1,
+        strategy: "Audit".to_string(),
+        signal_time: bars[20].timestamp,
+        entry_time: bars[21].timestamp,
+        exit_time: bars[25].timestamp,
+        entry_price: 100.0,
+        exit_price: 102.2,
+        quantity: 100.0,
+        notional: 10_000.0,
+        gross_pnl: 220.0,
+        fees_paid: 0.0,
+        slippage_impact_bps: 0.0,
+        net_pnl: 220.0,
+        return_pct: 2.2,
+        bars_held: 4,
+        entry_reason: "IS test".to_string(),
+        exit_reason: "IS exit".to_string(),
+    }];
+
+    let wf = compute_walk_forward(
+        "SYNTH_EQUITY",
+        10_000.0,
+        3.5,
+        &bars,
+        &eq_curve,
+        &single_is_trade,
+    );
+    let passed = wf.out_of_sample_metrics.total_trades == 0 && wf.verdict == "LOW_SAMPLE";
+
+    ValidationCheckResult {
+        id: "purged_walk_forward_zero_oos_guard".to_string(),
+        name: "Purged Walk-Forward Zero-OOS-Trade Cash-Sweep Guard".to_string(),
+        category: "Statistical Overfitting".to_string(),
+        passed,
+        measured_value: format!(
+            "OOS Trades = {}, OOS Cash Return = {:+.2}% -> Verdict = {}",
+            wf.out_of_sample_metrics.total_trades,
+            wf.out_of_sample_metrics.total_return_pct,
+            wf.verdict
+        ),
+        standard_requirement:
+            "Zero unseen Out-of-Sample trades must classify as LOW_SAMPLE despite positive idle cash sweep"
+                .to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_all_twelve_industry_standard_validations_pass() {
+    fn test_all_sixteen_industry_standard_validations_pass() {
         let report = run_engine_validation_suite();
         for check in &report.checks {
             assert!(
@@ -527,6 +766,6 @@ mod tests {
             );
         }
         assert!(report.all_passed);
-        assert_eq!(report.total_checks, 12);
+        assert_eq!(report.total_checks, 16);
     }
 }

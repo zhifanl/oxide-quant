@@ -133,12 +133,15 @@ pub async fn apply_desk_control(
             };
 
             let mut guard = desk.broker.write().await;
+            let mut rebuild_indicators = false;
             if let Some(p) = req.params {
                 guard.params = p;
+                rebuild_indicators = true;
             }
             if let Some(mut r) = req.risk {
                 r.initial_capital = r.initial_capital.max(100.0);
                 guard.risk = r;
+                rebuild_indicators = true;
             }
             if let Some(st) = req.strategy_id {
                 if guard.strategy_id != st {
@@ -157,6 +160,12 @@ pub async fn apply_desk_control(
             }
             if let Some(ds) = maybe_ds {
                 guard.reload_market(ds.symbol, ds.timeframe, ds.source, ds.candles);
+            } else if rebuild_indicators && !guard.candles.is_empty() {
+                guard.indicators = oxide_core::indicators::build_indicators(
+                    &guard.candles,
+                    &guard.params,
+                    &guard.risk,
+                );
             }
         }
         _ => {}

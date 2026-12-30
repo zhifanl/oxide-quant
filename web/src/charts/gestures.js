@@ -85,16 +85,23 @@ export function attachRubberBandDragZoom({
   badgeEl,
   getChart,
   getCandles,
+  isZoomMode = null,
   onResetZoom,
   onManualZoom,
+  onZoomApplied,
 }) {
   if (!wrapEl) return () => {};
+  const notifyManualZoom = onManualZoom || onZoomApplied || null;
+  const checkZoomMode =
+    typeof isZoomMode === "function"
+      ? isZoomMode
+      : () => state.chartDragMode === "zoom";
 
   const detachPinch = attachTwoFingerPinchZoom(
     wrapEl,
     getChart,
     () => getCandles()?.length || 0,
-    onManualZoom
+    notifyManualZoom
   );
 
   let draggingZoom = false;
@@ -115,11 +122,12 @@ export function attachRubberBandDragZoom({
     plotWidth = Math.max(80, rect.width - 70);
     if (relX > plotWidth || relY > rect.height - 30) return;
 
-    const wantZoom = state.chartDragMode === "zoom" ? !e.shiftKey : e.shiftKey;
+    const zoomDefault = checkZoomMode();
+    const wantZoom = zoomDefault ? !e.shiftKey : e.shiftKey;
     if (wantZoom) {
       draggingZoom = true;
       startX = Math.max(0, Math.min(plotWidth, relX));
-    } else if (state.chartDragMode === "zoom" && e.shiftKey) {
+    } else if (zoomDefault && e.shiftKey) {
       shiftPanActive = true;
       startX = relX;
       panStartRange = chart.timeScale().getVisibleLogicalRange();
@@ -136,7 +144,7 @@ export function attachRubberBandDragZoom({
       const dx = e.clientX - rect.left - startX;
       const span = panStartRange.to - panStartRange.from;
       const shiftBars = (dx / Math.max(80, plotWidth)) * span;
-      if (onManualZoom) onManualZoom();
+      if (notifyManualZoom) notifyManualZoom();
       chart.timeScale().setVisibleLogicalRange({
         from: panStartRange.from - shiftBars,
         to: panStartRange.to - shiftBars,
@@ -192,7 +200,7 @@ export function attachRubberBandDragZoom({
       fromLog = mid - 2.5;
       toLog = mid + 2.5;
     }
-    if (onManualZoom) onManualZoom();
+    if (notifyManualZoom) notifyManualZoom();
     chart.timeScale().setVisibleLogicalRange({
       from: Math.max(-1, fromLog - 0.5),
       to: Math.min(candles.length + 1, toLog + 0.5),

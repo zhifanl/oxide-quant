@@ -374,7 +374,9 @@ async function cnbcBatchQuotes(symbols) {
       );
       if (!resp.ok) continue;
       const json = await resp.json();
-      for (const q of json?.FormattedQuoteResult?.FormattedQuote || []) {
+      const rawFq = json?.FormattedQuoteResult?.FormattedQuote;
+      const fqList = Array.isArray(rawFq) ? rawFq : rawFq ? [rawFq] : [];
+      for (const q of fqList) {
         const sym = String(q?.symbol ?? "").trim().toUpperCase();
         if (sym) {
           out.set(sym, q);
@@ -955,46 +957,171 @@ export async function discoverEdge13fInstitutions(env, searchParams) {
   };
 }
 
-function extractXmlTag(block, tagName) {
-  const re = new RegExp(`<(?:\\w+:)?${tagName}[^>]*>([\\s\\S]*?)<\\/(?:\\w+:)?${tagName}>`, "i");
-  const m = block.match(re);
-  return m ? m[1].trim() : "";
+function isXmlBoundaryChar(ch) {
+  return ch === ">" || ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || ch === "/";
 }
 
-function parse13fXmlTable(xmlText) {
+function extractXmlTag(block, tagName, lowerBlock = null) {
+  const hay = lowerBlock || block.toLowerCase();
+  const tLow = tagName.toLowerCase();
+  const tLen = tLow.length;
+  let searchFrom = 0;
+
+  while (searchFrom < hay.length) {
+    const idx = hay.indexOf(tLow, searchFrom);
+    if (idx <= 0) return "";
+    const prev = hay[idx - 1];
+    const next = hay[idx + tLen] || "";
+    if ((prev === "<" || prev === ":") && isXmlBoundaryChar(next)) {
+      // Ensure this is an opening tag, not a closing </ns:tag>
+      let scanBack = idx - 1;
+      if (prev === ":") {
+        while (scanBack > 0 && hay[scanBack] !== "<") scanBack--;
+      }
+      if (hay[scanBack + 1] === "/") {
+        searchFrom = idx + tLen;
+        continue;
+      }
+      const openEnd = block.indexOf(">", idx + tLen);
+      if (openEnd < 0 || block[openEnd - 1] === "/") return "";
+      const contentStart = openEnd + 1;
+
+      let closeSearch = contentStart;
+      while (closeSearch < hay.length) {
+        const cIdx = hay.indexOf(tLow, closeSearch);
+        if (cIdx < 0) return "";
+        const cPrev = hay[cIdx - 1];
+        const cNext = hay[cIdx + tLen] || "";
+        if ((cPrev === "/" || cPrev === ":") && isXmlBoundaryChar(cNext)) {
+          const slashPos = hay.lastIndexOf("</", cIdx);
+          if (slashPos >= contentStart && cIdx - slashPos <= 24) {
+            return block.slice(contentStart, slashPos).trim();
+          }
+        }
+        closeSearch = cIdx + tLen;
+      }
+      return "";
+    }
+    searchFrom = idx + tLen;
+  }
+  return "";
+}
+
+function decodeXmlEntities(str) {
+  return String(str || "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+}
+
+function parse13fXmlTable(xmlText, valueMultiplier = 1) {
   const agg = new Map();
+  const optAgg = new Map();
   let callCount = 0;
   let putCount = 0;
-  const blockRe = /<(?:\w+:)?infoTable\b[^>]*>([\s\S]*?)<\/(?:\w+:)?infoTable>/gi;
-  let match;
-  while ((match = blockRe.exec(xmlText)) !== null) {
-    const block = match[1];
-    const putCall = extractXmlTag(block, "putCall").toUpperCase();
-    if (putCall.includes("CALL")) {
-      callCount++;
+
+  const lowerXml = xmlText.toLowerCase();
+  let cursor = 0;
+  while (cursor < lowerXml.length) {
+    const idx = lowerXml.indexOf("infotable", cursor);
+    if (idx <= 0) break;
+    const prev = lowerXml[idx - 1];
+    const next = lowerXml[idx + 9] || "";
+    if ((prev !== "<" && prev !== ":") || !isXmlBoundaryChar(next)) {
+      cursor = idx + 9;
       continue;
     }
-    if (putCall.includes("PUT")) {
-      putCount++;
+    let openStart = idx - 1;
+    if (prev === ":") {
+      while (openStart > 0 && lowerXml[openStart] !== "<") openStart--;
+    }
+    if (lowerXml[openStart + 1] === "/") {
+      cursor = idx + 9;
       continue;
     }
-    const issuer = extractXmlTag(block, "nameOfIssuer").replace(/&amp;/g, "&");
-    const cusip = extractXmlTag(block, "cusip");
-    const titleOfClass = extractXmlTag(block, "titleOfClass");
-    const val = Number(extractXmlTag(block, "value") || "0");
-    const shrs = Number(extractXmlTag(block, "sshPrnamt") || "0");
+    const bodyStart = xmlText.indexOf(">", idx + 9);
+    if (bodyStart < 0) break;
+
+    let closeCursor = bodyStart + 1;
+    let blockEnd = -1;
+    let afterClose = -1;
+    while (closeCursor < lowerXml.length) {
+      const cIdx = lowerXml.indexOf("infotable", closeCursor);
+      if (cIdx < 0) break;
+      const cPrev = lowerXml[cIdx - 1];
+      const cNext = lowerXml[cIdx + 9] || "";
+      if ((cPrev === "/" || cPrev === ":") && isXmlBoundaryChar(cNext)) {
+        const slashPos = lowerXml.lastIndexOf("</", cIdx);
+        if (slashPos > bodyStart && cIdx - slashPos <= 24) {
+          blockEnd = slashPos;
+          const gt = xmlText.indexOf(">", cIdx + 9);
+          afterClose = gt > 0 ? gt + 1 : cIdx + 10;
+          break;
+        }
+      }
+      closeCursor = cIdx + 9;
+    }
+    if (blockEnd < 0) break;
+
+    const block = xmlText.slice(bodyStart + 1, blockEnd);
+    const lowerBlock = lowerXml.slice(bodyStart + 1, blockEnd);
+    cursor = afterClose;
+
+    const issuer = decodeXmlEntities(extractXmlTag(block, "nameOfIssuer", lowerBlock));
+    const cusip = extractXmlTag(block, "cusip", lowerBlock);
+    const titleOfClass = decodeXmlEntities(extractXmlTag(block, "titleOfClass", lowerBlock));
+    const rawVal = Number(extractXmlTag(block, "value", lowerBlock) || "0");
+    const val = Number.isFinite(rawVal) ? rawVal * valueMultiplier : 0;
+    const shrs = Number(extractXmlTag(block, "sshPrnamt", lowerBlock) || "0");
+    const putCall = extractXmlTag(block, "putCall", lowerBlock).toUpperCase();
+
+    if (putCall.includes("CALL") || putCall.includes("PUT")) {
+      const optType = putCall.includes("CALL") ? "CALL" : "PUT";
+      if (optType === "CALL") callCount++;
+      else putCount++;
+      if (issuer && val > 0) {
+        const optKey = `${cusip || normalizeCompanyName(issuer)}:${optType}`;
+        const prevOpt = optAgg.get(optKey);
+        if (prevOpt) {
+          prevOpt.value += val;
+          prevOpt.shares += Number.isFinite(shrs) ? shrs : 0;
+        } else {
+          optAgg.set(optKey, {
+            cusip,
+            issuer,
+            title_of_class: titleOfClass,
+            option_type: optType,
+            value: val,
+            shares: Number.isFinite(shrs) ? shrs : 0,
+          });
+        }
+      }
+      continue;
+    }
+
     if (!issuer || !(val > 0)) continue;
     const key = cusip || normalizeCompanyName(issuer);
-    const prev = agg.get(key);
-    if (prev) {
-      prev.value += val;
-      prev.shares += shrs;
+    const prevPos = agg.get(key);
+    if (prevPos) {
+      prevPos.value += val;
+      prevPos.shares += Number.isFinite(shrs) ? shrs : 0;
     } else {
-      agg.set(key, { key, cusip, issuer, titleOfClass, value: val, shares: shrs });
+      agg.set(key, {
+        key,
+        cusip,
+        issuer,
+        titleOfClass,
+        value: val,
+        shares: Number.isFinite(shrs) ? shrs : 0,
+      });
     }
   }
+
   const positions = Array.from(agg.values()).sort((a, b) => b.value - a.value);
-  return { positions, callCount, putCount };
+  const options = Array.from(optAgg.values()).sort((a, b) => b.value - a.value);
+  return { positions, options, callCount, putCount };
 }
 
 async function fetchAccession13fXml(numericCik, accessionNumber) {
@@ -1020,7 +1147,7 @@ async function fetchAccession13fXml(numericCik, accessionNumber) {
   return await readBoundedText(xmlResp);
 }
 
-async function resolveIssuerSymbol(issuerName, secCompanies) {
+async function resolveIssuerSymbol(issuerName, secCompanies, allowRemoteLookup = true) {
   const norm = normalizeCompanyName(issuerName);
   if (!norm) return null;
   if (issuerSymMemo.has(norm)) return issuerSymMemo.get(norm);
@@ -1042,6 +1169,8 @@ async function resolveIssuerSymbol(issuerName, secCompanies) {
       return pref.ticker;
     }
   }
+
+  if (!allowRemoteLookup) return null;
 
   const query = issuerName.split(/\s+/).slice(0, 2).join(" ");
   const symMatches = await cnbcSymLookup(query, 5);
@@ -1093,11 +1222,20 @@ export async function fetchEdgeInstitution13F(env, rawCik, topLimit = 25) {
   }
 
   const latestIdx = matchingIndices[0];
-  const priorIdx = matchingIndices.length > 1 ? matchingIndices[1] : -1;
+  const reportDate = reportDates[latestIdx] || "";
+  // Skip same-quarter 13F-HR/A amendments so QoQ compares against a genuinely prior reporting period
+  let priorIdx = -1;
+  for (let k = 1; k < matchingIndices.length; k++) {
+    const candidateIdx = matchingIndices[k];
+    const candDate = reportDates[candidateIdx] || "";
+    if (!reportDate || !candDate || candDate !== reportDate) {
+      priorIdx = candidateIdx;
+      break;
+    }
+  }
   const accessionNumber = accessions[latestIdx];
   const formType = forms[latestIdx] || "13F-HR";
   const filingDate = filingDates[latestIdx] || "";
-  const reportDate = reportDates[latestIdx] || "";
   const priorReportDate = priorIdx >= 0 ? reportDates[priorIdx] || "" : "";
   const numericCik = String(Number(cik));
 
@@ -1109,17 +1247,60 @@ export async function fetchEdgeInstitution13F(env, rawCik, topLimit = 25) {
     getLiveSecCompanies(env).catch(() => []),
   ]);
 
-  const { positions: allPositions, callCount, putCount } = parse13fXmlTable(latestXml);
+  // SEC Form 13F switched <value> units from $000s to exact $1 USD for report periods >= 2023-01-01
+  const latestMult = reportDate && reportDate < "2023-01-01" ? 1000 : 1;
+  const priorMult = priorReportDate && priorReportDate < "2023-01-01" ? 1000 : 1;
+
+  const {
+    positions: allPositions,
+    options: allOptionPositions,
+    callCount,
+    putCount,
+  } = parse13fXmlTable(latestXml, latestMult);
   const grandTotalValue = allPositions.reduce((s, p) => s + p.value, 0) || 1;
 
+  const currentKeys = new Set();
+  for (const p of allPositions) {
+    currentKeys.add(p.key);
+    if (p.cusip) currentKeys.add(p.cusip);
+  }
+
   const priorByKey = new Map();
+  let priorPositionsList = [];
   let priorTotalValue = null;
   if (priorXml) {
-    const parsedPrior = parse13fXmlTable(priorXml);
-    const pSum = parsedPrior.positions.reduce((s, p) => s + p.value, 0);
+    const parsedPrior = parse13fXmlTable(priorXml, priorMult);
+    priorPositionsList = parsedPrior.positions;
+    const pSum = priorPositionsList.reduce((s, p) => s + p.value, 0);
     if (pSum > 0) priorTotalValue = pSum;
-    for (const p of parsedPrior.positions) {
+    for (const p of priorPositionsList) {
       priorByKey.set(p.key, p);
+      if (p.cusip) priorByKey.set(p.cusip, p);
+    }
+  }
+
+  // Full-book QoQ summary (before Top-N slicing) so complete exits and mid-book initiations are never hidden
+  let fullBookNewBuysCount = 0;
+  const rawNewBuys = [];
+  if (priorTotalValue != null) {
+    for (const p of allPositions) {
+      const prev = priorByKey.get(p.key) || (p.cusip ? priorByKey.get(p.cusip) : null);
+      if (!prev) {
+        fullBookNewBuysCount++;
+        if (rawNewBuys.length < 12) rawNewBuys.push(p);
+      }
+    }
+  }
+
+  const rawExited = [];
+  let exitedCount = 0;
+  if (priorTotalValue != null) {
+    for (const prev of priorPositionsList) {
+      const stillHeld = currentKeys.has(prev.key) || (prev.cusip && currentKeys.has(prev.cusip));
+      if (!stillHeld) {
+        exitedCount++;
+        if (rawExited.length < 12) rawExited.push(prev);
+      }
     }
   }
 
@@ -1140,13 +1321,24 @@ export async function fetchEdgeInstitution13F(env, rawCik, topLimit = 25) {
     .slice(0, 10)
     .reduce((s, p) => s + (p.value / grandTotalValue) * 100, 0);
 
+  // Strict Workers Free subrequest guardrail: cap remote CNBC symbology lookups to <= 6 per 13F miss
+  let remoteLookupsRemaining = 6;
+  const resolveWithBudget = async (issuer) => {
+    const localHit = await resolveIssuerSymbol(issuer, secCompanies, false);
+    if (localHit) return localHit;
+    if (remoteLookupsRemaining > 0) {
+      remoteLookupsRemaining--;
+      return await resolveIssuerSymbol(issuer, secCompanies, true);
+    }
+    return null;
+  };
+
   const candidates = allPositions.slice(0, capN + 5);
-  const resolved = await Promise.all(
-    candidates.map(async (pos) => {
-      const symbol = await resolveIssuerSymbol(pos.issuer, secCompanies);
-      return { ...pos, symbol };
-    })
-  );
+  const resolved = [];
+  for (const pos of candidates) {
+    const symbol = await resolveWithBudget(pos.issuer);
+    resolved.push({ ...pos, symbol });
+  }
 
   const merged = [];
   for (const r of resolved) {
@@ -1162,6 +1354,7 @@ export async function fetchEdgeInstitution13F(env, rawCik, topLimit = 25) {
         symbol: sym,
         issuer: r.issuer,
         cusip: r.cusip,
+        title_of_class: r.titleOfClass || "",
         value: r.value,
         shares: r.shares,
         weight_pct: (r.value / grandTotalValue) * 100,
@@ -1234,6 +1427,7 @@ export async function fetchEdgeInstitution13F(env, rawCik, topLimit = 25) {
       symbol: h.symbol,
       name: liveName,
       cusip: h.cusip,
+      title_of_class: h.title_of_class || "",
       reported_value_usd: Math.round(h.value),
       shares: Math.round(h.shares),
       weight_pct: Number(h.weight_pct.toFixed(2)),
@@ -1249,6 +1443,53 @@ export async function fetchEdgeInstitution13F(env, rawCik, topLimit = 25) {
       beta,
     };
   });
+
+  const exitedPositions = [];
+  for (const ex of rawExited) {
+    const sym = (await resolveIssuerSymbol(ex.issuer, secCompanies, false)) || ex.cusip;
+    exitedPositions.push({
+      symbol: sym,
+      name: ex.issuer,
+      cusip: ex.cusip,
+      prior_value_usd: Math.round(ex.value),
+      prior_shares: Math.round(ex.shares),
+      prior_weight_pct:
+        priorTotalValue && priorTotalValue > 0
+          ? Number(((ex.value / priorTotalValue) * 100).toFixed(2))
+          : 0,
+      qoq_action: "SOLD_OUT",
+      qoq_shares_change_pct: -100.0,
+    });
+  }
+
+  const topNewBuys = [];
+  for (const nb of rawNewBuys) {
+    const sym = (await resolveIssuerSymbol(nb.issuer, secCompanies, false)) || nb.cusip;
+    topNewBuys.push({
+      symbol: sym,
+      name: nb.issuer,
+      cusip: nb.cusip,
+      reported_value_usd: Math.round(nb.value),
+      shares: Math.round(nb.shares),
+      weight_pct: Number(((nb.value / grandTotalValue) * 100).toFixed(2)),
+      qoq_action: "NEW_BUY",
+      qoq_shares_change_pct: 100.0,
+    });
+  }
+
+  const optionsOverlay = [];
+  for (const opt of allOptionPositions.slice(0, 12)) {
+    const sym = (await resolveIssuerSymbol(opt.issuer, secCompanies, false)) || opt.cusip;
+    optionsOverlay.push({
+      symbol: sym,
+      name: opt.issuer,
+      cusip: opt.cusip,
+      option_type: opt.option_type,
+      reported_value_usd: Math.round(opt.value),
+      shares_or_contracts: Math.round(opt.shares),
+      pct_of_equity_aum: Number(((opt.value / grandTotalValue) * 100).toFixed(2)),
+    });
+  }
 
   const accNoDash = accessionNumber.replace(/-/g, "");
   return {
@@ -1266,6 +1507,8 @@ export async function fetchEdgeInstitution13F(env, rawCik, topLimit = 25) {
     total_reported_value_usd: Math.round(grandTotalValue),
     qoq_aum_change_pct: qoqAumChangePct,
     total_positions_count: allPositions.length,
+    new_buys_count: fullBookNewBuysCount,
+    exited_positions_count: exitedCount,
     call_option_positions_count: callCount,
     put_option_positions_count: putCount,
     concentration_metrics: {
@@ -1281,5 +1524,133 @@ export async function fetchEdgeInstitution13F(env, rawCik, topLimit = 25) {
       weighted_beta: betaWeight > 0 ? Number((betaWeighted / betaWeight).toFixed(2)) : null,
     },
     holdings: enrichedHoldings,
+    top_new_buys: topNewBuys,
+    exited_positions: exitedPositions,
+    options_overlay: optionsOverlay,
+  };
+}
+
+export async function fetchEdgeCompanyFilings(env, rawSymbolOrCik) {
+  const query = String(rawSymbolOrCik || "").trim().toUpperCase();
+  if (!query || query.startsWith("STRESS-") || query.endsWith("-USD")) {
+    return { symbol: query, cik: null, filings: [] };
+  }
+
+  let cik = /^\d{4,10}$/.test(query) ? padCik(query) : null;
+  let resolvedSym = query;
+  const secCompanies = await getLiveSecCompanies(env).catch(() => []);
+
+  if (!cik) {
+    const cleanTicker = query.replace(/\./g, "-");
+    const hit =
+      secCompanies.find((c) => c.ticker === query || c.ticker === cleanTicker) ||
+      secCompanies.find((c) => c.ticker === query.replace(/-/g, "."));
+    if (!hit) {
+      return { symbol: query, cik: null, filings: [] };
+    }
+    cik = hit.cik;
+    resolvedSym = hit.ticker;
+  } else {
+    const byCik = secCompanies.find((c) => c.cik === cik);
+    if (byCik) resolvedSym = byCik.ticker;
+  }
+
+  const subResp = await fetch(`https://data.sec.gov/submissions/CIK${cik}.json`, {
+    headers: SEC_HEADERS,
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!subResp.ok) {
+    return { symbol: resolvedSym, cik, filings: [] };
+  }
+  const sub = await subResp.json();
+  const companyName = String(sub?.name || resolvedSym);
+  const sicDesc = String(sub?.sicDescription || "");
+  const fiscalYearEnd = String(sub?.fiscalYearEnd || "");
+  const recent = sub?.filings?.recent || {};
+  const forms = recent.form || [];
+  const accessions = recent.accessionNumber || [];
+  const filingDates = recent.filingDate || [];
+  const reportDates = recent.reportDate || [];
+  const primaryDocs = recent.primaryDocument || [];
+  const primaryDescs = recent.primaryDocDescription || [];
+  const itemsArr = recent.items || [];
+
+  const materialForms = new Set([
+    "10-K",
+    "10-K/A",
+    "10-Q",
+    "10-Q/A",
+    "8-K",
+    "8-K/A",
+    "20-F",
+    "40-F",
+    "6-K",
+    "4",
+    "SC 13D",
+    "SC 13D/A",
+    "SC 13G",
+    "SC 13G/A",
+    "DEF 14A",
+    "S-1",
+    "S-3",
+  ]);
+
+  const numericCik = String(Number(cik));
+  const filings = [];
+  let form4Count = 0;
+
+  for (let i = 0; i < forms.length && filings.length < 14; i++) {
+    const form = String(forms[i] || "").trim();
+    if (!materialForms.has(form)) continue;
+    // Cap Form 4 insider rows at 4 so 10-K / 10-Q / 8-K disclosures are never crowded out
+    if (form === "4") {
+      if (form4Count >= 4) continue;
+      form4Count++;
+    }
+    const acc = String(accessions[i] || "");
+    const accNoDash = acc.replace(/-/g, "");
+    const primDoc = String(primaryDocs[i] || "");
+    const rawItems = Array.isArray(itemsArr[i])
+      ? itemsArr[i].join(", ")
+      : String(itemsArr[i] || "");
+    const desc = String(primaryDescs[i] || "").trim();
+
+    const category =
+      form.startsWith("10-K") || form === "20-F" || form === "40-F"
+        ? "Annual Report"
+        : form.startsWith("10-Q")
+        ? "Quarterly Report"
+        : form.startsWith("8-K") || form === "6-K"
+        ? `Current Material Event${rawItems ? ` (Items ${rawItems})` : ""}`
+        : form === "4"
+        ? "Insider Ownership Change"
+        : form.startsWith("SC 13")
+        ? "5%+ Beneficial Ownership"
+        : form === "DEF 14A"
+        ? "Proxy Statement"
+        : desc || "SEC Filing";
+
+    const docUrl = primDoc
+      ? `https://www.sec.gov/Archives/edgar/data/${numericCik}/${accNoDash}/${primDoc}`
+      : `https://www.sec.gov/Archives/edgar/data/${numericCik}/${accNoDash}/${acc}-index.htm`;
+
+    filings.push({
+      form,
+      category,
+      filing_date: String(filingDates[i] || ""),
+      report_date: String(reportDates[i] || ""),
+      accession_number: acc,
+      description: desc || category,
+      url: docUrl,
+    });
+  }
+
+  return {
+    symbol: resolvedSym,
+    cik,
+    company_name: companyName,
+    sic_description: sicDesc,
+    fiscal_year_end: fiscalYearEnd,
+    filings,
   };
 }

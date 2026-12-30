@@ -88,6 +88,18 @@ pub struct ActionablePriceZones {
     pub resistance_level: f64,
     pub major_resistance_level: f64,
     pub protective_stop: f64,
+    #[serde(default)]
+    pub risk_to_stop_pct: f64,
+    #[serde(default)]
+    pub upside_to_resistance_pct: f64,
+    #[serde(default)]
+    pub upside_to_major_pct: f64,
+    #[serde(default)]
+    pub reward_risk_ratio: f64,
+    #[serde(default)]
+    pub drawdown_from_52w_high_pct: f64,
+    #[serde(default)]
+    pub recovery_to_52w_high_pct: f64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -181,6 +193,8 @@ pub struct InvestorDossierReport {
     pub range_52w_pct: f64,
     pub implied_eps_growth_pct: Option<f64>,
     pub peg_ratio: Option<f64>,
+    #[serde(default)]
+    pub fundamental_coverage_pct: f64,
     pub fundamentals: FundamentalSnapshot,
     pub overall_score: f64,
     pub overall_verdict: String,
@@ -455,15 +469,26 @@ pub fn build_investor_dossier_with_source(
             .last()
             .map(|c| c.close.is_finite() && c.close > 0.0)
             .unwrap_or(false);
-    let has_fundamental_data = is_fund
-        || is_crypto
-        || fund.trailing_pe.is_some()
-        || fund.forward_pe.is_some()
-        || fund.trailing_eps.is_some()
-        || fund.forward_eps.is_some()
-        || fund.roe_pct.is_some()
-        || fund.net_margin_pct.is_some()
-        || fund.gross_margin_pct.is_some();
+    let observed_fund_fields = [
+        fund.forward_pe.or(fund.trailing_pe).is_some(),
+        fund.forward_eps.or(fund.trailing_eps).is_some(),
+        fund.roe_pct.is_some(),
+        fund.net_margin_pct.is_some(),
+        fund.gross_margin_pct.is_some(),
+        fund.debt_to_equity_pct.is_some(),
+        fund.forward_price_to_sales
+            .or(fund.price_to_sales)
+            .is_some(),
+    ]
+    .into_iter()
+    .filter(|&b| b)
+    .count();
+    let fundamental_coverage_pct = if is_fund || is_crypto {
+        100.0
+    } else {
+        round2((observed_fund_fields as f64 / 7.0) * 100.0)
+    };
+    let has_fundamental_data = is_fund || is_crypto || observed_fund_fields > 0;
 
     let val_score = if is_fund {
         let yld = fund.dividend_yield_pct.unwrap_or(1.2);
@@ -496,6 +521,16 @@ pub fn build_investor_dossier_with_source(
         } else {
             36.0
         }
+    } else if let Some(ps) = fund.forward_price_to_sales.or(fund.price_to_sales) {
+        if ps <= 2.5 {
+            82.0
+        } else if ps <= 5.0 {
+            68.0
+        } else if ps <= 10.0 {
+            52.0
+        } else {
+            38.0
+        }
     } else {
         50.0
     };
@@ -506,18 +541,39 @@ pub fn build_investor_dossier_with_source(
         (56.0 + return_1y_pct * 0.65 + return_60d_pct * 0.35).clamp(25.0, 92.0)
     };
 
+    // Score strictly over observed profitability & balance-sheet metrics (zero synthetic imputations)
     let prof_score = if is_fund {
         84.0
     } else if is_crypto {
         68.0
-    } else if !has_fundamental_data {
-        50.0
     } else {
-        let roe_s = fund.roe_pct.unwrap_or(12.0).clamp(0.0, 60.0) * 0.65;
-        let net_m = fund.net_margin_pct.unwrap_or(10.0).clamp(-10.0, 50.0) * 0.65;
-        let gross_m = fund.gross_margin_pct.unwrap_or(38.0).clamp(10.0, 80.0) * 0.35;
-        let debt_pen = (fund.debt_to_equity_pct.unwrap_or(45.0) - 80.0).max(0.0) * 0.15;
-        (32.0 + roe_s + net_m + gross_m - debt_pen).clamp(24.0, 98.0)
+        let mut weighted_pts = 0.0_f64;
+        let mut weight_sum = 0.0_f64;
+        if let Some(roe_v) = fund.roe_pct {
+            let s = (32.0 + roe_v.clamp(-20.0, 60.0) * 1.15).clamp(15.0, 98.0);
+            weighted_pts += 0.36 * s;
+            weight_sum += 0.36;
+        }
+        if let Some(nm_v) = fund.net_margin_pct {
+            let s = (35.0 + nm_v.clamp(-20.0, 50.0) * 1.35).clamp(15.0, 98.0);
+            weighted_pts += 0.34 * s;
+            weight_sum += 0.34;
+        }
+        if let Some(gm_v) = fund.gross_margin_pct {
+            let s = (22.0 + gm_v.clamp(0.0, 85.0) * 0.90).clamp(18.0, 96.0);
+            weighted_pts += 0.18 * s;
+            weight_sum += 0.18;
+        }
+        if let Some(de_v) = fund.debt_to_equity_pct {
+            let s = (88.0 - de_v.clamp(0.0, 260.0) * 0.28).clamp(18.0, 95.0);
+            weighted_pts += 0.12 * s;
+            weight_sum += 0.12;
+        }
+        if weight_sum > 0.0 {
+            (weighted_pts / weight_sum).clamp(18.0, 98.0)
+        } else {
+            50.0
+        }
     };
 
     let mut tech_score: f64 = 52.0;
@@ -547,7 +603,12 @@ pub fn build_investor_dossier_with_source(
         tech_score += 6.0;
     }
     let tech_score = tech_score.clamp(18.0, 96.0);
-    let news_grade_score = (64.0 + avg_news_score * 26.0).clamp(28.0, 95.0);
+    // Quiet headline tape is strictly neutral (50.0), never inflating grades without actual news catalysts
+    let news_grade_score = if news_items.is_empty() {
+        50.0
+    } else {
+        (56.0 + avg_news_score * 32.0).clamp(24.0, 96.0)
+    };
 
     let factor_grades = vec![
         FactorGrade {
@@ -742,6 +803,7 @@ pub fn build_investor_dossier_with_source(
         range_52w_pct: round2(range_52w_pct),
         implied_eps_growth_pct,
         peg_ratio,
+        fundamental_coverage_pct,
         fundamentals: fund,
         overall_score,
         overall_verdict,
@@ -756,12 +818,37 @@ pub fn build_investor_dossier_with_source(
     }
 }
 
-/// Evaluates any multi-asset basket across 6 pure mathematical factor disciplines (zero hardcoded tickers or firms).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PortfolioFundamentalContext {
+    pub weighted_forward_pe: Option<f64>,
+    pub weighted_roe_pct: Option<f64>,
+    pub weighted_dividend_yield_pct: Option<f64>,
+    pub portfolio_return_pct: Option<f64>,
+}
+
+/// Evaluates any multi-asset basket across 10 pure mathematical factor disciplines (zero hardcoded tickers or firms).
 pub fn evaluate_portfolio_disciplines(
     symbols: &[String],
     portfolio_vol_pct: f64,
     portfolio_sharpe: f64,
     diversification_benefit_pct: f64,
+) -> Vec<PortfolioDisciplineVerdict> {
+    evaluate_portfolio_disciplines_with_context(
+        symbols,
+        portfolio_vol_pct,
+        portfolio_sharpe,
+        diversification_benefit_pct,
+        &PortfolioFundamentalContext::default(),
+    )
+}
+
+pub fn evaluate_portfolio_disciplines_with_context(
+    symbols: &[String],
+    portfolio_vol_pct: f64,
+    portfolio_sharpe: f64,
+    diversification_benefit_pct: f64,
+    ctx: &PortfolioFundamentalContext,
 ) -> Vec<PortfolioDisciplineVerdict> {
     let clean_syms: Vec<String> = symbols
         .iter()
@@ -777,7 +864,9 @@ pub fn evaluate_portfolio_disciplines(
     for sym in &clean_syms {
         match infer_sector_for_symbol(sym) {
             AssetSector::CryptoSpot => crypto_count += 1,
-            AssetSector::MutualFund => fund_count += 1,
+            AssetSector::MutualFund
+            | AssetSector::PassiveEtf
+            | AssetSector::FixedIncomeCommodity => fund_count += 1,
             _ => equity_count += 1,
         }
     }
@@ -785,29 +874,52 @@ pub fn evaluate_portfolio_disciplines(
     let fund_ratio = fund_count as f64 / count as f64;
     let cashflow_ratio = (equity_count + fund_count) as f64 / count as f64;
     let sharpe_bonus = (portfolio_sharpe * 10.0).clamp(-12.0, 18.0);
+    let roe_adj = ctx
+        .weighted_roe_pct
+        .map(|r| ((r - 14.0) * 0.45).clamp(-10.0, 14.0))
+        .unwrap_or(0.0);
+    let pe_val_adj = ctx
+        .weighted_forward_pe
+        .map(|pe| ((24.0 - pe) * 0.65).clamp(-12.0, 15.0))
+        .unwrap_or(0.0);
+    let div_adj = ctx
+        .weighted_dividend_yield_pct
+        .map(|dy| (dy.min(6.0) * 3.5).clamp(0.0, 18.0))
+        .unwrap_or(0.0);
+    let ret_adj = ctx
+        .portfolio_return_pct
+        .map(|ret| (ret * 0.18).clamp(-10.0, 12.0))
+        .unwrap_or(0.0);
 
     let quality_moat = round2(
-        (56.0 + cashflow_ratio * 24.0 - (crypto_count as f64 * 12.0)
+        (54.0 + cashflow_ratio * 22.0 - (crypto_count as f64 * 12.0)
+            + roe_adj
             + if portfolio_vol_pct <= 22.0 {
                 10.0
             } else {
                 -6.0
             }
             + sharpe_bonus * 0.5)
-            .clamp(22.0, 96.0),
+            .clamp(22.0, 97.0),
     );
     let macro_momentum = round2(
-        (56.0 + sharpe_bonus + if (3..=7).contains(&count) { 12.0 } else { 2.0 }).clamp(28.0, 96.0),
+        (54.0 + sharpe_bonus + ret_adj + if (3..=7).contains(&count) { 12.0 } else { 2.0 })
+            .clamp(28.0, 97.0),
     );
     let garp_balance = round2(
-        (58.0 + if count >= 4 { 14.0 } else { 2.0 } - (crypto_count as f64 * 10.0)
+        (56.0 + if count >= 4 { 12.0 } else { 2.0 } - (crypto_count as f64 * 10.0)
+            + 0.5 * pe_val_adj
+            + 0.4 * roe_adj
             + sharpe_bonus * 0.6)
-            .clamp(26.0, 95.0),
+            .clamp(26.0, 96.0),
     );
-    let roc_inflection =
-        round2((55.0 + (equity_count.min(5) as f64 * 4.5) + sharpe_bonus * 0.8).clamp(30.0, 96.0));
-    let margin_compounder =
-        round2((58.0 + cashflow_ratio * 18.0 + sharpe_bonus * 0.6).clamp(32.0, 96.0));
+    let roc_inflection = round2(
+        (54.0 + (equity_count.min(5) as f64 * 4.2) + ret_adj * 0.7 + sharpe_bonus * 0.8)
+            .clamp(30.0, 96.0),
+    );
+    let margin_compounder = round2(
+        (56.0 + cashflow_ratio * 16.0 + roe_adj * 0.8 + sharpe_bonus * 0.6).clamp(32.0, 97.0),
+    );
     let core_diversification = round2(
         (46.0
             + fund_ratio * 24.0
@@ -817,21 +929,23 @@ pub fn evaluate_portfolio_disciplines(
     );
 
     let deep_value_align = round2(
-        (54.0 + cashflow_ratio * 22.0 - (crypto_count as f64 * 10.0)
+        (52.0 + cashflow_ratio * 20.0 - (crypto_count as f64 * 10.0)
+            + pe_val_adj
             + if portfolio_vol_pct <= 24.0 { 8.0 } else { -4.0 }
             + sharpe_bonus * 0.4)
-            .clamp(24.0, 96.0),
+            .clamp(24.0, 97.0),
     );
     let dividend_yield_align = round2(
-        (50.0
-            + cashflow_ratio * 20.0
-            + fund_ratio * 14.0
+        (46.0
+            + cashflow_ratio * 16.0
+            + fund_ratio * 12.0
+            + div_adj
             + if portfolio_vol_pct <= 20.0 {
                 10.0
             } else {
                 -3.0
             })
-        .clamp(22.0, 96.0),
+        .clamp(22.0, 97.0),
     );
     let contrarian_align = round2(
         (54.0 + (diversification_benefit_pct * 0.55).clamp(0.0, 18.0) + sharpe_bonus * 0.55)
@@ -841,6 +955,7 @@ pub fn evaluate_portfolio_disciplines(
         (48.0
             + if count >= 4 { 14.0 } else { 3.0 }
             + (diversification_benefit_pct * 0.70).clamp(0.0, 24.0)
+            + div_adj * 0.35
             + sharpe_bonus * 0.5)
             .clamp(25.0, 98.0),
     );
@@ -1097,16 +1212,12 @@ fn evaluate_factor_disciplines(
     avg_news_score: f64,
     fund: &FundamentalSnapshot,
 ) -> Vec<FactorDisciplineEvaluation> {
-    let roe = fund.roe_pct.unwrap_or(if is_fund { 18.0 } else { 14.0 });
-    let net_m = fund
-        .net_margin_pct
-        .unwrap_or(if is_fund { 16.0 } else { 12.0 });
-    let gross_m = fund
-        .gross_margin_pct
-        .unwrap_or(if is_fund { 48.0 } else { 42.0 });
-    let debt_eq = fund.debt_to_equity_pct.unwrap_or(45.0);
-    let fpe = fund.forward_pe.or(fund.trailing_pe).unwrap_or(22.0);
-    let tpe = fund.trailing_pe.unwrap_or(fpe);
+    let roe_opt = fund.roe_pct;
+    let net_m_opt = fund.net_margin_pct;
+    let gross_m_opt = fund.gross_margin_pct;
+    let debt_eq_opt = fund.debt_to_equity_pct;
+    let fpe_opt = fund.forward_pe.or(fund.trailing_pe);
+    let tpe_opt = fund.trailing_pe.or(fpe_opt);
     let eg = eps_growth.unwrap_or(ret_60d * 0.6);
     let drawdown_52w = if high_52w > 0.0 {
         ((high_52w - last_price) / high_52w) * 100.0
@@ -1114,34 +1225,53 @@ fn evaluate_factor_disciplines(
         0.0
     };
 
+    let fmt_opt_pct = |v: Option<f64>, prefix: &str| -> String {
+        v.map(|x| format!("{prefix} {x:.1}%"))
+            .unwrap_or_else(|| format!("{prefix} not reported"))
+    };
+    let fmt_opt_mult = |v: Option<f64>, prefix: &str| -> String {
+        v.map(|x| format!("{prefix} {x:.1}x"))
+            .unwrap_or_else(|| format!("{prefix} not reported"))
+    };
+
     let moat_checks = vec![
         RubricCriterionCheck {
             label: "High Return on Equity (ROE >= 15%)".to_string(),
-            passed: !is_crypto && roe >= 15.0,
+            passed: !is_crypto && (is_fund || roe_opt.map(|r| r >= 15.0).unwrap_or(false)),
             detail: if is_crypto {
                 "Non-cash-flow digital asset".to_string()
+            } else if is_fund && roe_opt.is_none() {
+                "Diversified fund basket".to_string()
             } else {
-                format!("ROE {:.1}%", roe)
+                fmt_opt_pct(roe_opt, "ROE")
             },
         },
         RubricCriterionCheck {
             label: "Durable Profit Margin (Net >= 15% or Diversified Fund)".to_string(),
-            passed: !is_crypto && (net_m >= 15.0 || is_fund),
+            passed: !is_crypto && (is_fund || net_m_opt.map(|m| m >= 15.0).unwrap_or(false)),
             detail: if is_fund {
                 "Diversified fund basket".to_string()
             } else {
-                format!("Net Margin {:.1}%", net_m)
+                fmt_opt_pct(net_m_opt, "Net Margin")
             },
         },
         RubricCriterionCheck {
             label: "Conservative Balance Sheet (Debt/Equity <= 85%)".to_string(),
-            passed: !is_crypto && debt_eq <= 85.0,
-            detail: format!("Debt/Eq {:.1}%", debt_eq),
+            passed: !is_crypto && (is_fund || debt_eq_opt.map(|d| d <= 85.0).unwrap_or(false)),
+            detail: if is_fund && debt_eq_opt.is_none() {
+                "Unlevered fund structure".to_string()
+            } else {
+                fmt_opt_pct(debt_eq_opt, "Debt/Eq")
+            },
         },
         RubricCriterionCheck {
             label: "Valuation Margin of Safety (Fwd P/E <= 25x)".to_string(),
-            passed: !is_crypto && (fpe <= 25.0 || is_fund),
-            detail: format!("Fwd P/E {:.1}x", fpe),
+            passed: !is_crypto && (is_fund || fpe_opt.map(|p| p <= 25.0).unwrap_or(false)),
+            detail: if is_fund && fpe_opt.is_none() {
+                "Index basket valuation".to_string()
+            } else {
+                fmt_opt_mult(fpe_opt, "Fwd P/E")
+            },
         },
         RubricCriterionCheck {
             label: "Controlled Realized Volatility (< 35%)".to_string(),
@@ -1180,12 +1310,22 @@ fn evaluate_factor_disciplines(
     ];
     let trend_score = score_checks(&trend_checks);
 
-    let effective_peg = peg_ratio.unwrap_or(if eg > 4.0 { fpe / eg } else { 2.2 });
+    let effective_peg_opt =
+        peg_ratio.or_else(|| fpe_opt.and_then(|fp| if eg > 4.0 { Some(fp / eg) } else { None }));
     let garp_checks = vec![
         RubricCriterionCheck {
             label: "GARP PEG Ratio <= 1.35x".to_string(),
-            passed: !is_crypto && (effective_peg <= 1.35 || is_fund),
-            detail: format!("PEG {:.2}x", effective_peg),
+            passed: !is_crypto
+                && (is_fund || effective_peg_opt.map(|p| p <= 1.35).unwrap_or(false)),
+            detail: effective_peg_opt
+                .map(|p| format!("PEG {:.2}x", p))
+                .unwrap_or_else(|| {
+                    if is_fund {
+                        "Diversified basket".to_string()
+                    } else {
+                        "PEG not available".to_string()
+                    }
+                }),
         },
         RubricCriterionCheck {
             label: "Sustainable 10%–55% Forward Growth Runway".to_string(),
@@ -1194,13 +1334,13 @@ fn evaluate_factor_disciplines(
         },
         RubricCriterionCheck {
             label: "Manageable Leverage (Debt/Equity < 90%)".to_string(),
-            passed: !is_crypto && debt_eq < 90.0,
-            detail: format!("Debt/Eq {:.1}%", debt_eq),
+            passed: !is_crypto && (is_fund || debt_eq_opt.map(|d| d < 90.0).unwrap_or(false)),
+            detail: fmt_opt_pct(debt_eq_opt, "Debt/Eq"),
         },
         RubricCriterionCheck {
             label: "Consistent Net Profitability (>= 8%)".to_string(),
-            passed: !is_crypto && (net_m >= 8.0 || is_fund),
-            detail: format!("Net Margin {:.1}%", net_m),
+            passed: !is_crypto && (is_fund || net_m_opt.map(|m| m >= 8.0).unwrap_or(false)),
+            detail: fmt_opt_pct(net_m_opt, "Net Margin"),
         },
         RubricCriterionCheck {
             label: "Unstretched Oscillator (RSI < 74)".to_string(),
@@ -1212,6 +1352,10 @@ fn evaluate_factor_disciplines(
 
     let is_inflecting = eg >= 18.0 || (z_score <= -1.0 && ret_20d > ret_60d * 0.35) || is_squeeze;
     let not_value_trap = !(last_price < sma_macro && eg <= 2.0 && ret_20d < 0.0);
+    let has_pe_compression = match (fpe_opt, tpe_opt) {
+        (Some(f), Some(t)) => f < t,
+        _ => false,
+    };
     let roc_checks = vec![
         RubricCriterionCheck {
             label: "Positive Rate-of-Change Inflection or Squeeze Coil".to_string(),
@@ -1231,8 +1375,10 @@ fn evaluate_factor_disciplines(
         },
         RubricCriterionCheck {
             label: "Operating Leverage (Gross Margin >= 45% or Fwd P/E Compression)".to_string(),
-            passed: gross_m >= 45.0 || fpe < tpe || is_fund,
-            detail: format!("Gross Margin {:.1}%", gross_m),
+            passed: gross_m_opt.map(|g| g >= 45.0).unwrap_or(false)
+                || has_pe_compression
+                || is_fund,
+            detail: fmt_opt_pct(gross_m_opt, "Gross Margin"),
         },
         RubricCriterionCheck {
             label: "Anti-Value-Trap Filter (Avoids Stagnant Downtrends)".to_string(),
@@ -1254,18 +1400,25 @@ fn evaluate_factor_disciplines(
     let comp_checks = vec![
         RubricCriterionCheck {
             label: "Scalable Gross Margin Economics (>= 48%)".to_string(),
-            passed: !is_crypto && (gross_m >= 48.0 || is_fund),
-            detail: format!("Gross {:.1}%", gross_m),
+            passed: !is_crypto && (is_fund || gross_m_opt.map(|g| g >= 48.0).unwrap_or(false)),
+            detail: fmt_opt_pct(gross_m_opt, "Gross"),
         },
         RubricCriterionCheck {
             label: "Forward Multiple Compression (Fwd P/E <= Trailing P/E)".to_string(),
-            passed: fpe <= tpe || eg >= 10.0 || is_fund,
-            detail: format!("Fwd {:.1}x vs Trail {:.1}x", fpe, tpe),
+            passed: match (fpe_opt, tpe_opt) {
+                (Some(f), Some(t)) => f <= t,
+                _ => false,
+            } || eg >= 10.0
+                || is_fund,
+            detail: match (fpe_opt, tpe_opt) {
+                (Some(f), Some(t)) => format!("Fwd {:.1}x vs Trail {:.1}x", f, t),
+                _ => "P/E trajectory not reported".to_string(),
+            },
         },
         RubricCriterionCheck {
             label: "High Capital Efficiency (ROE >= 18%)".to_string(),
-            passed: !is_crypto && (roe >= 18.0 || is_fund),
-            detail: format!("ROE {:.1}%", roe),
+            passed: !is_crypto && (is_fund || roe_opt.map(|r| r >= 18.0).unwrap_or(false)),
+            detail: fmt_opt_pct(roe_opt, "ROE"),
         },
         RubricCriterionCheck {
             label: "Constructive Multi-Month Trend".to_string(),
@@ -1276,9 +1429,7 @@ fn evaluate_factor_disciplines(
     let comp_score = score_checks(&comp_checks);
 
     let beta_val = fund.beta.unwrap_or(1.0);
-    let div_y = fund
-        .dividend_yield_pct
-        .unwrap_or(if is_fund { 1.3 } else { 0.0 });
+    let div_y = fund.dividend_yield_pct.unwrap_or(0.0);
     let index_checks = vec![
         RubricCriterionCheck {
             label: "Multi-Holding Basket Diversification".to_string(),
@@ -1297,7 +1448,7 @@ fn evaluate_factor_disciplines(
         },
         RubricCriterionCheck {
             label: "Core Anchor Suitability".to_string(),
-            passed: is_fund || (ann_vol < 26.0 && roe >= 15.0),
+            passed: is_fund || (ann_vol < 26.0 && roe_opt.map(|r| r >= 15.0).unwrap_or(false)),
             detail: if is_fund {
                 "Core portfolio anchor".to_string()
             } else {
@@ -1307,31 +1458,33 @@ fn evaluate_factor_disciplines(
     ];
     let index_score = score_checks(&index_checks);
 
-    let earnings_yield = if fpe > 0.5 { 100.0 / fpe } else { 0.0 };
-    let ps_val = fund
-        .forward_price_to_sales
-        .or(fund.price_to_sales)
-        .unwrap_or(3.2);
+    let earnings_yield_opt = fpe_opt.filter(|&p| p > 0.5).map(|p| 100.0 / p);
+    let ps_opt = fund.forward_price_to_sales.or(fund.price_to_sales);
     let deep_val_checks = vec![
         RubricCriterionCheck {
             label: "Attractive Forward Earnings Yield (>= 5.0% / P/E <= 20x)".to_string(),
-            passed: !is_crypto && (fpe <= 20.0 || is_fund),
-            detail: format!("Fwd P/E {:.1}x ({:.1}% E/P)", fpe, earnings_yield),
+            passed: !is_crypto && (is_fund || fpe_opt.map(|p| p <= 20.0).unwrap_or(false)),
+            detail: match (fpe_opt, earnings_yield_opt) {
+                (Some(fp), Some(ey)) => format!("Fwd P/E {:.1}x ({:.1}% E/P)", fp, ey),
+                _ => "Fwd P/E not reported".to_string(),
+            },
         },
         RubricCriterionCheck {
             label: "Disciplined Revenue Multiple (Price/Sales <= 4.5x)".to_string(),
-            passed: !is_crypto && (ps_val <= 4.5 || is_fund),
-            detail: format!("P/S {:.2}x", ps_val),
+            passed: !is_crypto && (is_fund || ps_opt.map(|ps| ps <= 4.5).unwrap_or(false)),
+            detail: ps_opt
+                .map(|ps| format!("P/S {:.2}x", ps))
+                .unwrap_or_else(|| "P/S not reported".to_string()),
         },
         RubricCriterionCheck {
             label: "Prudent Leverage Floor (Debt/Equity <= 75%)".to_string(),
-            passed: !is_crypto && debt_eq <= 75.0,
-            detail: format!("Debt/Eq {:.1}%", debt_eq),
+            passed: !is_crypto && (is_fund || debt_eq_opt.map(|d| d <= 75.0).unwrap_or(false)),
+            detail: fmt_opt_pct(debt_eq_opt, "Debt/Eq"),
         },
         RubricCriterionCheck {
             label: "Positive Operating Cash Profitability (Net Margin > 6%)".to_string(),
-            passed: !is_crypto && (net_m > 6.0 || is_fund),
-            detail: format!("Net Margin {:.1}%", net_m),
+            passed: !is_crypto && (is_fund || net_m_opt.map(|m| m > 6.0).unwrap_or(false)),
+            detail: fmt_opt_pct(net_m_opt, "Net Margin"),
         },
     ];
     let deep_val_score = score_checks(&deep_val_checks);
@@ -1344,11 +1497,11 @@ fn evaluate_factor_disciplines(
         },
         RubricCriterionCheck {
             label: "Payout Backed by Durable Net Margin (>= 10% or Fund)".to_string(),
-            passed: !is_crypto && (net_m >= 10.0 || is_fund),
+            passed: !is_crypto && (is_fund || net_m_opt.map(|m| m >= 10.0).unwrap_or(false)),
             detail: if is_fund {
                 "Diversified income basket".to_string()
             } else {
-                format!("Net Margin {:.1}%", net_m)
+                fmt_opt_pct(net_m_opt, "Net Margin")
             },
         },
         RubricCriterionCheck {
@@ -1385,11 +1538,14 @@ fn evaluate_factor_disciplines(
         },
         RubricCriterionCheck {
             label: "Underlying Solvency Intact (ROE >= 10% or Fund/Major Spot)".to_string(),
-            passed: roe >= 10.0 || is_fund || is_crypto,
+            passed: roe_opt.map(|r| r >= 10.0).unwrap_or(false)
+                || net_m_opt.map(|m| m >= 8.0).unwrap_or(false)
+                || is_fund
+                || is_crypto,
             detail: if is_crypto {
                 "Liquid spot pair".to_string()
             } else {
-                format!("ROE {:.1}%", roe)
+                fmt_opt_pct(roe_opt, "ROE")
             },
         },
     ];
@@ -1428,8 +1584,10 @@ fn evaluate_factor_disciplines(
             conviction_score: moat_score,
             verdict: discipline_verdict(moat_score),
             commentary: format!(
-                "Evaluates {sym} on {:.1}% live ROE and {:.1}% net margin against a {:.1}x forward multiple.",
-                roe, net_m, fpe
+                "Evaluates {sym} on {} and {} against {}.",
+                fmt_opt_pct(roe_opt, "ROE"),
+                fmt_opt_pct(net_m_opt, "net margin"),
+                fmt_opt_mult(fpe_opt, "forward P/E")
             ),
             checks: moat_checks,
         },
@@ -1441,8 +1599,13 @@ fn evaluate_factor_disciplines(
             conviction_score: deep_val_score,
             verdict: discipline_verdict(deep_val_score),
             commentary: format!(
-                "Measures {sym}'s {:.1}% implied forward earnings yield ({:.1}x P/E) and {:.2}x sales multiple.",
-                earnings_yield, fpe, ps_val
+                "Measures {sym}'s {} and {}.",
+                earnings_yield_opt
+                    .map(|ey| format!("{ey:.1}% implied forward earnings yield"))
+                    .unwrap_or_else(|| "reported valuation floor".to_string()),
+                ps_opt
+                    .map(|ps| format!("{ps:.2}x sales multiple"))
+                    .unwrap_or_else(|| "balance-sheet margin of safety".to_string())
             ),
             checks: deep_val_checks,
         },
@@ -1454,8 +1617,12 @@ fn evaluate_factor_disciplines(
             conviction_score: garp_score,
             verdict: discipline_verdict(garp_score),
             commentary: format!(
-                "Compares {sym}'s {:+.1}% live earnings growth estimate to its {:.1}x multiple (PEG {:.2}x).",
-                eg, fpe, effective_peg
+                "Compares {sym}'s {:+.1}% growth trajectory against {} ({}).",
+                eg,
+                fmt_opt_mult(fpe_opt, "P/E"),
+                effective_peg_opt
+                    .map(|p| format!("PEG {p:.2}x"))
+                    .unwrap_or_else(|| "PEG unrated".to_string())
             ),
             checks: garp_checks,
         },
@@ -1480,8 +1647,10 @@ fn evaluate_factor_disciplines(
             conviction_score: roc_score,
             verdict: discipline_verdict(roc_score),
             commentary: format!(
-                "Measures {sym}'s 20D velocity ({:+.1}%) vs. 60D baseline ({:+.1}%) alongside {:.1}% gross margin leverage.",
-                ret_20d, ret_60d, gross_m
+                "Measures {sym}'s 20D velocity ({:+.1}%) vs. 60D baseline ({:+.1}%) alongside {}.",
+                ret_20d,
+                ret_60d,
+                fmt_opt_pct(gross_m_opt, "gross margin")
             ),
             checks: roc_checks,
         },
@@ -1493,8 +1662,10 @@ fn evaluate_factor_disciplines(
             conviction_score: comp_score,
             verdict: discipline_verdict(comp_score),
             commentary: format!(
-                "Weighs {sym}'s {:.1}% gross margin economics and forward multiple compression ({:.1}x vs {:.1}x).",
-                gross_m, fpe, tpe
+                "Weighs {sym}'s {} and forward multiple compression ({} vs {}).",
+                fmt_opt_pct(gross_m_opt, "gross margin"),
+                fmt_opt_mult(fpe_opt, "Fwd"),
+                fmt_opt_mult(tpe_opt, "Trail")
             ),
             checks: comp_checks,
         },
@@ -1609,73 +1780,141 @@ fn score_news_catalysts(articles: &[NewsArticleInput]) -> (Vec<ScoredNewsItem>, 
         "beats",
         "surge",
         "surges",
+        "surged",
         "upgrade",
         "upgrades",
+        "upgraded",
         "buy",
+        "buyback",
+        "repurchase",
         "bull",
+        "bullish",
         "record",
         "growth",
         "profit",
+        "profitable",
         "partnership",
         "launch",
+        "launches",
         "dividend",
         "outperform",
         "rally",
-        "cheap",
-        "buying",
+        "rallies",
         "strong",
         "approval",
+        "approved",
         "raises",
         "raised",
         "accelerate",
+        "accelerates",
         "breakthrough",
+        "expansion",
     ];
     let neg_words = [
         "miss",
         "misses",
+        "missed",
         "downgrade",
         "downgrades",
+        "downgraded",
         "probe",
         "charges",
         "fraud",
         "lawsuit",
         "plunge",
+        "plunges",
         "plunged",
         "cut",
         "cuts",
         "lowered",
         "scrutiny",
         "warning",
+        "warns",
         "weak",
         "loss",
+        "losses",
         "investigation",
         "ban",
+        "bans",
+        "banned",
         "tariff",
+        "tariffs",
         "recall",
-        "debt",
-        "risk",
+        "recalls",
+        "default",
+        "bankruptcy",
         "selloff",
+        "slump",
+    ];
+    let negations = [
+        "not",
+        "no",
+        "never",
+        "without",
+        "avoids",
+        "avoided",
+        "dismissed",
+        "dropped",
+        "settled",
+        "clears",
+        "cleared",
     ];
 
     let mut out = Vec::with_capacity(articles.len());
     let mut sum_score = 0.0;
 
     for a in articles.iter().take(10) {
-        let text = format!("{} {}", a.title, a.summary).to_lowercase();
-        let mut p_hits = 0_i32;
-        let mut n_hits = 0_i32;
-        for w in &pos_words {
-            if text.contains(w) {
-                p_hits += 1;
+        let lower_full = format!("{} {}", a.title, a.summary).to_lowercase();
+        let tokens: Vec<&str> = lower_full
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|t| !t.is_empty())
+            .collect();
+
+        let mut net_pts = 0.0_f64;
+
+        // Compound financial phrase overrides before single-token scan
+        for pair in tokens.windows(2) {
+            match (pair[0], pair[1]) {
+                (
+                    "cost" | "costs" | "debt" | "expense",
+                    "cut" | "cuts" | "reduction" | "paydown",
+                )
+                | ("cut" | "cuts" | "reduces" | "reduced", "debt" | "costs" | "losses")
+                | (
+                    "lawsuit" | "probe" | "charges" | "investigation",
+                    "dismissed" | "dropped" | "settled" | "cleared",
+                )
+                | ("rate", "cut" | "cuts") => {
+                    net_pts += 1.8;
+                }
+                (
+                    "guidance" | "forecast" | "outlook" | "dividend",
+                    "cut" | "cuts" | "lowered" | "slashed",
+                ) => {
+                    net_pts -= 1.2;
+                }
+                _ => {}
             }
         }
-        for w in &neg_words {
-            if text.contains(w) {
-                n_hits += 1;
+
+        for (idx, &tok) in tokens.iter().enumerate() {
+            let win_start = idx.saturating_sub(3);
+            let has_negation = tokens[win_start..idx]
+                .iter()
+                .any(|prev| negations.contains(prev))
+                || tokens
+                    .get(idx + 1)
+                    .map(|next| matches!(*next, "dismissed" | "dropped" | "settled" | "cleared"))
+                    .unwrap_or(false);
+
+            if pos_words.contains(&tok) {
+                net_pts += if has_negation { -0.8 } else { 1.0 };
+            } else if neg_words.contains(&tok) {
+                net_pts += if has_negation { 0.5 } else { -1.0 };
             }
         }
-        let raw = (p_hits - n_hits) as f64;
-        let s = (raw * 0.35).clamp(-1.0, 1.0);
+
+        let s = (net_pts * 0.35).clamp(-1.0, 1.0);
         let label = if s >= 0.25 {
             "Bullish Catalyst"
         } else if s <= -0.25 {
@@ -2036,6 +2275,25 @@ fn build_technical_structure_and_zones(
             .max(last_price * 0.82)
             .max(0.01),
     );
+    let safe_px = last_price.max(1e-9);
+    let risk_to_stop_pct = round2((((last_price - protective_stop) / safe_px) * 100.0).max(0.15));
+    let upside_to_resistance_pct =
+        round2((((resistance_level - last_price) / safe_px) * 100.0).max(0.0));
+    let upside_to_major_pct =
+        round2((((major_resistance_level - last_price) / safe_px) * 100.0).max(0.0));
+    let reward_target_pct = if upside_to_resistance_pct >= 1.2 {
+        upside_to_resistance_pct
+    } else {
+        upside_to_major_pct.max(upside_to_resistance_pct)
+    };
+    let reward_risk_ratio =
+        round2((reward_target_pct / risk_to_stop_pct.max(0.25)).clamp(0.0, 25.0));
+    let drawdown_from_52w_high_pct = if high_52w > 1e-9 {
+        round2((((high_52w - last_price) / high_52w) * 100.0).max(0.0))
+    } else {
+        0.0
+    };
+    let recovery_to_52w_high_pct = round2((((high_52w - last_price) / safe_px) * 100.0).max(0.0));
 
     // 1. Volume Signal Card
     let vol_signal = if avg_vol_20 <= 1.0 && last_vol <= 0.0 {
@@ -2314,6 +2572,12 @@ fn build_technical_structure_and_zones(
         resistance_level,
         major_resistance_level,
         protective_stop,
+        risk_to_stop_pct,
+        upside_to_resistance_pct,
+        upside_to_major_pct,
+        reward_risk_ratio,
+        drawdown_from_52w_high_pct,
+        recovery_to_52w_high_pct,
     };
 
     let guide = TechnicalStructureGuide {
@@ -2398,6 +2662,9 @@ mod tests {
             bo_dossier.technical_guide.sr_status_code,
             "PRIOR_RESISTANCE_BROKEN"
         );
+        assert!(dossier.price_zones.risk_to_stop_pct > 0.0);
+        assert!(dossier.price_zones.reward_risk_ratio >= 0.0);
+        assert!(dossier.fundamental_coverage_pct > 70.0);
         assert!(bo_dossier.technical_guide.broken_level.is_some());
 
         // Verify support breakdown detection when final bar drops below prior 60D low
@@ -2419,6 +2686,24 @@ mod tests {
             "PRIOR_SUPPORT_BROKEN"
         );
         assert!(bd_dossier.technical_guide.broken_level.is_some());
+    }
+
+    #[test]
+    fn test_word_boundary_and_negation_news_scoring() {
+        let articles = vec![NewsArticleInput {
+            title: "Bank executes cost cuts and debt reduction as lawsuit dismissed".to_string(),
+            summary: "Bancorp avoids default and raises dividend.".to_string(),
+            source: "UnitTest".to_string(),
+            published_at: "2026-12-29".to_string(),
+            url: "https://example.org".to_string(),
+        }];
+        let (items, avg, label) = score_news_catalysts(&articles);
+        assert_eq!(items.len(), 1);
+        assert!(
+            avg > 0.20,
+            "Expected positive score despite 'bank'/'cuts'/'debt'/'lawsuit', got {avg}"
+        );
+        assert_eq!(label, "Positive Catalyst Tape");
     }
 
     #[test]

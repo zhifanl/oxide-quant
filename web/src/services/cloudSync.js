@@ -284,6 +284,13 @@ export function initSupabaseClient(onNavigate) {
     renderAuthHeaderBadge();
     notifyStore("auth");
 
+    if (event === "PASSWORD_RECOVERY") {
+      state.passwordRecoveryActive = true;
+      showToast("Password recovery link verified — set your new password below");
+      if (onNavigate) await onNavigate("auth");
+      return;
+    }
+
     if (state.user && state.user.id !== prevUserId) {
       if (
         (window.location.hash || "").includes("access_token=") ||

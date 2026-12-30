@@ -1,4 +1,5 @@
 mod assets;
+mod gemini_ai;
 mod market_provider;
 mod middleware;
 mod sec_edgar;
@@ -18,6 +19,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use gemini_ai::{api_ai_insight, api_ai_models, api_ai_status};
 use market_provider::{
     fetch_fundamental_snapshot, fetch_live_universe, fetch_ticker_news, load_market_candles,
 };
@@ -26,8 +28,8 @@ use oxide_core::{
     backtest::{compare_all_strategies, run_backtest},
     catalog::{default_catalog, infer_sector_for_symbol},
     investor_hub::{
-        build_investor_dossier_with_source, evaluate_portfolio_disciplines, InvestorDossierReport,
-        PortfolioDisciplineVerdict,
+        build_investor_dossier_with_source, evaluate_portfolio_disciplines_with_context,
+        InvestorDossierReport, PortfolioDisciplineVerdict, PortfolioFundamentalContext,
     },
     optimizer::{
         run_walk_forward_optimization, OptimizationObjective, WalkForwardOptimizationReport,
@@ -201,6 +203,14 @@ struct PortfolioDisciplinesRequest {
     portfolio_sharpe: f64,
     #[serde(default)]
     diversification_benefit_pct: f64,
+    #[serde(default)]
+    weighted_forward_pe: Option<f64>,
+    #[serde(default)]
+    weighted_roe_pct: Option<f64>,
+    #[serde(default)]
+    weighted_dividend_yield_pct: Option<f64>,
+    #[serde(default)]
+    portfolio_return_pct: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -263,7 +273,7 @@ async fn main() {
         )
         .init();
 
-    tracing::info!("Running 12-point quantitative engine validation audit...");
+    tracing::info!("Running 16-point quantitative engine validation audit...");
     let audit = run_engine_validation_suite();
     tracing::info!(
         "Engine audit passed: {}/{} mathematical & execution checks",
@@ -319,6 +329,9 @@ async fn main() {
         .route("/api/health", get(api_health))
         .route("/api/metrics", get(api_metrics))
         .route("/api/intel", get(api_intel))
+        .route("/api/ai/status", get(api_ai_status))
+        .route("/api/ai/models", get(api_ai_models))
+        .route("/api/ai/insight", post(api_ai_insight))
         .route("/api/turnstile/verify", post(api_turnstile_verify))
         .route("/api/catalog", get(api_catalog))
         .route(
@@ -349,6 +362,7 @@ async fn main() {
                     axum::http::header::CONTENT_TYPE,
                     axum::http::header::AUTHORIZATION,
                     axum::http::HeaderName::from_static("x-oxide-desk"),
+                    axum::http::HeaderName::from_static("x-oxide-ai-key"),
                     axum::http::HeaderName::from_static("x-turnstile-token"),
                 ])
                 .allow_origin(AllowOrigin::predicate(|origin: &HeaderValue, _| {
@@ -633,11 +647,18 @@ async fn api_catalog(State(state): State<AppState>) -> Json<CatalogResponse> {
 async fn api_portfolio_disciplines(
     Json(req): Json<PortfolioDisciplinesRequest>,
 ) -> Json<Vec<PortfolioDisciplineVerdict>> {
-    Json(evaluate_portfolio_disciplines(
+    let ctx = PortfolioFundamentalContext {
+        weighted_forward_pe: req.weighted_forward_pe,
+        weighted_roe_pct: req.weighted_roe_pct,
+        weighted_dividend_yield_pct: req.weighted_dividend_yield_pct,
+        portfolio_return_pct: req.portfolio_return_pct,
+    };
+    Json(evaluate_portfolio_disciplines_with_context(
         &req.symbols,
         req.portfolio_vol_pct,
         req.portfolio_sharpe,
         req.diversification_benefit_pct,
+        &ctx,
     ))
 }
 
@@ -857,6 +878,8 @@ async fn api_portfolio(
         .collect();
 
     let limit = req.limit.clamp(120, 750);
+    let fund_fut =
+        market_provider::fetch_batch_fundamental_snapshots(&state.http_client, &unique_syms);
     let mut set = JoinSet::new();
     for sym in unique_syms.clone() {
         let client = state.http_client.clone();
@@ -870,6 +893,7 @@ async fn api_portfolio(
     while let Some(Ok(ds)) = set.join_next().await {
         by_sym.insert(ds.symbol.to_uppercase(), ds);
     }
+    let mut batch_funds = fund_fut.await;
 
     let mut assets = Vec::with_capacity(unique_syms.len());
     for sym in unique_syms {
@@ -880,21 +904,33 @@ async fn api_portfolio(
                 name: meta.map(|m| m.name.clone()),
                 universe: meta.map(|m| m.universe.clone()),
                 issuer_or_industry: meta.map(|m| m.issuer_or_industry.clone()),
-                fundamentals: None,
+                fundamentals: batch_funds.remove(&sym),
                 candles: ds.candles,
             });
         }
     }
 
-    match run_multi_asset_portfolio_with_options(
-        &assets,
-        req.allocation_mode,
-        req.rebalance_cadence,
-        req.custom_weights.as_ref(),
-        req.strategy_id,
-        &req.params,
-        &req.risk,
-    ) {
+    let allocation_mode = req.allocation_mode;
+    let rebalance_cadence = req.rebalance_cadence;
+    let custom_weights = req.custom_weights;
+    let strategy_id = req.strategy_id;
+    let params = req.params;
+    let risk = req.risk;
+    let res = tokio::task::spawn_blocking(move || {
+        run_multi_asset_portfolio_with_options(
+            &assets,
+            allocation_mode,
+            rebalance_cadence,
+            custom_weights.as_ref(),
+            strategy_id,
+            &params,
+            &risk,
+        )
+    })
+    .await
+    .map_err(|_| internal_task_error("portfolio"))?;
+
+    match res {
         Ok(rep) => Ok(Json(rep)),
         Err(e) => Err((
             StatusCode::BAD_REQUEST,
@@ -933,12 +969,15 @@ async fn api_screener(
 
     let fund_fut = market_provider::fetch_batch_fundamental_snapshots(&state.http_client, &syms);
 
+    let sem = Arc::new(tokio::sync::Semaphore::new(12));
     let mut set = JoinSet::new();
     for sym_ref in &syms {
         let sym = sym_ref.clone();
         let client = state.http_client.clone();
         let td_key = req.twelve_data_key.clone();
+        let sem_cl = Arc::clone(&sem);
         set.spawn(async move {
+            let _permit = sem_cl.acquire_owned().await;
             load_market_candles(&client, &sym, "1d", 160, None, td_key.as_deref()).await
         });
     }

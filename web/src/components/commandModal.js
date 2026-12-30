@@ -1,7 +1,11 @@
 import { searchLiveSymbols } from "../services/liveIntel.js";
-import { state, subscribeStore } from "../store.js";
-import { $, escapeHtml } from "../utils/format.js";
+import { saveJsonStorage, state, subscribeStore } from "../store.js";
+import { $, escapeHtml, showToast } from "../utils/format.js";
 import { addSymbolToPortfolio, selectPrimarySymbol, toggleWatchlistPin } from "./shell.js";
+
+let lastFocusedTrigger = null;
+let kbIndex = 0;
+let lastFilteredItems = [];
 
 function extractDynamicSponsorKey(inst) {
   if (inst.sector !== "mutual_fund" && inst.sector !== "passive_etf") return null;
@@ -11,7 +15,11 @@ function extractDynamicSponsorKey(inst) {
 }
 
 export function openCommandModal(target = "primary") {
+  if (document.activeElement instanceof HTMLElement && !$("command-modal")?.contains(document.activeElement)) {
+    lastFocusedTrigger = document.activeElement;
+  }
   state.commandTarget = target;
+  kbIndex = 0;
   if ($("cmd-target-label")) {
     $("cmd-target-label").textContent =
       target === "portfolio" ? "Add to Portfolio Basket" : "Research Live Security";
@@ -26,9 +34,15 @@ export function openCommandModal(target = "primary") {
 
 export function closeCommandModal() {
   const modal = $("command-modal");
-  if (!modal) return;
+  if (!modal || !modal.classList.contains("open")) return;
   modal.classList.remove("open");
   modal.setAttribute("aria-hidden", "true");
+  if (lastFocusedTrigger && typeof lastFocusedTrigger.focus === "function") {
+    try {
+      lastFocusedTrigger.focus();
+    } catch (_) {}
+  }
+  lastFocusedTrigger = null;
 }
 
 function scheduleRemoteSymbolSearch(rawQuery) {
@@ -146,10 +160,62 @@ export function renderCommandResults() {
     }
   }
 
+  const recentStrip = $("cmd-recent-strip");
+  if (recentStrip) {
+    const recents = Array.isArray(state.recentSymbols) ? state.recentSymbols : [];
+    if (!q && recents.length > 0) {
+      recentStrip.hidden = false;
+      recentStrip.innerHTML = `<span class="subfilter-label">Recently Viewed:</span>`;
+      for (const sym of recents) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = `sub-chip ${sym === state.symbol ? "active" : ""}`;
+        chip.textContent = sym;
+        chip.addEventListener("click", async (ev) => {
+          closeCommandModal();
+          if (ev.shiftKey || state.commandTarget === "portfolio") {
+            addSymbolToPortfolio(sym);
+            showToast(`${sym} added to Portfolio Studio basket`);
+          } else {
+            await selectPrimarySymbol(sym);
+          }
+        });
+        recentStrip.appendChild(chip);
+      }
+      const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "sub-chip";
+      clearBtn.style.marginLeft = "auto";
+      clearBtn.textContent = "Clear";
+      clearBtn.addEventListener("click", () => {
+        state.recentSymbols = [];
+        saveJsonStorage("oxide_recent_symbols_v1", []);
+        renderCommandResults();
+      });
+      recentStrip.appendChild(clearBtn);
+    } else {
+      recentStrip.hidden = true;
+      recentStrip.innerHTML = "";
+    }
+  }
+
   const filtered =
     state.cmdLiveSponsorFilter === "ALL"
       ? baseFiltered
       : baseFiltered.filter((inst) => extractDynamicSponsorKey(inst) === state.cmdLiveSponsorFilter);
+
+  // Rank exact/prefix ticker matches ahead of substring matches when typing
+  if (q) {
+    const qUp = q.toUpperCase();
+    filtered.sort((a, b) => {
+      const aExact = a.symbol === qUp ? 0 : a.symbol.startsWith(qUp) ? 1 : 2;
+      const bExact = b.symbol === qUp ? 0 : b.symbol.startsWith(qUp) ? 1 : 2;
+      return aExact - bExact;
+    });
+  }
+
+  lastFilteredItems = filtered;
+  if (kbIndex >= filtered.length) kbIndex = Math.max(0, filtered.length - 1);
 
   const secTotal = state.liveUniverse?.total_sec_equities_indexed || poolMap.size;
   if ($("cmd-results-count")) {
@@ -164,13 +230,13 @@ export function renderCommandResults() {
         ? "Querying live SEC EDGAR & exchange symbology..."
         : `No live matches for "${escapeHtml(
             state.cmdSearchQuery
-          )}". Click "Load Typed Symbol" below to query any US equity, mutual fund, ETF, or crypto pair directly.`
+          )}". Press Enter or click "Load Typed Symbol" below to query any US equity, mutual fund, ETF, or crypto pair directly.`
     }</div>`;
     return;
   }
 
   const frag = document.createDocumentFragment();
-  for (const inst of filtered) {
+  filtered.forEach((inst, idx) => {
     const pinned = state.watchlist.includes(inst.symbol);
     const isSelected =
       state.commandTarget === "primary"
@@ -178,7 +244,8 @@ export function renderCommandResults() {
         : state.portfolioSymbols.includes(inst.symbol);
 
     const row = document.createElement("div");
-    row.className = `cmd-row ${isSelected ? "selected" : ""}`;
+    row.className = `cmd-row ${isSelected ? "selected" : ""} ${idx === kbIndex ? "kb-active" : ""}`;
+    row.dataset.cmdIdx = String(idx);
     row.innerHTML = `
       <button type="button" class="pin-btn ${pinned ? "pinned" : ""}" title="${
       pinned ? "Unpin from Watchlist" : "Pin to Watchlist"
@@ -198,17 +265,25 @@ export function renderCommandResults() {
       toggleWatchlistPin(inst.symbol);
     });
 
-    row.addEventListener("click", async () => {
+    row.addEventListener("mouseenter", () => {
+      if (kbIndex === idx) return;
+      kbIndex = idx;
+      listEl.querySelectorAll(".cmd-row.kb-active").forEach((el) => el.classList.remove("kb-active"));
+      row.classList.add("kb-active");
+    });
+
+    row.addEventListener("click", async (ev) => {
       closeCommandModal();
-      if (state.commandTarget === "portfolio") {
+      if (ev.shiftKey || state.commandTarget === "portfolio") {
         addSymbolToPortfolio(inst.symbol);
+        showToast(`${inst.symbol} added to Portfolio Studio basket`);
       } else {
         await selectPrimarySymbol(inst.symbol);
       }
     });
 
     frag.appendChild(row);
-  }
+  });
 
   listEl.innerHTML = "";
   listEl.appendChild(frag);
@@ -232,16 +307,45 @@ export function initCommandModal() {
 
   $("cmd-search-input")?.addEventListener("input", (e) => {
     state.cmdSearchQuery = e.target.value;
+    kbIndex = 0;
     scheduleRemoteSymbolSearch(state.cmdSearchQuery);
   });
 
   $("cmd-search-input")?.addEventListener("keydown", async (e) => {
+    const listEl = $("cmd-results-list");
+    if (e.key === "ArrowDown" && lastFilteredItems.length > 0) {
+      e.preventDefault();
+      kbIndex = (kbIndex + 1) % lastFilteredItems.length;
+      listEl?.querySelectorAll(".cmd-row").forEach((el, i) => {
+        const active = i === kbIndex;
+        el.classList.toggle("kb-active", active);
+        if (active) el.scrollIntoView({ block: "nearest" });
+      });
+      return;
+    }
+    if (e.key === "ArrowUp" && lastFilteredItems.length > 0) {
+      e.preventDefault();
+      kbIndex = (kbIndex - 1 + lastFilteredItems.length) % lastFilteredItems.length;
+      listEl?.querySelectorAll(".cmd-row").forEach((el, i) => {
+        const active = i === kbIndex;
+        el.classList.toggle("kb-active", active);
+        if (active) el.scrollIntoView({ block: "nearest" });
+      });
+      return;
+    }
     if (e.key === "Enter") {
+      e.preventDefault();
+      const highlighted = lastFilteredItems[kbIndex]?.symbol;
       const typed = state.cmdSearchQuery.trim().toUpperCase();
-      if (!typed) return;
+      const chosen = highlighted || typed;
+      if (!chosen) return;
       closeCommandModal();
-      if (state.commandTarget === "portfolio") addSymbolToPortfolio(typed);
-      else await selectPrimarySymbol(typed);
+      if (e.shiftKey || state.commandTarget === "portfolio") {
+        addSymbolToPortfolio(chosen);
+        showToast(`${chosen} added to Portfolio Studio basket`);
+      } else {
+        await selectPrimarySymbol(chosen);
+      }
     }
   });
 

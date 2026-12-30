@@ -251,6 +251,7 @@ async function main() {
   for (const modName of [
     "worker.mjs",
     "brokerDO.mjs",
+    "geminiAi.mjs",
     "marketData.mjs",
     "secEdgar.mjs",
     "wasmEngine.mjs",

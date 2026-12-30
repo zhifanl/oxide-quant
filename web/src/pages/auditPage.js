@@ -1,15 +1,45 @@
 import { executeValidationAudit } from "../services/engine.js";
 import { state, subscribeStore } from "../store.js";
-import { $, escapeHtml, showToast } from "../utils/format.js";
+import { $, downloadFile, escapeHtml, fmtIsoDate, showToast } from "../utils/format.js";
 
 export function createPageController() {
   let unsubStore = null;
+  let activeCategory = "ALL";
 
   function renderAudit() {
     const rep = state.validationReport;
     if (!rep || !$("audit-tbody")) return;
     $("audit-summary-heading").textContent = `Industry-Standard Invariant Verification — ${rep.passed_count}/${rep.total_checks} Passed`;
-    $("audit-tbody").innerHTML = (rep.checks || [])
+    if ($("audit-hero-desc")) {
+      $("audit-hero-desc").textContent = `Executes ${rep.total_checks} mathematical, fractal time-series, Anis-Lloyd Hurst, Ledoit-Wolf/HRP covariance, risk-free cash-sweep conservation, purged walk-forward, and market-microstructure invariants directly inside the active Rust engine.`;
+    }
+
+    const cats = Array.from(new Set((rep.checks || []).map((c) => c.category)));
+    const catWrap = $("audit-category-pills");
+    if (catWrap) {
+      catWrap.innerHTML = ["ALL", ...cats]
+        .map(
+          (cat) =>
+            `<button type="button" class="filter-pill ${
+              activeCategory === cat ? "active" : ""
+            }" data-acat="${escapeHtml(cat)}">${
+              cat === "ALL" ? `All Domains (${rep.total_checks})` : escapeHtml(cat)
+            }</button>`
+        )
+        .join("");
+      catWrap.querySelectorAll("[data-acat]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          activeCategory = btn.dataset.acat;
+          renderAudit();
+        });
+      });
+    }
+
+    const visibleChecks = (rep.checks || []).filter(
+      (c) => activeCategory === "ALL" || c.category === activeCategory
+    );
+
+    $("audit-tbody").innerHTML = visibleChecks
       .map(
         (c) => `
         <tr>
@@ -27,23 +57,31 @@ export function createPageController() {
 
   return {
     async mount(outlet) {
+      const totalCnt = state.validationReport?.total_checks || 16;
       outlet.innerHTML = `
         <section class="route-view active">
           <div class="section-hero">
             <div>
               <div class="route-breadcrumb">PURE QUANT LAB / ENGINE AUDIT</div>
               <h2>Automated Quantitative Engine Invariant Audit</h2>
-              <p>Executes 12 mathematical, fractal time-series, risk-coherence, accounting, and market-microstructure invariants directly inside the active Rust engine to verify institutional backtesting integrity.</p>
+              <p id="audit-hero-desc">Executes ${totalCnt} mathematical, fractal time-series, risk-coherence, accounting, and market-microstructure invariants directly inside the active Rust engine to verify institutional backtesting integrity.</p>
             </div>
-            <button type="button" class="btn-primary" id="btn-rerun-audit">
-              <svg class="icon-15"><use href="#ic-shield"></use></svg>
-              <span>Run Live Invariant Audit</span>
-            </button>
+            <div class="hero-actions">
+              <button type="button" class="btn-outline" id="btn-export-audit-json">
+                <svg class="icon-14"><use href="#ic-download"></use></svg>
+                <span>Export Audit Certificate</span>
+              </button>
+              <button type="button" class="btn-primary" id="btn-rerun-audit">
+                <svg class="icon-15"><use href="#ic-shield"></use></svg>
+                <span>Run Live Invariant Audit</span>
+              </button>
+            </div>
           </div>
 
           <div class="surface-card">
-            <div class="card-header">
+            <div class="card-header" style="flex-wrap:wrap;gap:10px;">
               <h2 class="card-title" id="audit-summary-heading">Industry-Standard Invariant Verification</h2>
+              <div class="cmd-filter-bar" id="audit-category-pills" style="padding:0;border:none;background:transparent;flex-wrap:wrap;overflow:visible;"></div>
             </div>
             <div class="table-scroll" style="max-height:none;">
               <table class="quant-table">
@@ -62,6 +100,22 @@ export function createPageController() {
           </div>
         </section>
       `;
+
+      $("btn-export-audit-json").addEventListener("click", () => {
+        if (!state.validationReport) return;
+        downloadFile(
+          `oxidequant_invariant_audit_${fmtIsoDate(Math.floor(Date.now() / 1000))}.json`,
+          "application/json",
+          JSON.stringify(
+            {
+              certified_at: new Date().toISOString(),
+              ...state.validationReport,
+            },
+            null,
+            2
+          )
+        );
+      });
 
       $("btn-rerun-audit").addEventListener("click", async () => {
         $("btn-rerun-audit").disabled = true;

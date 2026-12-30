@@ -1,7 +1,7 @@
 import { APP_BASE, notifyStore, state } from "./store.js";
 import { $ } from "./utils/format.js";
 
-const ASSET_VER = "?v=4.7.0";
+const ASSET_VER = "?v=5.0.0";
 
 const ROUTE_TABLE = {
   investor: {
@@ -59,7 +59,7 @@ const ROUTE_TABLE = {
     loader: () => import(`./pages/workspacePage.js${ASSET_VER}`),
   },
   audit: {
-    title: "12-Check Quantitative Invariant Audit",
+    title: "16-Check Quantitative Invariant Audit",
     allowedModes: ["quant"],
     hasSymbolParam: false,
     loader: () => import(`./pages/auditPage.js${ASSET_VER}`),

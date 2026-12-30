@@ -54,10 +54,12 @@ export const SIZING_LABELS = {
 export const ALLOC_LABELS = {
   max_sharpe: "Markowitz Max-Sharpe",
   min_variance: "Global Min-Variance",
+  hierarchical_risk_parity: "Hierarchical Risk Parity (HRP)",
   inverse_volatility: "Inverse-Vol Risk Parity",
   inverse_cvar: "Tail-Risk 95% CVaR Parity",
   momentum_tilted: "Momentum Risk Parity",
   equal_weight: "Equal Weight (1/N)",
+  custom_weights: "Custom Target Weights",
   strategy_overlay: "Strategy Sleeve Overlay",
 };
 
@@ -124,6 +126,8 @@ export const state = {
   wasmCandleCache: new Map(),
   wasmFundCache: new Map(),
   wasmNewsCache: new Map(),
+  companyFilingsCache: new Map(),
+  peerBenchmarksCache: new Map(),
   wasmLiveLoopTimer: null,
   serverPollTimer: null,
 
@@ -233,6 +237,7 @@ export const state = {
   portfolioDisciplineVerdicts: null,
 
   watchlist: Array.isArray(savedWatchlist) ? savedWatchlist : [],
+  recentSymbols: loadJsonStorage("oxide_recent_symbols_v1", []),
   activeWatchlistName: "LIVE WATCHLIST",
 
   visiblePanels: {
@@ -268,7 +273,9 @@ export const state = {
   portfolioSymbols: [],
   portfolioMode: "inverse_volatility",
   portfolioCadence: "monthly",
+  portfolioCustomWeights: loadJsonStorage("oxide_custom_weights_v1", {}),
   portfolioReport: null,
+  investorFilingsFilter: "ALL",
 
   optimizerObjective: "sharpe_ratio",
   optimizerReport: null,

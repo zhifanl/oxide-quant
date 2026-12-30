@@ -69,62 +69,112 @@ pub fn run_walk_forward_optimization(
         };
     }
     let split_idx = (((n as f64) * 0.70).round() as usize).clamp(40, n.saturating_sub(20).max(40));
+    let embargo_bars = 3.min(n / 25);
     let is_candles = &candles[..split_idx.min(n)];
-    let oos_start_idx = if split_idx < n { split_idx } else { 0 };
+    let oos_start_idx = if split_idx + embargo_bars < n {
+        split_idx + embargo_bars
+    } else if split_idx < n {
+        split_idx
+    } else {
+        0
+    };
 
-    let fast_grid = [12_usize, 20, 30];
-    let slow_grid = [40_usize, 60, 90];
     let stop_grid = [2.0_f64, 2.8, 3.5];
-    let rsi_os_grid = [30.0_f64, 36.0];
+    let mut candidate_configs: Vec<(StrategyParameters, f64)> = Vec::with_capacity(54);
 
-    let mut evaluated = 0_usize;
-    let mut scored = Vec::with_capacity(54);
-
-    for &fast_p in &fast_grid {
-        for &slow_p in &slow_grid {
-            if slow_p <= fast_p + 8 {
-                continue;
-            }
-            for &stop_m in &stop_grid {
-                for &rsi_os in &rsi_os_grid {
-                    evaluated += 1;
-                    let mut p = base_params.clone();
-                    p.fast_ema_period = fast_p;
-                    p.slow_ema_period = slow_p;
-                    p.donchian_period = fast_p;
-                    p.rsi_oversold = rsi_os;
-
-                    let mut r = base_risk.clone();
-                    r.atr_stop_multiplier = stop_m;
-
-                    let is_m = run_backtest_core_only(symbol, is_candles, strategy_id, &p, &r);
-                    if is_m.total_trades < min_in_sample_trades {
-                        continue;
-                    }
-
-                    let score = match objective {
-                        OptimizationObjective::SharpeRatio => is_m.sharpe_ratio,
-                        OptimizationObjective::CalmarRatio => is_m.calmar_ratio,
-                        OptimizationObjective::SortinoRatio => is_m.sortino_ratio,
-                        OptimizationObjective::OmegaRatio => is_m.omega_ratio,
-                        OptimizationObjective::DeflatedSharpe => {
-                            let non_ann_sr =
-                                is_m.sharpe_ratio / infer_bars_per_year(symbol, candles).sqrt();
-                            let (_, dsr_k) = compute_psr_and_dsr(
-                                non_ann_sr,
-                                is_candles.len().saturating_sub(1),
-                                is_m.return_skewness,
-                                is_m.excess_kurtosis,
-                                54,
-                            );
-                            dsr_k / 10.0
+    match strategy_id {
+        StrategyId::BbRsiReversion | StrategyId::VwapInstitutional => {
+            let bb_periods = [14_usize, 20, 28];
+            let bb_stds = [1.75_f64, 2.0, 2.35];
+            let rsi_os_grid = [30.0_f64, 36.0];
+            for &bb_p in &bb_periods {
+                for &bb_sd in &bb_stds {
+                    for &stop_m in &stop_grid {
+                        for &rsi_os in &rsi_os_grid {
+                            let mut p = base_params.clone();
+                            p.bollinger_period = bb_p;
+                            p.bollinger_std_dev = bb_sd;
+                            p.rsi_oversold = rsi_os;
+                            candidate_configs.push((p, stop_m));
                         }
-                    };
-
-                    scored.push((score, p, stop_m, is_m));
+                    }
                 }
             }
         }
+        StrategyId::DonchianTurtle => {
+            let dc_periods = [14_usize, 20, 32];
+            let macro_periods = [80_usize, 120, 160];
+            let adx_grid = [20.0_f64, 25.0];
+            for &dc_p in &dc_periods {
+                for &mac_p in &macro_periods {
+                    for &stop_m in &stop_grid {
+                        for &adx_th in &adx_grid {
+                            let mut p = base_params.clone();
+                            p.donchian_period = dc_p;
+                            p.macro_sma_period = mac_p;
+                            p.adx_trend_threshold = adx_th;
+                            candidate_configs.push((p, stop_m));
+                        }
+                    }
+                }
+            }
+        }
+        _ => {
+            let fast_grid = [12_usize, 20, 30];
+            let slow_grid = [40_usize, 60, 90];
+            let rsi_os_grid = [30.0_f64, 36.0];
+            for &fast_p in &fast_grid {
+                for &slow_p in &slow_grid {
+                    if slow_p <= fast_p + 8 {
+                        continue;
+                    }
+                    for &stop_m in &stop_grid {
+                        for &rsi_os in &rsi_os_grid {
+                            let mut p = base_params.clone();
+                            p.fast_ema_period = fast_p;
+                            p.slow_ema_period = slow_p;
+                            p.donchian_period = fast_p;
+                            p.rsi_oversold = rsi_os;
+                            candidate_configs.push((p, stop_m));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let evaluated = candidate_configs.len();
+    let mut scored = Vec::with_capacity(evaluated);
+    let bars_per_year_sqrt = infer_bars_per_year(symbol, candles).sqrt();
+
+    for (p, stop_m) in candidate_configs {
+        let mut r = base_risk.clone();
+        r.atr_stop_multiplier = stop_m;
+
+        let is_m = run_backtest_core_only(symbol, is_candles, strategy_id, &p, &r);
+        if is_m.total_trades < min_in_sample_trades {
+            continue;
+        }
+
+        let score = match objective {
+            OptimizationObjective::SharpeRatio => is_m.sharpe_ratio,
+            OptimizationObjective::CalmarRatio => is_m.calmar_ratio,
+            OptimizationObjective::SortinoRatio => is_m.sortino_ratio,
+            OptimizationObjective::OmegaRatio => is_m.omega_ratio,
+            OptimizationObjective::DeflatedSharpe => {
+                let non_ann_sr = is_m.sharpe_ratio / bars_per_year_sqrt;
+                let (_, dsr_k) = compute_psr_and_dsr(
+                    non_ann_sr,
+                    is_candles.len().saturating_sub(1),
+                    is_m.return_skewness,
+                    is_m.excess_kurtosis,
+                    evaluated.max(2),
+                );
+                dsr_k / 10.0
+            }
+        };
+
+        scored.push((score, p, stop_m, is_m));
     }
 
     // If strict min_trades filtered everything on a quiet asset, relax to >= 1 trade
@@ -158,7 +208,9 @@ pub fn run_walk_forward_optimization(
             &r,
         );
 
-        let verdict = if oos_m.total_return_pct > 0.0 && oos_m.sharpe_ratio >= 0.4 {
+        let verdict = if oos_m.total_trades == 0 {
+            "LOW_OOS_SAMPLE"
+        } else if oos_m.total_return_pct > 0.0 && oos_m.sharpe_ratio >= 0.4 {
             "VALIDATED"
         } else if oos_m.total_return_pct >= -1.5 {
             "MODERATE"

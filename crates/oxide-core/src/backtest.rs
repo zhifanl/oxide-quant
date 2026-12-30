@@ -72,7 +72,8 @@ pub fn calculate_position_size_for_mode(
             risk_dollars / stop_distance
         }
         PositionSizingMode::VolatilityTarget => {
-            let bar_vol_frac = (atr / safe_price).clamp(0.003, 0.20);
+            // Scale ATR/price by 1 / 1.253 (expected true-range-to-sigma ratio) for unbiased return volatility
+            let bar_vol_frac = ((atr / safe_price) / 1.253).clamp(0.002, 0.20);
             let ann_vol_pct = bar_vol_frac * bars_per_year.max(12.0).sqrt() * 100.0;
             let target_vol = risk.target_volatility_pct.clamp(4.0, 60.0);
             let alloc_frac = (target_vol / ann_vol_pct.max(3.0)).clamp(0.0, 0.98);
@@ -93,16 +94,19 @@ pub fn calculate_position_size_for_mode(
                     .filter(|t| t.return_pct <= 0.0)
                     .map(|t| t.return_pct.abs())
                     .collect();
-                let p_win = wins.len() as f64 / prior_trades.len() as f64;
+                // Laplace/Beta(1,1) Bayesian shrinkage prior prevents 100% win streaks from jumping to 50% Kelly
+                let p_win = (wins.len() as f64 + 1.0) / (prior_trades.len() as f64 + 2.0);
+                let implied_stop_pct = ((stop_distance / safe_price) * 100.0).clamp(0.5, 25.0);
                 let avg_win = if wins.is_empty() {
-                    1.0
+                    implied_stop_pct
                 } else {
                     wins.iter().sum::<f64>() / wins.len() as f64
                 };
-                let avg_loss = if losses.is_empty() {
-                    1.0
+                let avg_loss = if losses.len() < 2 {
+                    let obs_sum: f64 = losses.iter().sum();
+                    ((obs_sum + implied_stop_pct * 2.0) / (losses.len() as f64 + 2.0)).max(0.35)
                 } else {
-                    (losses.iter().sum::<f64>() / losses.len() as f64).max(0.25)
+                    (losses.iter().sum::<f64>() / losses.len() as f64).max(0.35)
                 };
                 let payoff_b = (avg_win / avg_loss).clamp(0.3, 6.0);
                 let full_kelly = p_win - ((1.0 - p_win) / payoff_b);
@@ -117,6 +121,10 @@ pub fn calculate_position_size_for_mode(
             } else {
                 let mut rets: Vec<f64> =
                     prior_trades.iter().map(|t| t.return_pct / 100.0).collect();
+                let implied_stop_frac = (stop_distance / safe_price).clamp(0.008, 0.25);
+                if rets.len() < 12 {
+                    rets.push(-implied_stop_frac);
+                }
                 rets.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
                 let tail_n = ((rets.len() as f64) * 0.05).ceil() as usize;
                 let worst = &rets[..tail_n.max(1).min(rets.len())];
@@ -138,8 +146,8 @@ pub fn calculate_position_size_for_mode(
     (units, stop_loss)
 }
 
-/// Square-root market impact model:
-/// `total_adverse_bps = spread_bps + slippage_bps + coeff * (atr / price) * sqrt(qty / bar_volume) * 10_000`
+/// Almgren-Chriss square-root market impact model with half-spread per leg:
+/// `leg_adverse_bps = 0.5 * spread_bps + slippage_bps + coeff * (atr / price) * sqrt(qty / adv_volume) * 10_000`
 pub fn estimate_execution_friction_bps(
     order_quantity: f64,
     reference_price: f64,
@@ -147,7 +155,7 @@ pub fn estimate_execution_friction_bps(
     atr: Option<f64>,
     risk: &ExecutionRiskConfig,
 ) -> f64 {
-    let base_bps = (risk.spread_bps + risk.slippage_bps).max(0.0);
+    let base_bps = (0.5 * risk.spread_bps + risk.slippage_bps).max(0.0);
     if bar_volume <= 1e-6 || order_quantity <= 0.0 || risk.market_impact_coeff <= 0.0 {
         return base_bps;
     }
@@ -160,6 +168,27 @@ pub fn estimate_execution_friction_bps(
     base_bps + impact_bps
 }
 
+fn causal_reference_adv(candles: &[Candle], upto_idx: usize) -> f64 {
+    if candles.is_empty() {
+        return 10_000.0;
+    }
+    let end = upto_idx.min(candles.len() - 1);
+    let start = end.saturating_sub(20);
+    let mut sum = 0.0_f64;
+    let mut cnt = 0_usize;
+    for c in &candles[start..=end] {
+        if c.volume.is_finite() && c.volume > 2_500.0 {
+            sum += c.volume;
+            cnt += 1;
+        }
+    }
+    if cnt > 0 {
+        sum / cnt as f64
+    } else {
+        candles[end].volume.max(10_000.0)
+    }
+}
+
 /// Fast core-only run used for 3x3 parameter sensitivity sweeps (skips recursive sensitivity).
 pub fn run_backtest_core_only(
     symbol: &str,
@@ -169,9 +198,9 @@ pub fn run_backtest_core_only(
     risk: &ExecutionRiskConfig,
 ) -> PerformanceMetrics {
     let indicators = build_indicators(candles, params, risk);
-    let (equity_curve, trades, max_dd, bars_in_mkt, fees_usd, cb_hit) =
+    let (equity_curve, trades, max_dd, bars_in_mkt, fees_usd, cash_interest_usd, cb_hit) =
         simulate_execution_loop_from(symbol, candles, &indicators, 0, strategy_id, params, risk);
-    compute_performance_metrics(
+    let mut metrics = compute_performance_metrics(
         symbol,
         risk.initial_capital.max(100.0),
         risk.risk_free_rate_pct,
@@ -182,7 +211,9 @@ pub fn run_backtest_core_only(
         bars_in_mkt,
         fees_usd,
         cb_hit,
-    )
+    );
+    metrics.cash_interest_usd = round2(cash_interest_usd);
+    metrics
 }
 
 /// Core-only run starting simulated execution at `start_idx` using causal indicators warmed up on `0..start_idx`.
@@ -197,7 +228,7 @@ pub fn run_backtest_core_from_index(
     risk: &ExecutionRiskConfig,
 ) -> PerformanceMetrics {
     let safe_start = start_idx.min(candles.len().saturating_sub(1));
-    let (equity_curve, trades, max_dd, bars_in_mkt, fees_usd, cb_hit) =
+    let (equity_curve, trades, max_dd, bars_in_mkt, fees_usd, cash_interest_usd, cb_hit) =
         simulate_execution_loop_from(
             symbol,
             candles,
@@ -207,7 +238,7 @@ pub fn run_backtest_core_from_index(
             params,
             risk,
         );
-    compute_performance_metrics(
+    let mut metrics = compute_performance_metrics(
         symbol,
         risk.initial_capital.max(100.0),
         risk.risk_free_rate_pct,
@@ -218,7 +249,9 @@ pub fn run_backtest_core_from_index(
         bars_in_mkt,
         fees_usd,
         cb_hit,
-    )
+    );
+    metrics.cash_interest_usd = round2(cash_interest_usd);
+    metrics
 }
 
 pub fn run_backtest(
@@ -259,10 +292,17 @@ pub fn run_backtest_with_indicators(
     let initial_capital = risk.initial_capital.max(100.0);
     let (instrument_name, sector_label, _) = lookup_instrument_meta(symbol);
 
-    let (equity_curve, trades, max_drawdown_pct, bars_in_market, total_fees_usd, cb_triggered) =
-        simulate_execution_loop(symbol, candles, indicators, strategy_id, params, risk);
+    let (
+        equity_curve,
+        trades,
+        max_drawdown_pct,
+        bars_in_market,
+        total_fees_usd,
+        cash_interest_usd,
+        cb_triggered,
+    ) = simulate_execution_loop(symbol, candles, indicators, strategy_id, params, risk);
 
-    let metrics = compute_performance_metrics(
+    let mut metrics = compute_performance_metrics(
         symbol,
         initial_capital,
         risk.risk_free_rate_pct,
@@ -274,6 +314,7 @@ pub fn run_backtest_with_indicators(
         total_fees_usd,
         cb_triggered,
     );
+    metrics.cash_interest_usd = round2(cash_interest_usd);
 
     let walk_forward = compute_walk_forward(
         symbol,
@@ -328,7 +369,15 @@ fn simulate_execution_loop(
     strategy_id: StrategyId,
     params: &StrategyParameters,
     risk: &ExecutionRiskConfig,
-) -> (Vec<EquityPoint>, Vec<TradeRecord>, f64, usize, f64, bool) {
+) -> (
+    Vec<EquityPoint>,
+    Vec<TradeRecord>,
+    f64,
+    usize,
+    f64,
+    f64,
+    bool,
+) {
     simulate_execution_loop_from(symbol, candles, indicators, 0, strategy_id, params, risk)
 }
 
@@ -340,9 +389,18 @@ fn simulate_execution_loop_from(
     strategy_id: StrategyId,
     params: &StrategyParameters,
     risk: &ExecutionRiskConfig,
-) -> (Vec<EquityPoint>, Vec<TradeRecord>, f64, usize, f64, bool) {
+) -> (
+    Vec<EquityPoint>,
+    Vec<TradeRecord>,
+    f64,
+    usize,
+    f64,
+    f64,
+    bool,
+) {
     let initial_capital = risk.initial_capital.max(100.0);
     let mut cash = initial_capital;
+    let mut cash_interest_usd = 0.0_f64;
     let mut open_pos: Option<OpenPosition> = None;
     let mut pending_order: Option<PendingOrder> = None;
     let mut trades: Vec<TradeRecord> = Vec::new();
@@ -356,6 +414,7 @@ fn simulate_execution_loop_from(
     let mut circuit_breaker_triggered = false;
 
     let fee_rate = (risk.commission_bps / 10_000.0).max(0.0);
+    let half_spread_bps = (0.5 * risk.spread_bps).max(0.0);
     let kill_switch_dd = risk.max_drawdown_circuit_breaker_pct.clamp(5.0, 95.0);
     let first_close = candles
         .get(safe_start)
@@ -364,15 +423,17 @@ fn simulate_execution_loop_from(
         .unwrap_or(1.0);
     let bars_per_year = infer_bars_per_year(symbol, candles);
     let cash_sweep_rate = if risk.risk_free_rate_pct > 0.0 {
-        (risk.risk_free_rate_pct / 100.0) / bars_per_year.max(12.0)
+        (1.0 + risk.risk_free_rate_pct / 100.0).powf(1.0 / bars_per_year.max(12.0)) - 1.0
     } else {
         0.0
     };
 
     for (idx, candle) in candles.iter().enumerate().skip(safe_start) {
         if idx > safe_start && cash > 0.0 && cash_sweep_rate > 0.0 {
-            // Uninvested brokerage cash sweeps at the risk-free T-bill rate (IBKR/Treasury sweep convention)
-            cash *= 1.0 + cash_sweep_rate;
+            // Uninvested brokerage cash sweeps at compound risk-free T-bill rate
+            let interest = cash * cash_sweep_rate;
+            cash += interest;
+            cash_interest_usd += interest;
         }
         let ind = &indicators[idx];
         let prev_atr = if idx > 0 {
@@ -380,11 +441,7 @@ fn simulate_execution_loop_from(
         } else {
             ind.atr
         };
-        let prev_volume = if idx > 0 {
-            candles[idx - 1].volume
-        } else {
-            candle.volume
-        };
+        let ref_volume = causal_reference_adv(candles, idx.saturating_sub(1));
 
         // STEP 1: Execute orders queued at bar `idx - 1` strictly at `candle.open` (T+1 Open!)
         if let Some(order) = pending_order.take() {
@@ -394,7 +451,7 @@ fn simulate_execution_loop_from(
                         let exit_impact_bps = estimate_execution_friction_bps(
                             pos.quantity,
                             candle.open,
-                            prev_volume,
+                            ref_volume,
                             prev_atr,
                             risk,
                         );
@@ -437,7 +494,7 @@ fn simulate_execution_loop_from(
                         let entry_impact_bps = estimate_execution_friction_bps(
                             est_qty,
                             candle.open,
-                            prev_volume,
+                            ref_volume,
                             Some(signal_atr),
                             risk,
                         );
@@ -488,27 +545,33 @@ fn simulate_execution_loop_from(
             let exit_impact_bps = estimate_execution_friction_bps(
                 pos.quantity,
                 candle.close,
-                candle.volume,
+                ref_volume,
                 prev_atr,
                 risk,
             );
             let slip_frac = (exit_impact_bps / 10_000.0).clamp(0.0, 0.05);
 
             // Check gap-open through take-profit first; otherwise test stop-loss BEFORE take-profit
-            if let Some(tp) = pos.take_profit {
-                if candle.open >= tp {
-                    let fill_exit = candle.open * (1.0 - (risk.spread_bps / 10_000.0).max(0.0));
-                    closed_info = Some((
-                        fill_exit,
-                        risk.spread_bps,
-                        format!("Gap-open above take-profit target @ {:.2}", tp),
-                    ));
+            if pos.entry_bar < idx {
+                if let Some(tp) = pos.take_profit {
+                    if candle.open >= tp {
+                        let fill_exit = candle.open * (1.0 - (half_spread_bps / 10_000.0));
+                        closed_info = Some((
+                            fill_exit,
+                            half_spread_bps,
+                            format!("Gap-open above take-profit target @ {:.2}", tp),
+                        ));
+                    }
                 }
             }
 
             if closed_info.is_none() {
                 if candle.low <= pos.stop_loss {
-                    let raw_exit = pos.stop_loss.min(candle.open);
+                    let raw_exit = if pos.entry_bar < idx && candle.open < pos.stop_loss {
+                        candle.open
+                    } else {
+                        pos.stop_loss
+                    };
                     let fill_exit = raw_exit * (1.0 - slip_frac);
                     let label = if pos.trailing_stop && pos.stop_loss > pos.entry_price {
                         format!("Trailing ATR profit-lock stop hit @ {:.2}", pos.stop_loss)
@@ -518,10 +581,10 @@ fn simulate_execution_loop_from(
                     closed_info = Some((fill_exit, exit_impact_bps, label));
                 } else if let Some(tp) = pos.take_profit {
                     if candle.high >= tp {
-                        let fill_exit = tp * (1.0 - (risk.spread_bps / 10_000.0).max(0.0));
+                        let fill_exit = tp * (1.0 - (half_spread_bps / 10_000.0));
                         closed_info = Some((
                             fill_exit,
-                            risk.spread_bps,
+                            half_spread_bps,
                             format!("Take-profit ATR target reached @ {:.2}", tp),
                         ));
                     }
@@ -543,8 +606,13 @@ fn simulate_execution_loop_from(
                     exit_reason,
                 );
             } else {
-                if candle.high > pos.highest_price {
-                    pos.highest_price = candle.high;
+                let observed_high = if pos.entry_bar == idx {
+                    candle.close
+                } else {
+                    candle.high
+                };
+                if observed_high > pos.highest_price {
+                    pos.highest_price = observed_high;
                 }
                 if pos.trailing_stop {
                     if let Some(atr) = ind.atr {
@@ -629,7 +697,7 @@ fn simulate_execution_loop_from(
                 let impact_bps = estimate_execution_friction_bps(
                     pos.quantity,
                     candle.close,
-                    candle.volume,
+                    ref_volume,
                     ind.atr,
                     risk,
                 );
@@ -669,7 +737,7 @@ fn simulate_execution_loop_from(
                 let impact_bps = estimate_execution_friction_bps(
                     pos.quantity,
                     candle.close,
-                    candle.volume,
+                    ref_volume,
                     ind.atr,
                     risk,
                 );
@@ -716,6 +784,7 @@ fn simulate_execution_loop_from(
         max_drawdown_pct,
         bars_in_market,
         total_fees_usd,
+        cash_interest_usd,
         circuit_breaker_triggered,
     )
 }
@@ -788,6 +857,33 @@ pub fn infer_bars_per_year(symbol: &str, candles: &[Candle]) -> f64 {
     }
     deltas.sort_unstable();
     let median_sec = deltas[deltas.len() / 2] as f64;
+    let min_intraday_sec = deltas
+        .iter()
+        .copied()
+        .find(|&d| d >= 60)
+        .unwrap_or(deltas[0]) as f64;
+
+    if min_intraday_sec < 43_200.0 && sector != AssetSector::CryptoSpot {
+        // US session-anchored bars (e.g. 4h emits 2 bars/day = 504/yr even though half the deltas are overnight)
+        let max_sec = *deltas.last().unwrap_or(&0) as f64;
+        if max_sec >= 36_000.0 {
+            let mut distinct_days = 1_usize;
+            let mut prev_day = (candles[0].timestamp - 18_000).div_euclid(86_400);
+            for c in candles.iter().skip(1) {
+                let d = (c.timestamp - 18_000).div_euclid(86_400);
+                if d != prev_day {
+                    distinct_days += 1;
+                    prev_day = d;
+                }
+            }
+            if distinct_days >= 3 {
+                let bars_per_session = (candles.len() as f64 / distinct_days as f64)
+                    .round()
+                    .clamp(1.0, 96.0);
+                return (trading_days * bars_per_session).clamp(252.0, 105_120.0);
+            }
+        }
+    }
 
     if median_sec >= 2_000_000.0 {
         12.0
@@ -796,12 +892,13 @@ pub fn infer_bars_per_year(symbol: &str, candles: &[Candle]) -> f64 {
     } else if median_sec >= 70_000.0 {
         trading_days
     } else {
-        let session_hours = if sector == AssetSector::CryptoSpot {
-            24.0
+        let bars_per_day = if sector == AssetSector::CryptoSpot {
+            ((24.0 * 3600.0) / median_sec).clamp(1.0, 96.0)
+        } else if (10_800.0..=21_600.0).contains(&median_sec) {
+            ((6.5 * 3600.0) / median_sec).ceil().clamp(1.0, 8.0)
         } else {
-            6.5
+            ((6.5 * 3600.0) / median_sec).clamp(1.0, 96.0)
         };
-        let bars_per_day = ((session_hours * 3600.0) / median_sec).clamp(1.0, 96.0);
         (trading_days * bars_per_day).clamp(252.0, 105_120.0)
     }
 }
@@ -834,7 +931,8 @@ pub fn compute_performance_metrics(
 
     let bars_per_year = infer_bars_per_year(symbol, candles);
     let n_bars = equity_curve.len().max(1) as f64;
-    let years = (n_bars / bars_per_year).max(1.0 / 52.0);
+    let n_intervals = equity_curve.len().saturating_sub(1).max(1) as f64;
+    let years = (n_intervals / bars_per_year).max(1.0 / 52.0);
     let cagr_pct = if final_equity > 0.0 && initial_capital > 0.0 {
         let raw_cagr = ((final_equity / initial_capital.max(1.0)).powf(1.0 / years) - 1.0) * 100.0;
         if raw_cagr.is_finite() {
@@ -890,10 +988,11 @@ pub fn compute_performance_metrics(
         excess_kurtosis,
     ) = if strat_rets.len() >= 8 {
         let m = strat_rets.len() as f64;
+        let denom = (m - 1.0).max(1.0);
         let mean_r = strat_rets.iter().sum::<f64>() / m;
         let mean_b = bench_rets.iter().sum::<f64>() / m;
 
-        let var = strat_rets.iter().map(|r| (r - mean_r).powi(2)).sum::<f64>() / m;
+        let var = strat_rets.iter().map(|r| (r - mean_r).powi(2)).sum::<f64>() / denom;
         let std = var.sqrt();
         let ann_vol = std * bars_per_year.sqrt() * 100.0;
 
@@ -962,13 +1061,13 @@ pub fn compute_performance_metrics(
         );
 
         // Beta & Information Ratio vs Asset Buy & Hold
-        let bench_var = bench_rets.iter().map(|b| (b - mean_b).powi(2)).sum::<f64>() / m;
+        let bench_var = bench_rets.iter().map(|b| (b - mean_b).powi(2)).sum::<f64>() / denom;
         let cov = strat_rets
             .iter()
             .zip(bench_rets.iter())
             .map(|(r, b)| (r - mean_r) * (b - mean_b))
             .sum::<f64>()
-            / m;
+            / denom;
         let beta_val = if bench_var > 1e-12 {
             cov / bench_var
         } else {
@@ -985,7 +1084,7 @@ pub fn compute_performance_metrics(
             .iter()
             .map(|a| (a - mean_active).powi(2))
             .sum::<f64>()
-            / m)
+            / denom)
             .sqrt();
         let ir = if tracking_err > 1e-12 {
             (mean_active / tracking_err) * bars_per_year.sqrt()
@@ -1133,6 +1232,7 @@ pub fn compute_performance_metrics(
         total_trades,
         exposure_pct: round2(exposure_pct),
         final_equity: round2(final_equity),
+        cash_interest_usd: 0.0,
         total_fees_usd: round2(total_fees_usd),
         avg_impact_bps: round2(avg_impact_bps),
         circuit_breaker_triggered,

@@ -1,13 +1,18 @@
-import { notifyStore, state } from "../store.js";
+import { loadJsonStorage, notifyStore, saveJsonStorage, state } from "../store.js";
 import { $ } from "../utils/format.js";
 
 export function getLwc() {
   return window.LightweightCharts;
 }
 
-export function tvThemeOptions(allowPressedPan = true) {
+export function tvThemeOptions(allowPressedPan = true, extra = {}) {
   const LWC = getLwc();
   const isLight = state.theme === "light";
+  const borderCol = isLight ? "#e5e7eb" : "#252a36";
+  const timeVisible =
+    typeof extra.timeVisible === "boolean"
+      ? extra.timeVisible
+      : state.timeframe !== "1d" && state.timeframe !== "1w";
   return {
     layout: {
       background: {
@@ -19,7 +24,7 @@ export function tvThemeOptions(allowPressedPan = true) {
       fontSize: 11,
       attributionLogo: true,
       panes: {
-        separatorColor: isLight ? "#e5e7eb" : "#252a36",
+        separatorColor: borderCol,
         separatorHoverColor: isLight ? "#2563eb" : "#7aa7f7",
         enableResize: true,
       },
@@ -41,18 +46,34 @@ export function tvThemeOptions(allowPressedPan = true) {
       axisPressedMouseMove: { time: true, price: true },
       axisDoubleClickReset: { time: true, price: true },
     },
-    rightPriceScale: { borderColor: isLight ? "#e5e7eb" : "#252a36" },
+    leftPriceScale: {
+      visible: Boolean(extra.leftPriceScaleVisible),
+      borderColor: borderCol,
+    },
+    rightPriceScale: { borderColor: borderCol },
     timeScale: {
-      borderColor: isLight ? "#e5e7eb" : "#252a36",
-      timeVisible: true,
+      borderColor: borderCol,
+      timeVisible,
       secondsVisible: false,
     },
   };
 }
 
+export function applyColorblindMode(enabled = state.colorblindSafe) {
+  state.colorblindSafe = Boolean(enabled);
+  document.documentElement.setAttribute("data-colorblind", String(state.colorblindSafe));
+  const existingPrefs = loadJsonStorage("oxide_prefs_v3", {}) || {};
+  saveJsonStorage("oxide_prefs_v3", {
+    ...existingPrefs,
+    colorblind_safe: state.colorblindSafe,
+  });
+  notifyStore("colorblind");
+}
+
 export function applyTheme(theme) {
   state.theme = theme === "light" ? "light" : "dark";
   document.documentElement.setAttribute("data-theme", state.theme);
+  document.documentElement.setAttribute("data-colorblind", String(Boolean(state.colorblindSafe)));
   localStorage.setItem("oxide_theme_v3", state.theme);
 
   const iconSvg = $("theme-icon-svg");

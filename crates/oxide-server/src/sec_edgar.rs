@@ -20,6 +20,7 @@ pub struct IntelQuery {
     pub action: Option<String>,
     pub q: Option<String>,
     pub cik: Option<String>,
+    pub symbol: Option<String>,
     pub category: Option<String>,
     pub page: Option<usize>,
     pub days: Option<i64>,
@@ -232,87 +233,212 @@ fn normalize_company_name(raw: &str) -> String {
         .join(" ")
 }
 
+fn is_xml_boundary_byte(b: u8) -> bool {
+    matches!(b, b'>' | b' ' | b'\t' | b'\r' | b'\n' | b'/')
+}
+
+fn decode_xml_entities(raw: &str) -> String {
+    raw.trim()
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+}
+
 fn extract_xml_tag(block: &str, tag: &str) -> String {
     let lower = block.to_ascii_lowercase();
+    let hay = lower.as_bytes();
     let t_low = tag.to_ascii_lowercase();
-    let open_pat_plain = format!("<{t_low}");
-    let open_pat_ns = format!(":{t_low}");
+    let needle = t_low.as_bytes();
+    let t_len = needle.len();
+    if t_len == 0 || hay.len() <= t_len {
+        return String::new();
+    }
 
-    let start_tag_pos = lower
-        .find(&open_pat_plain)
-        .or_else(|| lower.find(&open_pat_ns));
-    let Some(pos) = start_tag_pos else {
-        return String::new();
-    };
-    let Some(gt_rel) = block[pos..].find('>') else {
-        return String::new();
-    };
-    let content_start = pos + gt_rel + 1;
-    let rest_low = &lower[content_start..];
-    let end_rel = rest_low.find(&format!("</{t_low}>")).or_else(|| {
-        rest_low
-            .find(&format!(":{t_low}>"))
-            .and_then(|p| rest_low[..p].rfind("</"))
-    });
-    let Some(end_r) = end_rel else {
-        return String::new();
-    };
-    block[content_start..(content_start + end_r)]
-        .trim()
-        .replace("&amp;", "&")
+    let mut search_from = 0_usize;
+    while let Some(rel) = lower[search_from..].find(&t_low) {
+        let idx = search_from + rel;
+        if idx == 0 {
+            search_from = idx + t_len;
+            continue;
+        }
+        let prev = hay[idx - 1];
+        let next = hay.get(idx + t_len).copied().unwrap_or(0);
+        if (prev == b'<' || prev == b':') && is_xml_boundary_byte(next) {
+            let mut scan_back = idx - 1;
+            if prev == b':' {
+                while scan_back > 0 && hay[scan_back] != b'<' {
+                    scan_back -= 1;
+                }
+            }
+            if hay.get(scan_back + 1) == Some(&b'/') {
+                search_from = idx + t_len;
+                continue;
+            }
+            let Some(gt_rel) = block[(idx + t_len)..].find('>') else {
+                return String::new();
+            };
+            let open_end = idx + t_len + gt_rel;
+            if open_end > 0 && hay[open_end - 1] == b'/' {
+                return String::new();
+            }
+            let content_start = open_end + 1;
+
+            let mut close_search = content_start;
+            while let Some(c_rel) = lower[close_search..].find(&t_low) {
+                let c_idx = close_search + c_rel;
+                let c_prev = hay[c_idx - 1];
+                let c_next = hay.get(c_idx + t_len).copied().unwrap_or(0);
+                if (c_prev == b'/' || c_prev == b':') && is_xml_boundary_byte(c_next) {
+                    if let Some(slash_rel) = lower[content_start..c_idx].rfind("</") {
+                        let slash_pos = content_start + slash_rel;
+                        if c_idx - slash_pos <= 24 {
+                            return decode_xml_entities(&block[content_start..slash_pos]);
+                        }
+                    }
+                }
+                close_search = c_idx + t_len;
+            }
+            return String::new();
+        }
+        search_from = idx + t_len;
+    }
+    String::new()
 }
 
 #[derive(Default, Clone)]
 struct Parsed13fPosition {
+    key: String,
     cusip: String,
     issuer: String,
+    title_of_class: String,
     value: f64,
     shares: f64,
 }
 
-fn parse_13f_xml_positions(xml: &str) -> (Vec<Parsed13fPosition>, usize, usize) {
+#[derive(Default, Clone)]
+struct Parsed13fOption {
+    cusip: String,
+    issuer: String,
+    option_type: &'static str,
+    value: f64,
+    shares: f64,
+}
+
+struct Parsed13fBook {
+    positions: Vec<Parsed13fPosition>,
+    options: Vec<Parsed13fOption>,
+    call_count: usize,
+    put_count: usize,
+}
+
+fn parse_13f_xml_positions(xml: &str, value_multiplier: f64) -> Parsed13fBook {
     let mut agg: HashMap<String, Parsed13fPosition> = HashMap::new();
+    let mut opt_agg: HashMap<String, Parsed13fOption> = HashMap::new();
     let mut call_count = 0_usize;
     let mut put_count = 0_usize;
     let lower = xml.to_ascii_lowercase();
+    let hay = lower.as_bytes();
     let mut cursor = 0_usize;
 
     while let Some(rel_open) = lower[cursor..].find("infotable") {
         let abs_pos = cursor + rel_open;
-        let is_open = abs_pos > 0
-            && (xml.as_bytes()[abs_pos - 1] == b'<' || xml.as_bytes()[abs_pos - 1] == b':');
-        if !is_open {
+        let prev_ok = abs_pos > 0 && (hay[abs_pos - 1] == b'<' || hay[abs_pos - 1] == b':');
+        let next_ok = hay
+            .get(abs_pos + 9)
+            .copied()
+            .map(is_xml_boundary_byte)
+            .unwrap_or(false);
+        if !prev_ok || !next_ok {
             cursor = abs_pos + 9;
             continue;
         }
-        let Some(gt_rel) = xml[abs_pos..].find('>') else {
+        let mut open_start = abs_pos - 1;
+        if hay[abs_pos - 1] == b':' {
+            while open_start > 0 && hay[open_start] != b'<' {
+                open_start -= 1;
+            }
+        }
+        if hay.get(open_start + 1) == Some(&b'/') {
+            cursor = abs_pos + 9;
+            continue;
+        }
+        let Some(gt_rel) = xml[(abs_pos + 9)..].find('>') else {
             break;
         };
-        let body_start = abs_pos + gt_rel + 1;
-        let Some(close_rel) = lower[body_start..].find("infotable>") else {
-            break;
-        };
-        let block_end = lower[body_start..(body_start + close_rel)]
-            .rfind("</")
-            .map(|p| body_start + p)
-            .unwrap_or(body_start + close_rel);
-        let block = &xml[body_start..block_end];
-        cursor = body_start + close_rel + 10;
+        let body_start = abs_pos + 9 + gt_rel + 1;
 
-        let put_call = extract_xml_tag(block, "putCall").to_uppercase();
-        if put_call.contains("CALL") {
-            call_count += 1;
-            continue;
+        let mut close_cursor = body_start;
+        let mut block_end_opt = None;
+        let mut next_cursor = body_start;
+        while let Some(c_rel) = lower[close_cursor..].find("infotable") {
+            let c_idx = close_cursor + c_rel;
+            let c_prev = hay[c_idx - 1];
+            let c_next = hay.get(c_idx + 9).copied().unwrap_or(0);
+            if (c_prev == b'/' || c_prev == b':') && is_xml_boundary_byte(c_next) {
+                if let Some(slash_rel) = lower[body_start..c_idx].rfind("</") {
+                    let slash_pos = body_start + slash_rel;
+                    if c_idx - slash_pos <= 24 {
+                        block_end_opt = Some(slash_pos);
+                        next_cursor = xml[(c_idx + 9)..]
+                            .find('>')
+                            .map(|g| c_idx + 9 + g + 1)
+                            .unwrap_or(c_idx + 10);
+                        break;
+                    }
+                }
+            }
+            close_cursor = c_idx + 9;
         }
-        if put_call.contains("PUT") {
-            put_count += 1;
-            continue;
-        }
+        let Some(block_end) = block_end_opt else {
+            break;
+        };
+        let block = &xml[body_start..block_end];
+        cursor = next_cursor;
 
         let issuer = extract_xml_tag(block, "nameOfIssuer");
         let cusip = extract_xml_tag(block, "cusip");
-        let val: f64 = extract_xml_tag(block, "value").parse().unwrap_or(0.0);
+        let title_of_class = extract_xml_tag(block, "titleOfClass");
+        let raw_val: f64 = extract_xml_tag(block, "value").parse().unwrap_or(0.0);
+        let val = if raw_val.is_finite() {
+            raw_val * value_multiplier
+        } else {
+            0.0
+        };
         let shrs: f64 = extract_xml_tag(block, "sshPrnamt").parse().unwrap_or(0.0);
+        let put_call = extract_xml_tag(block, "putCall").to_uppercase();
+
+        if put_call.contains("CALL") || put_call.contains("PUT") {
+            let opt_type = if put_call.contains("CALL") {
+                call_count += 1;
+                "CALL"
+            } else {
+                put_count += 1;
+                "PUT"
+            };
+            if !issuer.is_empty() && val > 0.0 {
+                let opt_key = format!(
+                    "{}:{opt_type}",
+                    if cusip.is_empty() {
+                        normalize_company_name(&issuer)
+                    } else {
+                        cusip.clone()
+                    }
+                );
+                let entry = opt_agg.entry(opt_key).or_insert_with(|| Parsed13fOption {
+                    cusip,
+                    issuer,
+                    option_type: opt_type,
+                    value: 0.0,
+                    shares: 0.0,
+                });
+                entry.value += val;
+                entry.shares += if shrs.is_finite() { shrs } else { 0.0 };
+            }
+            continue;
+        }
+
         if issuer.is_empty() || val <= 0.0 {
             continue;
         }
@@ -321,23 +447,36 @@ fn parse_13f_xml_positions(xml: &str) -> (Vec<Parsed13fPosition>, usize, usize) 
         } else {
             cusip.clone()
         };
-        let entry = agg.entry(key).or_insert_with(|| Parsed13fPosition {
+        let entry = agg.entry(key.clone()).or_insert_with(|| Parsed13fPosition {
+            key,
             cusip,
             issuer,
+            title_of_class,
             value: 0.0,
             shares: 0.0,
         });
         entry.value += val;
-        entry.shares += shrs;
+        entry.shares += if shrs.is_finite() { shrs } else { 0.0 };
     }
 
-    let mut vec: Vec<Parsed13fPosition> = agg.into_values().collect();
-    vec.sort_by(|a, b| {
+    let mut positions: Vec<Parsed13fPosition> = agg.into_values().collect();
+    positions.sort_by(|a, b| {
         b.value
             .partial_cmp(&a.value)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    (vec, call_count, put_count)
+    let mut options: Vec<Parsed13fOption> = opt_agg.into_values().collect();
+    options.sort_by(|a, b| {
+        b.value
+            .partial_cmp(&a.value)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    Parsed13fBook {
+        positions,
+        options,
+        call_count,
+        put_count,
+    }
 }
 
 async fn fetch_accession_13f_xml(
@@ -707,15 +846,21 @@ async fn fetch_institution_13f_native(
         numeric_cik
     };
 
-    // Fetch latest 13F XML + optional prior quarter 13F XML + SEC company ticker map concurrently
-    let prior_acc = matching_indices
-        .get(1)
-        .and_then(|&pi| accessions.get(pi))
+    // Skip same-quarter 13F-HR/A amendments so QoQ compares against a genuinely prior reporting period
+    let prior_idx = matching_indices.iter().skip(1).copied().find(|&cand_idx| {
+        let cand_date = report_dates
+            .and_then(|d| d.get(cand_idx))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        report_period.is_empty() || cand_date.is_empty() || cand_date != report_period
+    });
+
+    let prior_acc = prior_idx
+        .and_then(|pi| accessions.get(pi))
         .and_then(|v| v.as_str())
         .map(String::from);
-    let prior_report_period = matching_indices
-        .get(1)
-        .and_then(|&pi| report_dates.and_then(|d| d.get(pi)))
+    let prior_report_period = prior_idx
+        .and_then(|pi| report_dates.and_then(|d| d.get(pi)))
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
@@ -767,27 +912,142 @@ async fn fetch_institution_13f_native(
     );
 
     let latest_xml = latest_xml_res?;
-    let (all_positions, call_positions_count, put_positions_count) =
-        parse_13f_xml_positions(&latest_xml);
+    let latest_mult = if !report_period.is_empty() && report_period.as_str() < "2023-01-01" {
+        1000.0
+    } else {
+        1.0
+    };
+    let prior_mult =
+        if !prior_report_period.is_empty() && prior_report_period.as_str() < "2023-01-01" {
+            1000.0
+        } else {
+            1.0
+        };
+
+    let latest_book = parse_13f_xml_positions(&latest_xml, latest_mult);
+    let all_positions = latest_book.positions;
+    let all_options = latest_book.options;
+    let call_positions_count = latest_book.call_count;
+    let put_positions_count = latest_book.put_count;
     let total_val: f64 = all_positions.iter().map(|p| p.value).sum::<f64>().max(1.0);
 
+    let mut current_keys: HashSet<String> = HashSet::new();
+    for p in &all_positions {
+        current_keys.insert(p.key.clone());
+        if !p.cusip.is_empty() {
+            current_keys.insert(p.cusip.clone());
+        }
+    }
+
     let mut prior_by_cusip: HashMap<String, Parsed13fPosition> = HashMap::new();
+    let mut prior_positions_list: Vec<Parsed13fPosition> = Vec::new();
     let mut prior_total_val: Option<f64> = None;
     if let Some(pxml) = prior_xml_opt {
-        let (p_pos, _, _) = parse_13f_xml_positions(&pxml);
-        let p_sum: f64 = p_pos.iter().map(|p| p.value).sum();
+        let p_book = parse_13f_xml_positions(&pxml, prior_mult);
+        prior_positions_list = p_book.positions;
+        let p_sum: f64 = prior_positions_list.iter().map(|p| p.value).sum();
         if p_sum > 0.0 {
             prior_total_val = Some(p_sum);
         }
-        for p in p_pos {
-            let key = if p.cusip.is_empty() {
-                normalize_company_name(&p.issuer)
-            } else {
-                p.cusip.clone()
-            };
-            prior_by_cusip.insert(key, p);
+        for p in &prior_positions_list {
+            prior_by_cusip.insert(p.key.clone(), p.clone());
+            if !p.cusip.is_empty() {
+                prior_by_cusip.insert(p.cusip.clone(), p.clone());
+            }
         }
     }
+
+    let resolve_local_sym = |issuer: &str, cusip: &str| -> String {
+        let norm = normalize_company_name(issuer);
+        let first_two = norm
+            .split_whitespace()
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" ");
+        sec_map
+            .get(&norm)
+            .cloned()
+            .or_else(|| {
+                if first_two.len() >= 4 {
+                    sec_map
+                        .iter()
+                        .find(|(k, _)| k.starts_with(&first_two))
+                        .map(|(_, v)| v.clone())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| cusip.to_string())
+    };
+
+    let mut new_buys_count = 0_usize;
+    let mut top_new_buys = Vec::new();
+    let mut exited_positions_count = 0_usize;
+    let mut exited_positions = Vec::new();
+
+    if let Some(pv) = prior_total_val {
+        for p in &all_positions {
+            let had_prev = prior_by_cusip.contains_key(&p.key)
+                || (!p.cusip.is_empty() && prior_by_cusip.contains_key(&p.cusip));
+            if !had_prev {
+                new_buys_count += 1;
+                if top_new_buys.len() < 12 {
+                    let sym = resolve_local_sym(&p.issuer, &p.cusip);
+                    top_new_buys.push(serde_json::json!({
+                        "symbol": sym,
+                        "name": p.issuer,
+                        "cusip": p.cusip,
+                        "reported_value_usd": p.value.round() as i64,
+                        "shares": p.shares.round() as i64,
+                        "weight_pct": (((p.value / total_val) * 100.0) * 100.0).round() / 100.0,
+                        "qoq_action": "NEW_BUY",
+                        "qoq_shares_change_pct": 100.0,
+                    }));
+                }
+            }
+        }
+        for prev in &prior_positions_list {
+            let still_held = current_keys.contains(&prev.key)
+                || (!prev.cusip.is_empty() && current_keys.contains(&prev.cusip));
+            if !still_held {
+                exited_positions_count += 1;
+                if exited_positions.len() < 12 {
+                    let sym = resolve_local_sym(&prev.issuer, &prev.cusip);
+                    exited_positions.push(serde_json::json!({
+                        "symbol": sym,
+                        "name": prev.issuer,
+                        "cusip": prev.cusip,
+                        "prior_value_usd": prev.value.round() as i64,
+                        "prior_shares": prev.shares.round() as i64,
+                        "prior_weight_pct": if pv > 0.0 {
+                            (((prev.value / pv) * 100.0) * 100.0).round() / 100.0
+                        } else {
+                            0.0
+                        },
+                        "qoq_action": "SOLD_OUT",
+                        "qoq_shares_change_pct": -100.0,
+                    }));
+                }
+            }
+        }
+    }
+
+    let options_overlay: Vec<serde_json::Value> = all_options
+        .iter()
+        .take(12)
+        .map(|opt| {
+            let sym = resolve_local_sym(&opt.issuer, &opt.cusip);
+            serde_json::json!({
+                "symbol": sym,
+                "name": opt.issuer,
+                "cusip": opt.cusip,
+                "option_type": opt.option_type,
+                "reported_value_usd": opt.value.round() as i64,
+                "shares_or_contracts": opt.shares.round() as i64,
+                "pct_of_equity_aum": (((opt.value / total_val) * 100.0) * 100.0).round() / 100.0,
+            })
+        })
+        .collect();
 
     let qoq_aum_change_pct = prior_total_val.map(|pv| ((total_val - pv) / pv) * 100.0);
 
@@ -866,6 +1126,7 @@ async fn fetch_institution_13f_native(
             "symbol": resolved_sym,
             "name": pos.issuer,
             "cusip": pos.cusip,
+            "title_of_class": pos.title_of_class,
             "reported_value_usd": pos.value.round() as i64,
             "shares": pos.shares.round() as i64,
             "weight_pct": (w_pct * 100.0).round() / 100.0,
@@ -900,11 +1161,17 @@ async fn fetch_institution_13f_native(
             .await
         {
             if let Ok(j) = r.json::<serde_json::Value>().await {
-                if let Some(arr) = j["FormattedQuoteResult"]["FormattedQuote"].as_array() {
-                    for q in arr {
-                        if let Some(sym) = q["symbol"].as_str() {
-                            quote_map.insert(sym.trim().to_uppercase(), q.clone());
-                        }
+                let raw_fq = &j["FormattedQuoteResult"]["FormattedQuote"];
+                let items: Vec<&serde_json::Value> = if let Some(arr) = raw_fq.as_array() {
+                    arr.iter().collect()
+                } else if raw_fq.is_object() {
+                    vec![raw_fq]
+                } else {
+                    Vec::new()
+                };
+                for q in items {
+                    if let Some(sym) = q["symbol"].as_str() {
+                        quote_map.insert(sym.trim().to_uppercase(), q.clone());
                     }
                 }
             }
@@ -1015,6 +1282,8 @@ async fn fetch_institution_13f_native(
         "total_reported_value_usd": total_val.round() as i64,
         "qoq_aum_change_pct": qoq_aum_change_pct.map(|v| (v * 10.0).round() / 10.0),
         "total_positions_count": all_positions.len(),
+        "new_buys_count": new_buys_count,
+        "exited_positions_count": exited_positions_count,
         "call_option_positions_count": call_positions_count,
         "put_option_positions_count": put_positions_count,
         "concentration_metrics": {
@@ -1024,6 +1293,207 @@ async fn fetch_institution_13f_native(
         },
         "empirical_factor_profile": empirical_profile,
         "holdings": holdings,
+        "top_new_buys": top_new_buys,
+        "exited_positions": exited_positions,
+        "options_overlay": options_overlay,
+    }))
+}
+
+async fn fetch_company_filings_native(
+    client: &reqwest::Client,
+    raw_symbol_or_cik: &str,
+) -> Result<serde_json::Value, String> {
+    let query = raw_symbol_or_cik.trim().to_uppercase();
+    if query.is_empty() || query.starts_with("STRESS-") || query.ends_with("-USD") {
+        return Ok(serde_json::json!({
+            "symbol": query,
+            "cik": serde_json::Value::Null,
+            "filings": [],
+        }));
+    }
+
+    let is_numeric_cik =
+        query.len() >= 4 && query.len() <= 10 && query.chars().all(|c| c.is_ascii_digit());
+    let mut cik_opt = if is_numeric_cik {
+        Some(pad_cik(&query))
+    } else {
+        None
+    };
+    let mut resolved_sym = query.clone();
+
+    if let Ok(r) = client
+        .get("https://www.sec.gov/files/company_tickers_exchange.json")
+        .header("User-Agent", SEC_USER_AGENT)
+        .timeout(Duration::from_secs(7))
+        .send()
+        .await
+    {
+        if let Ok(j) = r.json::<serde_json::Value>().await {
+            if let Some(rows) = j["data"].as_array() {
+                let alt_hyphen = query.replace('.', "-");
+                let alt_dot = query.replace('-', ".");
+                for row in rows {
+                    let row_cik =
+                        pad_cik(&row.get(0).and_then(|v| v.as_i64()).unwrap_or(0).to_string());
+                    let sym = row
+                        .get(2)
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_uppercase();
+                    if let Some(ref wanted_cik) = cik_opt {
+                        if &row_cik == wanted_cik && !sym.is_empty() {
+                            resolved_sym = sym;
+                            break;
+                        }
+                    } else if sym == query || sym == alt_hyphen || sym == alt_dot {
+                        cik_opt = Some(row_cik);
+                        resolved_sym = sym;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(cik) = cik_opt else {
+        return Ok(serde_json::json!({
+            "symbol": query,
+            "cik": serde_json::Value::Null,
+            "filings": [],
+        }));
+    };
+
+    let sub_url = format!("https://data.sec.gov/submissions/CIK{cik}.json");
+    let sub_resp = client
+        .get(&sub_url)
+        .header("User-Agent", SEC_USER_AGENT)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !sub_resp.status().is_success() {
+        return Ok(serde_json::json!({
+            "symbol": resolved_sym,
+            "cik": cik,
+            "filings": [],
+        }));
+    }
+    let sub: serde_json::Value = sub_resp.json().await.map_err(|e| e.to_string())?;
+    let company_name = sub["name"].as_str().unwrap_or(&resolved_sym).to_string();
+    let sic_desc = sub["sicDescription"].as_str().unwrap_or("").to_string();
+    let fiscal_year_end = sub["fiscalYearEnd"].as_str().unwrap_or("").to_string();
+
+    let recent = &sub["filings"]["recent"];
+    let forms = recent["form"].as_array();
+    let accessions = recent["accessionNumber"].as_array();
+    let filing_dates = recent["filingDate"].as_array();
+    let report_dates = recent["reportDate"].as_array();
+    let primary_docs = recent["primaryDocument"].as_array();
+    let primary_descs = recent["primaryDocDescription"].as_array();
+    let items_arr = recent["items"].as_array();
+
+    let material_forms = [
+        "10-K", "10-K/A", "10-Q", "10-Q/A", "8-K", "8-K/A", "20-F", "40-F", "6-K", "4", "SC 13D",
+        "SC 13D/A", "SC 13G", "SC 13G/A", "DEF 14A", "S-1", "S-3",
+    ];
+    let numeric_cik = cik.trim_start_matches('0');
+    let numeric_cik = if numeric_cik.is_empty() {
+        "0"
+    } else {
+        numeric_cik
+    };
+
+    let mut filings = Vec::new();
+    let mut form4_count = 0_usize;
+
+    if let (Some(fs), Some(accs)) = (forms, accessions) {
+        for (i, f_val) in fs.iter().enumerate() {
+            if filings.len() >= 14 {
+                break;
+            }
+            let form = f_val.as_str().unwrap_or("").trim();
+            if !material_forms.contains(&form) {
+                continue;
+            }
+            if form == "4" {
+                if form4_count >= 4 {
+                    continue;
+                }
+                form4_count += 1;
+            }
+            let acc = accs.get(i).and_then(|v| v.as_str()).unwrap_or("");
+            let acc_no_dash = acc.replace('-', "");
+            let prim_doc = primary_docs
+                .and_then(|d| d.get(i))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let desc = primary_descs
+                .and_then(|d| d.get(i))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let raw_items = items_arr
+                .and_then(|arr| arr.get(i))
+                .map(|v| {
+                    if let Some(list) = v.as_array() {
+                        list.iter()
+                            .filter_map(|x| x.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    } else {
+                        v.as_str().unwrap_or("").to_string()
+                    }
+                })
+                .unwrap_or_default();
+
+            let category = if form.starts_with("10-K") || form == "20-F" || form == "40-F" {
+                "Annual Report".to_string()
+            } else if form.starts_with("10-Q") {
+                "Quarterly Report".to_string()
+            } else if form.starts_with("8-K") || form == "6-K" {
+                if raw_items.is_empty() {
+                    "Current Material Event".to_string()
+                } else {
+                    format!("Current Material Event (Items {raw_items})")
+                }
+            } else if form == "4" {
+                "Insider Ownership Change".to_string()
+            } else if form.starts_with("SC 13") {
+                "5%+ Beneficial Ownership".to_string()
+            } else if form == "DEF 14A" {
+                "Proxy Statement".to_string()
+            } else if !desc.is_empty() {
+                desc.to_string()
+            } else {
+                "SEC Filing".to_string()
+            };
+
+            let doc_url = if !prim_doc.is_empty() {
+                format!("https://www.sec.gov/Archives/edgar/data/{numeric_cik}/{acc_no_dash}/{prim_doc}")
+            } else {
+                format!("https://www.sec.gov/Archives/edgar/data/{numeric_cik}/{acc_no_dash}/{acc}-index.htm")
+            };
+
+            filings.push(serde_json::json!({
+                "form": form,
+                "category": category,
+                "filing_date": filing_dates.and_then(|d| d.get(i)).and_then(|v| v.as_str()).unwrap_or(""),
+                "report_date": report_dates.and_then(|d| d.get(i)).and_then(|v| v.as_str()).unwrap_or(""),
+                "accession_number": acc,
+                "description": if desc.is_empty() { category } else { desc.to_string() },
+                "url": doc_url,
+            }));
+        }
+    }
+
+    Ok(serde_json::json!({
+        "symbol": resolved_sym,
+        "cik": cik,
+        "company_name": company_name,
+        "sic_description": sic_desc,
+        "fiscal_year_end": fiscal_year_end,
+        "filings": filings,
     }))
 }
 
@@ -1034,13 +1504,24 @@ pub async fn api_intel(
     let action = params.action.as_deref().unwrap_or("universe");
     let q = params.q.as_deref().unwrap_or("").trim();
     let cik = params.cik.as_deref().unwrap_or("").trim();
+    let symbol = params.symbol.as_deref().unwrap_or("").trim();
     let category = params.category.as_deref().unwrap_or("all_recent").trim();
     let page = params.page.unwrap_or(0);
     let days = params.days.unwrap_or(365);
     let limit = params.limit.unwrap_or(25);
 
     let (cache_key, ttl_secs) = match action {
-        "institution_13f" => (format!("13f:v2:{}:{limit}", pad_cik(cik)), 3600_u64),
+        "institution_13f" => (format!("13f:v3:{}:{limit}", pad_cik(cik)), 3600_u64),
+        "company_filings" => {
+            let target = if !symbol.is_empty() {
+                symbol
+            } else if !cik.is_empty() {
+                cik
+            } else {
+                q
+            };
+            (format!("filings:v1:{}", target.to_uppercase()), 1800)
+        }
         "discover_institutions" => (
             format!(
                 "disc:v2:{}:{}:{page}:{days}",
@@ -1070,6 +1551,16 @@ pub async fn api_intel(
             Ok(discover_institutions_native(&state.http_client, q, category, page, days).await)
         }
         "institution_13f" => fetch_institution_13f_native(&state.http_client, cik, limit).await,
+        "company_filings" => {
+            let target = if !symbol.is_empty() {
+                symbol
+            } else if !cik.is_empty() {
+                cik
+            } else {
+                q
+            };
+            fetch_company_filings_native(&state.http_client, target).await
+        }
         "search" => {
             let uni = fetch_live_universe(&state.http_client).await;
             let q_up = q.to_uppercase();
@@ -1108,5 +1599,59 @@ pub async fn api_intel(
                 .insert("X-Oxide-Edge-Cache", HeaderValue::from_static("BYPASS"));
             resp
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_xml_tag_boundary_prevents_sshprnamttype_collision() {
+        let block = r#"
+          <ns1:infoTable>
+            <ns1:nameOfIssuer>BERKSHIRE &amp; CO</ns1:nameOfIssuer>
+            <ns1:cusip>084670702</ns1:cusip>
+            <ns1:value>250000</ns1:value>
+            <ns1:shrsOrPrnAmt>
+              <ns1:sshPrnamtType>SH</ns1:sshPrnamtType>
+              <ns1:sshPrnamt>615400</ns1:sshPrnamt>
+            </ns1:shrsOrPrnAmt>
+          </ns1:infoTable>
+        "#;
+        assert_eq!(extract_xml_tag(block, "nameOfIssuer"), "BERKSHIRE & CO");
+        assert_eq!(extract_xml_tag(block, "sshPrnamt"), "615400");
+        assert_eq!(extract_xml_tag(block, "sshPrnamtType"), "SH");
+    }
+
+    #[test]
+    fn test_parse_13f_xml_positions_pre2023_multiplier_and_options_overlay() {
+        let xml = r#"
+          <informationTable>
+            <infoTable>
+              <nameOfIssuer>APPLE INC</nameOfIssuer>
+              <titleOfClass>COM</titleOfClass>
+              <cusip>037833100</cusip>
+              <value>150000</value>
+              <shrsOrPrnAmt><sshPrnamtType>SH</sshPrnamtType><sshPrnamt>1000000</sshPrnamt></shrsOrPrnAmt>
+            </infoTable>
+            <infoTable>
+              <nameOfIssuer>NVIDIA CORP</nameOfIssuer>
+              <titleOfClass>COM</titleOfClass>
+              <cusip>67066G104</cusip>
+              <value>45000</value>
+              <shrsOrPrnAmt><sshPrnamt>300000</sshPrnamt></shrsOrPrnAmt>
+              <putCall>Call</putCall>
+            </infoTable>
+          </informationTable>
+        "#;
+        let book = parse_13f_xml_positions(xml, 1000.0);
+        assert_eq!(book.positions.len(), 1);
+        assert_eq!(book.positions[0].value, 150_000_000.0);
+        assert_eq!(book.positions[0].shares, 1_000_000.0);
+        assert_eq!(book.call_count, 1);
+        assert_eq!(book.options.len(), 1);
+        assert_eq!(book.options[0].option_type, "CALL");
+        assert_eq!(book.options[0].value, 45_000_000.0);
     }
 }

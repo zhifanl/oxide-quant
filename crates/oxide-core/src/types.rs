@@ -413,6 +413,8 @@ pub struct PerformanceMetrics {
     pub total_trades: usize,
     pub exposure_pct: f64,
     pub final_equity: f64,
+    #[serde(default)]
+    pub cash_interest_usd: f64,
     pub total_fees_usd: f64,
     pub avg_impact_bps: f64,
     pub circuit_breaker_triggered: bool,

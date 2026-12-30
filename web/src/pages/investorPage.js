@@ -1,7 +1,9 @@
 import { attachRubberBandDragZoom, attachTwoFingerPinchZoom } from "../charts/gestures.js";
 import { getLwc, tvThemeOptions } from "../charts/theme.js";
+import { mountAiBriefCard } from "../components/aiBriefCard.js";
 import { addSymbolToPortfolio, toggleWatchlistPin } from "../components/shell.js";
 import { executeInvestorDossier } from "../services/engine.js";
+import { fetchCompanyFilings, fetchLiveSectorPeers } from "../services/liveIntel.js";
 import { saveJsonStorage, state, subscribeStore } from "../store.js";
 import {
   $,
@@ -26,6 +28,17 @@ function toneToBadgeClass(tone) {
   return "";
 }
 
+function formatCalendarCountdown(rawDateStr) {
+  if (!rawDateStr) return "";
+  const parsed = Date.parse(rawDateStr);
+  if (!Number.isFinite(parsed)) return rawDateStr;
+  const diffDays = Math.ceil((parsed - Date.now()) / 86_400_000);
+  if (diffDays >= 0 && diffDays <= 180) {
+    return `${rawDateStr} (${diffDays === 0 ? "Today" : `in ${diffDays}d`})`;
+  }
+  return rawDateStr;
+}
+
 export function createPageController({ navigateTo, setExperienceMode }) {
   let chart = null;
   let candleSeries = null;
@@ -47,6 +60,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   let detachDragZoom = null;
   let unsubStore = null;
   let onResize = null;
+  let contextReqSeq = 0;
+  let activeFilingsPayload = null;
+  let aiBriefCtrl = null;
 
   const candleByTs = new Map();
   const volMaByTs = new Map();
@@ -65,6 +81,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               <span class="pill-tag" id="inv-universe-badge">Live Exchange</span>
               <span class="pill-tag" id="inv-issuer-badge">Category</span>
               <span class="pill-tag" id="inv-earnings-badge" hidden>Next Earnings: —</span>
+              <span class="pill-tag" id="inv-div-badge" hidden>Ex-Div: —</span>
             </div>
             <div class="dossier-title-row">
               <h1 class="dossier-sym-title"><span id="inv-symbol">—</span> <span class="dossier-name-sub" id="inv-name">Discovering live market quote...</span></h1>
@@ -122,6 +139,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
         <div class="factor-grades-grid" id="inv-factor-grades"></div>
 
+        <div id="inv-ai-brief-slot"></div>
+
         <div class="investor-main-grid">
           <div class="surface-card">
             <div class="card-header" style="flex-wrap:wrap;gap:10px;">
@@ -163,6 +182,10 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
             <div class="tv-chart-wrap investor-chart-height" id="inv-chart-wrap" data-drag-mode="zoom">
               <div id="tv-investor-chart" class="tv-container"></div>
+              <button type="button" class="chart-reset-zoom-fab" id="btn-inv-reset-zoom" hidden>
+                <svg class="icon-13"><use href="#ic-fit"></use></svg>
+                <span>Reset Zoom</span>
+              </button>
               <div class="zoom-marquee-box" id="inv-zoom-marquee" hidden>
                 <span class="zoom-marquee-badge" id="inv-zoom-badge"></span>
               </div>
@@ -175,8 +198,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               <div class="card-header">
                 <div>
                   <h2 class="card-title">Support, Resistance &amp; Action Zones</h2>
-                  <span class="card-subtitle">Swing-pivot ceilings, demand floors &amp; ATR stop levels</span>
+                  <span class="card-subtitle">Swing-pivot ceilings, demand floors &amp; ATR R-multiple math</span>
                 </div>
+                <span class="badge mono-val" id="inv-rr-pill" title="Reward-to-Risk Ratio from current price to immediate/major resistance vs. protective stop">R:R —</span>
               </div>
               <div class="zones-list">
                 <div class="zone-row"><div><strong>Major 52W / Extension Ceiling</strong><span>Upper structural supply target</span></div><span class="mono-val zone-val" id="inv-zone-major-res">$—</span></div>
@@ -191,7 +215,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               <div class="card-header">
                 <div>
                   <h2 class="card-title">Fundamentals &amp; Key Ratios</h2>
-                  <span class="card-subtitle">Live valuation, profitability &amp; balance sheet</span>
+                  <span class="card-subtitle" id="inv-fund-subtitle">Live valuation, revenue, EPS, profitability &amp; balance sheet</span>
                 </div>
               </div>
               <div class="fund-metrics-grid" id="inv-fundamentals-grid"></div>
@@ -250,6 +274,37 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           </div>
         </div>
 
+        <div class="surface-card" id="inv-peers-card">
+          <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+            <div>
+              <div class="route-breadcrumb">LIVE RELATIVE VALUATION &amp; OPERATING BENCHMARK</div>
+              <h2 class="card-title">Sector Peer Comparison — <span id="inv-peers-sector-label">Live Peers</span></h2>
+              <span class="card-subtitle">Dynamically discovered same-sector securities compared on live multiples, profitability, yield &amp; 52W range — click any row to inspect</span>
+            </div>
+          </div>
+          <div class="table-scroll">
+            <table class="quant-table">
+              <thead>
+                <tr>
+                  <th>Symbol</th>
+                  <th>Security</th>
+                  <th class="num">Live Price</th>
+                  <th class="num">1D %</th>
+                  <th class="num">Market Cap</th>
+                  <th class="num">Fwd P/E</th>
+                  <th class="num">ROE %</th>
+                  <th class="num">Net Margin</th>
+                  <th class="num">Div Yield</th>
+                  <th class="num">52W Pos</th>
+                </tr>
+              </thead>
+              <tbody id="inv-peers-tbody">
+                <tr><td colspan="10" class="empty-cell">Discovering live sector peers...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
         <div class="surface-card">
           <div class="card-header">
             <div>
@@ -259,6 +314,47 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             <a href="/institutions" class="btn-tonal compact" data-route="institutions">Open Live SEC 13F &amp; Factor Hub</a>
           </div>
           <div class="guru-mini-grid" id="inv-guru-mini-grid"></div>
+        </div>
+
+        <div class="surface-card" id="inv-sec-filings-card">
+          <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+            <div>
+              <div class="route-breadcrumb">PRIMARY REGULATORY DISCLOSURES &amp; INSIDER OWNERSHIP</div>
+              <h2 class="card-title">Live SEC EDGAR Filings (<span id="inv-filings-sym">—</span>)</h2>
+              <span class="card-subtitle" id="inv-filings-meta">Fetching live 10-K, 10-Q, 8-K, Form 4, and Schedule 13D/13G filings from SEC EDGAR...</span>
+            </div>
+            <div class="seg-control compact" id="inv-filings-filter">
+              ${[
+                ["ALL", "All Filings"],
+                ["PERIODIC", "10-K / 10-Q"],
+                ["EVENTS", "8-K Events"],
+                ["INSIDER", "Form 4 / 13D"],
+              ]
+                .map(
+                  ([code, label]) =>
+                    `<button type="button" class="seg-item ${
+                      (state.investorFilingsFilter || "ALL") === code ? "active" : ""
+                    }" data-ffilter="${code}">${label}</button>`
+                )
+                .join("")}
+            </div>
+          </div>
+          <div class="table-scroll">
+            <table class="quant-table">
+              <thead>
+                <tr>
+                  <th>Form</th>
+                  <th>Filing Date</th>
+                  <th>Report Period</th>
+                  <th>Disclosure Category &amp; Items</th>
+                  <th>EDGAR Document</th>
+                </tr>
+              </thead>
+              <tbody id="inv-filings-tbody">
+                <tr><td colspan="5" class="empty-cell">Querying live SEC EDGAR submissions...</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
 
         <div class="surface-card">
@@ -288,7 +384,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     const chgCls = chgPct >= 0 ? "positive" : "negative";
 
     const items = [
-      `<span class="insp-item"><span class="insp-k">Date</span><span class="insp-v">${fmtTime(ts)}</span></span>`,
+      `<span class="insp-item"><span class="insp-k">Date</span><span class="insp-v">${fmtTime(ts, "1d")}</span></span>`,
       `<span class="insp-item"><span class="insp-k">O</span><span class="insp-v">${fmtPrice(bar.open)}</span></span>`,
       `<span class="insp-item"><span class="insp-k">H</span><span class="insp-v">${fmtPrice(bar.high)}</span></span>`,
       `<span class="insp-item"><span class="insp-k">L</span><span class="insp-v">${fmtPrice(bar.low)}</span></span>`,
@@ -336,7 +432,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     wrapEl.style.height = `${380 + subCount * 105}px`;
 
     chartEl.innerHTML = "";
-    chart = LWC.createChart(chartEl, tvThemeOptions(false));
+    chart = LWC.createChart(chartEl, tvThemeOptions(false, { timeVisible: false }));
 
     candleSeries = chart.addSeries(
       LWC.CandlestickSeries,
@@ -499,6 +595,14 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         { color: "#fb923c", lineWidth: 1.35, priceLineVisible: false, lastValueVisible: false },
         paneIdx
       );
+      macdLineSeries.createPriceLine({
+        price: 0,
+        color: "rgba(148, 163, 184, 0.38)",
+        lineWidth: 1,
+        lineStyle: LWC.LineStyle.Dotted,
+        axisLabelVisible: false,
+        title: "",
+      });
       paneIdx += 1;
       stretch.push(1.05);
     } else {
@@ -521,6 +625,15 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       }
     });
 
+    const resetFab = $("btn-inv-reset-zoom");
+    if (resetFab && !resetFab.dataset.bound) {
+      resetFab.dataset.bound = "1";
+      resetFab.addEventListener("click", () => {
+        resetFab.hidden = true;
+        applyChartRange(state.investorChartRange || "6M");
+      });
+    }
+
     detachDragZoom = attachRubberBandDragZoom({
       wrapEl,
       marqueeEl: $("inv-zoom-marquee"),
@@ -528,23 +641,22 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       getChart: () => chart,
       getCandles: () => state.investorDossier?.candles || [],
       isZoomMode: () => true,
-      onZoomApplied: () => {
+      onManualZoom: () => {
         document
           .querySelectorAll("#inv-chart-range .seg-item")
           .forEach((b) => b.classList.remove("active"));
+        if ($("btn-inv-reset-zoom")) $("btn-inv-reset-zoom").hidden = false;
       },
-      onResetZoom: () => applyChartRange("ALL"),
+      onResetZoom: () => {
+        if ($("btn-inv-reset-zoom")) $("btn-inv-reset-zoom").hidden = true;
+        applyChartRange("ALL");
+      },
     });
-
-    detachPinch = attachTwoFingerPinchZoom(
-      chartEl,
-      () => chart,
-      () => state.investorDossier?.candles?.length || 0
-    );
   }
 
   function applyChartRange(code) {
     state.investorChartRange = code;
+    if ($("btn-inv-reset-zoom")) $("btn-inv-reset-zoom").hidden = true;
     document
       .querySelectorAll("#inv-chart-range .seg-item")
       .forEach((b) => b.classList.toggle("active", b.dataset.irange === code));
@@ -771,14 +883,22 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     $("inv-issuer-badge").textContent = d.issuer_or_industry;
 
     const earnEl = $("inv-earnings-badge");
-    if (f.next_earnings_date) {
-      earnEl.hidden = false;
-      earnEl.textContent = `Next Earnings: ${f.next_earnings_date}`;
-    } else if (f.div_ex_date) {
-      earnEl.hidden = false;
-      earnEl.textContent = `Ex-Div Date: ${f.div_ex_date}`;
-    } else {
-      earnEl.hidden = true;
+    if (earnEl) {
+      if (f.next_earnings_date) {
+        earnEl.hidden = false;
+        earnEl.textContent = `Next Earnings: ${formatCalendarCountdown(f.next_earnings_date)}`;
+      } else {
+        earnEl.hidden = true;
+      }
+    }
+    const divEl = $("inv-div-badge");
+    if (divEl) {
+      if (f.div_ex_date) {
+        divEl.hidden = false;
+        divEl.textContent = `Ex-Div: ${formatCalendarCountdown(f.div_ex_date)}`;
+      } else {
+        divEl.hidden = true;
+      }
     }
 
     $("inv-symbol").textContent = d.symbol;
@@ -804,9 +924,15 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       $("inv-fractal-chip").textContent = `H ${hVal} · ER ${erVal}`;
     }
 
+    const pz = d.price_zones || {};
     $("inv-52w-low").textContent = fmtPrice(d.low_52w);
     $("inv-52w-high").textContent = fmtPrice(d.high_52w);
-    $("inv-52w-pct-label").textContent = `${d.range_52w_pct.toFixed(0)}% of 52-Week Range`;
+    const dd52 = Number(pz.drawdown_from_52w_high_pct ?? 0);
+    const rec52 = Number(pz.recovery_to_52w_high_pct ?? 0);
+    $("inv-52w-pct-label").textContent =
+      dd52 >= 0.5
+        ? `${d.range_52w_pct.toFixed(0)}% of 52W Range · -${dd52.toFixed(1)}% off High (+${rec52.toFixed(1)}% to reclaim)`
+        : `${d.range_52w_pct.toFixed(0)}% of 52-Week Range (Near 52W High)`;
     $("inv-52w-fill").style.width = `${d.range_52w_pct.toFixed(1)}%`;
     $("inv-52w-thumb").style.left = `${d.range_52w_pct.toFixed(1)}%`;
 
@@ -837,16 +963,29 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       )
       .join("");
 
-    const pz = d.price_zones;
-    if ($("inv-zone-major-res")) {
-      $("inv-zone-major-res").textContent = fmtPrice(
-        pz.major_resistance_level ?? pz.resistance_level
-      );
+    const rr = Number(pz.reward_risk_ratio ?? 0);
+    if ($("inv-rr-pill")) {
+      $("inv-rr-pill").textContent = rr > 0 ? `R:R ${rr.toFixed(2)}x` : "R:R —";
+      $("inv-rr-pill").className = `badge mono-val ${
+        rr >= 2.0 ? "badge-pass" : rr >= 1.2 ? "badge-warn" : "badge-fail"
+      }`;
     }
-    $("inv-zone-res").textContent = fmtPrice(pz.resistance_level);
+    const upMaj = Number(pz.upside_to_major_pct ?? 0);
+    const upRes = Number(pz.upside_to_resistance_pct ?? 0);
+    const riskStop = Number(pz.risk_to_stop_pct ?? 0);
+    if ($("inv-zone-major-res")) {
+      $("inv-zone-major-res").textContent = `${fmtPrice(
+        pz.major_resistance_level ?? pz.resistance_level
+      )}${upMaj > 0 ? ` (+${upMaj.toFixed(1)}%)` : ""}`;
+    }
+    $("inv-zone-res").textContent = `${fmtPrice(pz.resistance_level)}${
+      upRes > 0 ? ` (+${upRes.toFixed(1)}%)` : ""
+    }`;
     $("inv-zone-acc").textContent = `${fmtPrice(pz.accumulation_low)} – ${fmtPrice(pz.accumulation_high)}`;
     $("inv-zone-sup").textContent = fmtPrice(pz.support_level);
-    $("inv-zone-stop").textContent = fmtPrice(pz.protective_stop);
+    $("inv-zone-stop").textContent = `${fmtPrice(pz.protective_stop)}${
+      riskStop > 0 ? ` (-${riskStop.toFixed(1)}%)` : ""
+    }`;
 
     renderTechnicalGuide(d);
 
@@ -855,6 +994,14 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       d.security_kind === "Exchange-Traded Fund" ||
       d.security_kind === "Passive ETF";
     const isCrypto = d.security_kind === "Digital Asset";
+    if ($("inv-fund-subtitle")) {
+      const cov = Number(d.fundamental_coverage_pct ?? 100);
+      $("inv-fund-subtitle").textContent = isCrypto
+        ? "24/7 exchange liquidity, realized volatility & 52-week range"
+        : isFund
+        ? "Fund yield, beta, realized volatility & trailing performance"
+        : `Observed ratio coverage: ${cov.toFixed(0)}% (strictly zero imputed ratios)`;
+    }
     const fundItems = isCrypto
       ? [
           ["Asset Class", "24/7 Spot Digital Asset"],
@@ -877,7 +1024,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         ]
       : [
           ["Market Cap", f.market_cap_view || "Listed Equity"],
+          ["Revenue (TTM)", f.revenue_ttm || (f.price_to_sales != null ? `P/S ${f.price_to_sales.toFixed(2)}x` : "—")],
           ["Trailing / Fwd P/E", f.trailing_pe != null || f.forward_pe != null ? `${f.trailing_pe != null ? f.trailing_pe.toFixed(1) : "—"}x / ${f.forward_pe != null ? f.forward_pe.toFixed(1) : "—"}x` : "—"],
+          ["EPS (Trail -> Fwd)", f.trailing_eps != null || f.forward_eps != null ? `${f.trailing_eps != null ? `$${f.trailing_eps.toFixed(2)}` : "—"} -> ${f.forward_eps != null ? `$${f.forward_eps.toFixed(2)}` : "—"}` : "—"],
           ["Implied Fwd EPS Growth", d.implied_eps_growth_pct != null ? fmtPct(d.implied_eps_growth_pct) : "—"],
           ["GARP PEG Ratio", d.peg_ratio != null ? `${d.peg_ratio.toFixed(2)}x` : "—"],
           ["Gross / Net Margin", f.gross_margin_pct != null || f.net_margin_pct != null ? `${f.gross_margin_pct != null ? f.gross_margin_pct.toFixed(1) : "—"}% / ${f.net_margin_pct != null ? f.net_margin_pct.toFixed(1) : "—"}%` : "—"],
@@ -959,6 +1108,167 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     }
 
     populateChart(d);
+    loadPeerAndFilingsContext(d);
+    aiBriefCtrl?.refresh();
+  }
+
+  function renderSecFilingsRows() {
+    const tbody = $("inv-filings-tbody");
+    const metaEl = $("inv-filings-meta");
+    if (!tbody) return;
+    if (!activeFilingsPayload || !Array.isArray(activeFilingsPayload.filings)) {
+      tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">Querying live SEC EDGAR submissions...</td></tr>`;
+      return;
+    }
+    const { symbol, cik, company_name, sic_description, fiscal_year_end, filings } =
+      activeFilingsPayload;
+    if (metaEl) {
+      if (cik) {
+        const fy =
+          fiscal_year_end && fiscal_year_end.length === 4
+            ? ` · FYE ${fiscal_year_end.slice(0, 2)}/${fiscal_year_end.slice(2)}`
+            : "";
+        metaEl.textContent = `${company_name || symbol} · SEC CIK ${cik}${
+          sic_description ? ` · ${sic_description}` : ""
+        }${fy}`;
+      } else {
+        metaEl.textContent = `Direct corporate Form 10-K/10-Q/8-K filings apply to SEC-registered corporate issuers (${symbol} is priced via fund/exchange feed).`;
+      }
+    }
+
+    const filter = state.investorFilingsFilter || "ALL";
+    const filtered = filings.filter((item) => {
+      const fm = String(item.form || "").toUpperCase();
+      if (filter === "PERIODIC") {
+        return fm.startsWith("10-K") || fm.startsWith("10-Q") || fm === "20-F" || fm === "40-F";
+      }
+      if (filter === "EVENTS") return fm.startsWith("8-K") || fm === "6-K";
+      if (filter === "INSIDER") return fm === "4" || fm.startsWith("SC 13") || fm === "DEF 14A";
+      return true;
+    });
+
+    if (!filtered.length) {
+      tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">${
+        cik
+          ? "No recent SEC filings match the selected form filter."
+          : `No corporate SEC 10-K/10-Q submissions indexed for ${escapeHtml(symbol)}.`
+      }</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = filtered
+      .map((f) => {
+        const fm = String(f.form || "");
+        const badgeCls =
+          fm.startsWith("10-K") || fm.startsWith("10-Q") || fm === "20-F"
+            ? "badge-pass"
+            : fm.startsWith("8-K")
+            ? "badge-warn"
+            : "";
+        return `
+          <tr>
+            <td><span class="badge ${badgeCls} mono-val">${escapeHtml(fm)}</span></td>
+            <td class="mono-val">${escapeHtml(f.filing_date || "—")}</td>
+            <td class="mono-val">${escapeHtml(f.report_date || "—")}</td>
+            <td>
+              <strong>${escapeHtml(f.category || "SEC Filing")}</strong>
+              ${
+                f.description && f.description !== f.category
+                  ? `<span style="color:var(--text-secondary);margin-left:6px;font-size:11.5px;">${escapeHtml(
+                      f.description
+                    )}</span>`
+                  : ""
+              }
+            </td>
+            <td>
+              <a href="${escapeHtml(safeHttpUrl(f.url))}" target="_blank" rel="noopener noreferrer" class="btn-outline compact" style="display:inline-flex;align-items:center;gap:4px;text-decoration:none;">
+                <span>Open Filing</span>
+                <svg class="icon-13"><use href="#ic-external"></use></svg>
+              </a>
+            </td>
+          </tr>`;
+      })
+      .join("");
+  }
+
+  async function loadPeerAndFilingsContext(d) {
+    const seq = ++contextReqSeq;
+    const sym = d.symbol;
+    if ($("inv-filings-sym")) $("inv-filings-sym").textContent = sym;
+
+    const filingsCard = $("inv-sec-filings-card");
+    const isCrypto = d.security_kind === "Digital Asset";
+    if (filingsCard) {
+      filingsCard.hidden = isCrypto || sym.startsWith("STRESS-");
+    }
+
+    const [peersRes, filingsRes] = await Promise.all([
+      fetchLiveSectorPeers(sym, 5).catch(() => ({ sectorLabel: d.universe, rows: [] })),
+      isCrypto || sym.startsWith("STRESS-")
+        ? Promise.resolve({ symbol: sym, cik: null, filings: [] })
+        : fetchCompanyFilings(sym).catch(() => ({ symbol: sym, cik: null, filings: [] })),
+    ]);
+
+    if (seq !== contextReqSeq || state.symbol !== sym) return;
+
+    if ($("inv-peers-sector-label")) {
+      $("inv-peers-sector-label").textContent = peersRes.sectorLabel || d.universe || "Live Peers";
+    }
+    const peersTbody = $("inv-peers-tbody");
+    if (peersTbody) {
+      const rows = peersRes.rows || [];
+      if (!rows.length) {
+        peersTbody.innerHTML = `<tr><td colspan="10" class="empty-cell">No live sector peers available right now.</td></tr>`;
+      } else {
+        peersTbody.innerHTML = rows
+          .map((r) => {
+            const px = r.isTarget && r.lastPrice == null ? d.last_price : r.lastPrice;
+            const chg = r.isTarget && r.dayChangePct == null ? d.day_change_pct : r.dayChangePct;
+            const chgCls = (chg ?? 0) >= 0 ? "positive" : "negative";
+            const rowStyle = r.isTarget
+              ? 'style="background:rgba(56,189,248,0.09);cursor:pointer;"'
+              : 'style="cursor:pointer;"';
+            return `
+              <tr data-peer-sym="${escapeHtml(r.symbol)}" ${rowStyle}>
+                <td class="mono-val"><strong>${escapeHtml(r.symbol)}</strong>${
+              r.isTarget ? ' <span class="badge badge-pass" style="margin-left:4px;">ACTIVE</span>' : ""
+            }</td>
+                <td>${escapeHtml(r.name || r.symbol)}</td>
+                <td class="num mono-val">${px != null ? fmtPrice(px) : "—"}</td>
+                <td class="num mono-val ${chg != null ? chgCls : ""}">${
+              chg != null ? fmtPct(chg) : "—"
+            }</td>
+                <td class="num mono-val">${escapeHtml(r.marketCap || "—")}</td>
+                <td class="num mono-val">${r.forwardPe != null ? `${r.forwardPe.toFixed(1)}x` : "—"}</td>
+                <td class="num mono-val">${r.roePct != null ? `${r.roePct.toFixed(1)}%` : "—"}</td>
+                <td class="num mono-val">${
+              r.netMarginPct != null ? `${r.netMarginPct.toFixed(1)}%` : "—"
+            }</td>
+                <td class="num mono-val">${
+              r.dividendYieldPct != null ? `${r.dividendYieldPct.toFixed(2)}%` : "—"
+            }</td>
+                <td class="num mono-val">${
+              r.range52wPct != null ? `${r.range52wPct.toFixed(0)}%` : "—"
+            }</td>
+              </tr>`;
+          })
+          .join("");
+
+        peersTbody.querySelectorAll("tr[data-peer-sym]").forEach((tr) => {
+          tr.addEventListener("click", async () => {
+            const peerSym = tr.dataset.peerSym;
+            if (peerSym && peerSym !== state.symbol) {
+              await navigateTo("investor", { symbol: peerSym });
+            }
+          });
+        });
+      }
+    }
+
+    if (!isCrypto && !sym.startsWith("STRESS-")) {
+      activeFilingsPayload = filingsRes;
+      renderSecFilingsRows();
+    }
   }
 
   return {
@@ -966,6 +1276,18 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       outlet.innerHTML = template();
       const chartEl = $("tv-investor-chart");
       buildInvestorChart();
+      aiBriefCtrl = mountAiBriefCard($("inv-ai-brief-slot"), {
+        scope: "investor",
+        title: "Grounded Equity & Fund Research Synthesis",
+        subtitle:
+          "Every figure is verified directly against live OHLCV technicals, observed fundamentals, and news catalysts",
+        getRawData: () => state.investorDossier,
+        followUpChips: [
+          "Valuation vs. Sector Peers",
+          "Support, Stop & R:R Entry Plan",
+          "Key Earnings & Downside Risks",
+        ],
+      });
 
       onResize = () => {
         if (chart && chartEl.clientWidth > 0 && chartEl.clientHeight > 0) {
@@ -1028,6 +1350,18 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         btn.addEventListener("click", () => applyChartRange(btn.dataset.irange));
       });
 
+      outlet.querySelectorAll("#inv-filings-filter .seg-item").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.investorFilingsFilter = btn.dataset.ffilter || "ALL";
+          outlet
+            .querySelectorAll("#inv-filings-filter .seg-item")
+            .forEach((b) =>
+              b.classList.toggle("active", b.dataset.ffilter === state.investorFilingsFilter)
+            );
+          renderSecFilingsRows();
+        });
+      });
+
       unsubStore = subscribeStore((topic) => {
         if (topic === "theme" && chart && state.investorDossier) {
           buildInvestorChart();
@@ -1066,6 +1400,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     },
 
     unmount() {
+      aiBriefCtrl?.destroy();
       if (detachPinch) detachPinch();
       if (detachDragZoom) detachDragZoom();
       if (unsubStore) unsubStore();

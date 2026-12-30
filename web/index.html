@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=4.7.0" />
+  <link rel="stylesheet" href="./styles.css?v=5.0.0" />
   <script src="./vendor/lightweight-charts.standalone.production.js"></script>
   <script src="./vendor/supabase.min.js"></script>
 </head>
@@ -101,7 +101,7 @@
         </a>
         <a href="/audit" class="nav-tab" data-route="audit" data-hub-vis="quant" id="nav-link-audit" hidden>
           Audit
-          <span class="status-chip pass" id="nav-audit-pill">12/12</span>
+          <span class="status-chip pass" id="nav-audit-pill">16/16</span>
         </a>
 
         <a href="/workspace" class="nav-tab" data-route="workspace" data-hub-vis="investor,advanced,quant" id="nav-link-workspace">
@@ -157,6 +157,8 @@
       </button>
     </div>
 
+    <div class="synthetic-warning-banner" id="synthetic-data-banner" role="alert" hidden></div>
+
     <div class="toast-banner" id="app-toast" hidden></div>
 
     <!-- Dynamic Router Layout: #control-sidebar mounts ONLY on /terminal/:symbol; #route-outlet mounts the active lazy page module -->
@@ -196,10 +198,11 @@
       </div>
 
       <div class="cmd-subfilter-bar" id="cmd-live-sponsors-bar" hidden></div>
+      <div class="cmd-recent-strip" id="cmd-recent-strip" hidden></div>
 
       <div class="cmd-results-meta">
         <span id="cmd-results-count">Querying live market registry...</span>
-        <span>Type any ticker or company name for live global search · Click star to pin</span>
+        <span>Up/Down to select · Enter to open · Shift+Enter to +Basket · Star to pin</span>
       </div>
 
       <div class="cmd-results-list" id="cmd-results-list"></div>
@@ -209,7 +212,7 @@
           <span>Direct live exchange lookup:</span>
           <button type="button" class="btn-tonal xs" id="btn-cmd-use-typed">Load Typed Symbol</button>
         </div>
-        <span class="cmd-hint">ESC to close</span>
+        <span class="cmd-hint">Enter: inspect · Shift+Enter: +Portfolio · ESC: close</span>
       </div>
     </div>
   </div>
@@ -221,8 +224,8 @@
         <div class="modal-brand-head">
           <img src="./assets/logo-128.png" alt="OxideQuant Logo" class="modal-logo-img" width="42" height="42" />
           <div>
-            <h2>OxideQuant v4.7 — Live Market Research, 10-Category SEC 13F Explorer &amp; Multi-Asset Quant Lab</h2>
-            <p class="card-subtitle">Synchronized 4-pane technical &amp; support/resistance dossiers, 10 live SEC EDGAR Form 13F-HR institutional categories with QoQ diffs, 12 asset sectors, 8 causal T+1 quant models, and 12/12 self-auditing mathematical invariants.</p>
+            <h2>OxideQuant v5.0 — Live Market Research, Grounded Gemini AI Co-Analyst, 10-Category SEC 13F Explorer &amp; Quant Lab</h2>
+            <p class="card-subtitle">Synchronized 4-pane technical &amp; support/resistance dossiers, Gemini AI grounded co-analyst, 10 live SEC EDGAR Form 13F-HR institutional categories with full-book QoQ diffs, 12 asset sectors, 8 causal T+1 quant models, HRP &amp; Ledoit-Wolf shrinkage, and 16/16 self-auditing mathematical invariants.</p>
           </div>
         </div>
         <button type="button" class="icon-btn" id="btn-close-guide" aria-label="Close modal">
@@ -259,6 +262,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=4.7.0"></script>
+  <script type="module" src="./src/main.js?v=5.0.0"></script>
 </body>
 </html>

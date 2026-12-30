@@ -586,6 +586,16 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       }
     });
 
+    if (state.passwordRecoveryActive) {
+      state.passwordRecoveryActive = false;
+      setFeedback(
+        "Recovery session active — enter a new password above and click Update Password.",
+        "info",
+        "prof-security-feedback"
+      );
+      setTimeout(() => $("prof-new-password")?.focus(), 40);
+    }
+
     $("btn-prof-save-td")?.addEventListener("click", () => {
       const key = ($("prof-td-key")?.value || "").trim();
       state.twelveDataKey = key;
@@ -718,9 +728,12 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                     <input type="email" id="auth-email" class="text-input" placeholder="investor@domain.com" required autocomplete="email" />
                   </div>
                   <div id="auth-password-field-wrap">
-                    <div style="display:flex;align-items:center;justify-content:space-between;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
                       <label class="field-label" for="auth-password">Password (minimum 6 characters)</label>
-                      <button type="button" class="text-action" id="btn-toggle-pw-vis" style="background:none;border:0;font-size:11px;cursor:pointer;padding:0;margin-bottom:4px;">Show</button>
+                      <div style="display:flex;align-items:center;gap:10px;margin-bottom:4px;">
+                        <button type="button" class="text-action" id="btn-forgot-password" style="background:none;border:0;font-size:11px;cursor:pointer;padding:0;">Forgot Password?</button>
+                        <button type="button" class="text-action" id="btn-toggle-pw-vis" style="background:none;border:0;font-size:11px;cursor:pointer;padding:0;">Show</button>
+                      </div>
                     </div>
                     <input type="password" id="auth-password" class="text-input" placeholder="Enter password" minlength="6" required autocomplete="current-password" />
                   </div>
@@ -792,6 +805,35 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         const nextType = inp.type === "password" ? "text" : "password";
         inp.type = nextType;
         btn.textContent = nextType === "password" ? "Show" : "Hide";
+      });
+
+      $("btn-forgot-password")?.addEventListener("click", async () => {
+        if (!state.sb) {
+          setFeedback("Account service is temporarily unavailable.", "error");
+          return;
+        }
+        const email = ($("auth-email")?.value || "").trim();
+        if (!email) {
+          setFeedback("Enter your email address above first, then click Forgot Password?.", "info");
+          $("auth-email")?.focus();
+          return;
+        }
+        const btn = $("btn-forgot-password");
+        if (btn) btn.disabled = true;
+        setFeedback("");
+        try {
+          const redirectTo = `${window.location.origin}${APP_BASE}/auth`;
+          const { error } = await state.sb.auth.resetPasswordForEmail(email, { redirectTo });
+          if (error) throw error;
+          setFeedback(
+            `Password recovery link sent to ${email}. Click the link in your inbox to set a new password.`,
+            "ok"
+          );
+        } catch (err) {
+          setFeedback(err.message || String(err), "error");
+        } finally {
+          if (btn) btn.disabled = false;
+        }
       });
 
       outlet.querySelectorAll("#auth-mode-tabs .seg-item").forEach((btn) => {

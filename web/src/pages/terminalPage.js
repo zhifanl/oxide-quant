@@ -1,4 +1,6 @@
 import { createTerminalChartsManager } from "../charts/terminalCharts.js";
+import { applyColorblindMode } from "../charts/theme.js";
+import { mountAiBriefCard } from "../components/aiBriefCard.js";
 import { mountParameterRail } from "../components/parameterRail.js";
 import { saveStrategySnapshot } from "../services/cloudSync.js";
 import { executeBacktest } from "../services/engine.js";
@@ -34,6 +36,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   let unsubStore = null;
   let onResize = null;
   let onDocClick = null;
+  let onKeyDown = null;
+  let aiBriefCtrl = null;
 
   function clearPresetHighlight() {
     document
@@ -118,6 +122,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           <div class="kpi-card"><div class="kpi-label">Tail Risk (95% CVaR)</div><div class="kpi-value negative" id="kpi-cvar">—</div><div class="kpi-sub" id="kpi-var-skew">VaR 95%: — | Skew: —</div></div>
           <div class="kpi-card"><div class="kpi-label">Win Rate &amp; Profit Factor</div><div class="kpi-value" id="kpi-win-pf">—</div><div class="kpi-sub" id="kpi-trades-fees">0 trades | Friction: —</div></div>
         </div>
+
+        <div id="term-ai-brief-slot"></div>
 
         <div class="surface-card" id="panel-lab-price">
           <div class="card-header">
@@ -461,6 +467,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     charts.populateEquityData(res);
     renderMonthlyHeatmap(res.monthly_returns);
     renderTradeBlotter(res.trades);
+    aiBriefCtrl?.refresh();
   }
 
   async function runAndRender() {
@@ -484,6 +491,18 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   return {
     async mount(outlet) {
       outlet.innerHTML = template();
+      aiBriefCtrl = mountAiBriefCard($("term-ai-brief-slot"), {
+        scope: "terminal",
+        title: "Active Tear-Sheet & T+1 Microstructure Co-Analyst",
+        subtitle:
+          "Explains net alpha vs. Buy & Hold, Hurst/OU regime alignment, drawdown recovery, and round-trip trade expectancy",
+        getRawData: () => state.backtestResult,
+        followUpChips: [
+          "Why Did Strategy Beat or Lag Buy & Hold?",
+          "Tail Risk, CVaR & Max Drawdown",
+          "Win Rate vs. Payoff Ratio Asymmetry",
+        ],
+      });
       unmountRail = mountParameterRail($("control-sidebar"), runAndRender);
       $("workspace-grid")?.setAttribute(
         "data-layout",
@@ -600,7 +619,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       });
 
       $("btn-palette-toggle").addEventListener("click", () => {
-        state.colorblindSafe = !state.colorblindSafe;
+        applyColorblindMode(!state.colorblindSafe);
         $("btn-palette-toggle").textContent = `Accessible Palette: ${state.colorblindSafe ? "On" : "Off"}`;
         if (state.backtestResult) renderTearSheet(state.backtestResult);
       });
@@ -662,9 +681,35 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         );
       });
 
+      onKeyDown = (e) => {
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        if ($("command-modal")?.classList.contains("open") || $("guide-modal")?.classList.contains("open")) {
+          return;
+        }
+        const tag = (document.activeElement?.tagName || "").toUpperCase();
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+        if (e.key === "[") {
+          e.preventDefault();
+          $("btn-toggle-rail")?.click();
+        } else if (e.key === "+" || e.key === "=") {
+          e.preventDefault();
+          charts.zoom(0.75);
+        } else if (e.key === "-") {
+          e.preventDefault();
+          charts.zoom(1.33);
+        } else if (e.key === "0") {
+          e.preventDefault();
+          setHorizonPreset("ALL");
+        }
+      };
+      window.addEventListener("keydown", onKeyDown);
+
       unsubStore = subscribeStore((topic) => {
-        if (topic === "theme") {
+        if (topic === "theme" || topic === "colorblind") {
           charts.applyThemeToCharts();
+          if ($("btn-palette-toggle")) {
+            $("btn-palette-toggle").textContent = `Accessible Palette: ${state.colorblindSafe ? "On" : "Off"}`;
+          }
           if (state.backtestResult) renderTearSheet(state.backtestResult);
         }
         if (topic === "backtest" && state.backtestResult) {
@@ -672,8 +717,14 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         }
       });
 
-      if (state.backtestResult?.symbol === state.symbol) {
-        renderTearSheet(state.backtestResult);
+      const cached = state.backtestResult;
+      if (
+        cached &&
+        cached.symbol === state.symbol &&
+        cached.timeframe === state.timeframe &&
+        cached.strategy_id === state.strategyId
+      ) {
+        renderTearSheet(cached);
       } else {
         await runAndRender();
       }
@@ -686,10 +737,12 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     },
 
     unmount() {
+      aiBriefCtrl?.destroy();
       if (unmountRail) unmountRail();
       if (unsubStore) unsubStore();
       if (onResize) window.removeEventListener("resize", onResize);
       if (onDocClick) document.removeEventListener("click", onDocClick);
+      if (onKeyDown) window.removeEventListener("keydown", onKeyDown);
       charts.destroy();
     },
   };

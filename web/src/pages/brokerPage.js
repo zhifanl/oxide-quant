@@ -121,10 +121,12 @@ function describeLiveBrokerState(snap) {
 export function createPageController({ navigateTo }) {
   let priceChart = null;
   let candleSeries = null;
+  let markersPlugin = null;
   let fastSeries = null;
   let slowSeries = null;
   let stopPriceLine = null;
   let tpPriceLine = null;
+  let pendingPriceLine = null;
   let eqChart = null;
   let stratEq = null;
   let benchEq = null;
@@ -626,7 +628,7 @@ export function createPageController({ navigateTo }) {
       fastSeries.setData(fData);
       slowSeries.setData(sData);
 
-      for (const line of [stopPriceLine, tpPriceLine]) {
+      for (const line of [stopPriceLine, tpPriceLine, pendingPriceLine]) {
         if (line) {
           try {
             candleSeries.removePriceLine(line);
@@ -635,6 +637,22 @@ export function createPageController({ navigateTo }) {
       }
       stopPriceLine = null;
       tpPriceLine = null;
+      pendingPriceLine = null;
+
+      const isDaily = snap.timeframe === "1d" || snap.timeframe === "1w";
+      priceChart?.applyOptions({ timeScale: { timeVisible: !isDaily } });
+      eqChart?.applyOptions({ timeScale: { timeVisible: !isDaily } });
+
+      if (snap.has_pending_order && snap.last_price > 0) {
+        pendingPriceLine = candleSeries.createPriceLine({
+          price: snap.last_price,
+          color: "#f59e0b",
+          lineWidth: 1,
+          lineStyle: LWC.LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: "T+1 QUEUED ORDER",
+        });
+      }
 
       if (snap.open_position) {
         stopPriceLine = candleSeries.createPriceLine({
@@ -655,6 +673,42 @@ export function createPageController({ navigateTo }) {
             title: "TAKE PROFIT",
           });
         }
+      }
+
+      if (markersPlugin) {
+        const candleTimes = new Set(snap.candles.map((c) => c.timestamp));
+        const markers = [];
+        for (const tr of snap.trades || []) {
+          if (candleTimes.has(tr.entry_time)) {
+            markers.push({
+              time: tr.entry_time,
+              position: "belowBar",
+              color: posHex(),
+              shape: "arrowUp",
+              text: `BUY ${fmtPrice(tr.entry_price)}`,
+            });
+          }
+          if (candleTimes.has(tr.exit_time)) {
+            markers.push({
+              time: tr.exit_time,
+              position: "aboveBar",
+              color: tr.net_pnl >= 0 ? posHex() : negHex(),
+              shape: "arrowDown",
+              text: `${tr.net_pnl >= 0 ? "+" : ""}${tr.return_pct.toFixed(1)}%`,
+            });
+          }
+        }
+        if (snap.open_position && candleTimes.has(snap.open_position.entry_time)) {
+          markers.push({
+            time: snap.open_position.entry_time,
+            position: "belowBar",
+            color: posHex(),
+            shape: "arrowUp",
+            text: `OPEN ${fmtPrice(snap.open_position.entry_price)}`,
+          });
+        }
+        markers.sort((a, b) => a.time - b.time);
+        markersPlugin.setMarkers(markers);
       }
     }
 
@@ -716,6 +770,7 @@ export function createPageController({ navigateTo }) {
         wickUpColor: posHex(),
         wickDownColor: negHex(),
       });
+      markersPlugin = LWC.createSeriesMarkers(candleSeries, []);
       fastSeries = priceChart.addSeries(LWC.LineSeries, {
         color: "#38bdf8",
         lineWidth: 1.8,

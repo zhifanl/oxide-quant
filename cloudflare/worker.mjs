@@ -1,5 +1,10 @@
 import { AutonomousBrokerDO } from "./brokerDO.mjs";
 import {
+  handleEdgeAiInsight,
+  handleEdgeAiModels,
+  handleEdgeAiStatus,
+} from "./geminiAi.mjs";
+import {
   fetchCachedIntel,
   fetchEdgeBatchFundamentals,
   fetchEdgeFundamentals,
@@ -24,7 +29,7 @@ const SECURITY_HEADERS = {
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: https:",
     "frame-src https://challenges.cloudflare.com",
-    "connect-src 'self' ws: wss: https://ocelzaeagahhwmreothi.supabase.co wss://ocelzaeagahhwmreothi.supabase.co https://challenges.cloudflare.com https://quote.cnbc.com https://ts-api.cnbc.com https://symlookup.cnbc.com https://api.queryly.com https://api.rss2json.com https://data-api.binance.vision https://api.exchange.coinbase.com https://api.coinbase.com https://api.twelvedata.com",
+    "connect-src 'self' ws: wss: https://ocelzaeagahhwmreothi.supabase.co wss://ocelzaeagahhwmreothi.supabase.co https://challenges.cloudflare.com https://generativelanguage.googleapis.com https://quote.cnbc.com https://ts-api.cnbc.com https://symlookup.cnbc.com https://api.queryly.com https://api.rss2json.com https://data-api.binance.vision https://api.exchange.coinbase.com https://api.coinbase.com https://api.twelvedata.com",
     "object-src 'none'",
     "base-uri 'self'",
     "frame-ancestors 'none'",
@@ -251,7 +256,9 @@ async function verifyDeskAuth(request, env, fallbackDeskId) {
     if (!aud.includes("authenticated")) {
       return { ok: false, status: 401, error: "invalid_jwt_audience" };
     }
-    if (payload?.iss && payload.iss !== `${supabaseBaseUrl}/auth/v1`) {
+    if (header?.alg === "ES256" && payload?.iss !== `${supabaseBaseUrl}/auth/v1`) {
+      return { ok: false, status: 401, error: "invalid_jwt_issuer" };
+    } else if (payload?.iss && payload.iss !== `${supabaseBaseUrl}/auth/v1`) {
       return { ok: false, status: 401, error: "invalid_jwt_issuer" };
     }
     const sub = String(payload?.sub || "").trim();
@@ -436,7 +443,7 @@ export default {
           {
             status: "ok",
             engine: "cloudflare-edge-rust-wasm",
-            version: "4.7.0",
+            version: "5.0.0",
             edge_colo: colo,
             turnstile_sitekey: tsEnabled ? env.TURNSTILE_SITEKEY : null,
             capabilities: {
@@ -504,6 +511,23 @@ export default {
           200,
           { "X-Oxide-Colo": colo }
         );
+      }
+
+      // 3b. $0.00 Free-Tier Google Gemini Co-Analyst Endpoints (Live Model Discovery + Edge-Cached Grounded JSON)
+      if (path === "/api/ai/status" && request.method === "GET") {
+        const st = await handleEdgeAiStatus(env);
+        return replyJson(st, 200, { "X-Oxide-Colo": colo });
+      }
+
+      if (path === "/api/ai/models" && request.method === "GET") {
+        const modelsPayload = await handleEdgeAiModels(request, env);
+        return replyJson(modelsPayload, 200, { "X-Oxide-Colo": colo });
+      }
+
+      if (path === "/api/ai/insight" && request.method === "POST") {
+        const payload = await readBoundedJson(request);
+        const result = await handleEdgeAiInsight(request, env, ctx, payload);
+        return replyJson(result.body, result.status, { "X-Oxide-Colo": colo });
       }
 
       // 4. Phase 2: 24/7 Autonomous SQLite Durable Object Paper Broker + WebSocket Streaming
@@ -714,7 +738,7 @@ export default {
         const [datasets, fundMap] = await Promise.all([
           Promise.all(
             syms.map((s) =>
-              loadEdgeMarketCandles(wasm, s, "1d", 160, 0, ctx, req.twelve_data_key, true)
+              loadEdgeMarketCandles(wasm, s, "1d", 160, 0, ctx, req.twelve_data_key, false)
             )
           ),
           fetchEdgeBatchFundamentals(syms),
@@ -763,9 +787,14 @@ export default {
 
         const { map } = await getLiveUniverseMap(env, ctx);
         const limit = Math.max(120, Math.min(750, Number(req.limit) || 400));
-        const datasets = await Promise.all(
-          uniqueSyms.map((s) => loadEdgeMarketCandles(wasm, s, "1d", limit, 0, ctx, req.twelve_data_key))
-        );
+        const [datasets, fundMap] = await Promise.all([
+          Promise.all(
+            uniqueSyms.map((s) =>
+              loadEdgeMarketCandles(wasm, s, "1d", limit, 0, ctx, req.twelve_data_key)
+            )
+          ),
+          fetchEdgeBatchFundamentals(uniqueSyms),
+        ]);
 
         const report = JSON.parse(
           wasm.wasm_run_portfolio_json(
@@ -777,6 +806,7 @@ export default {
                   name: meta.name,
                   universe: meta.universe,
                   issuer_or_industry: meta.issuer_or_industry,
+                  fundamentals: fundMap.get(ds.symbol) || null,
                   candles: ds.candles,
                 };
               }),
@@ -831,7 +861,7 @@ export default {
 
         if (!env.OXIDE_INTEL_KV || !env.BROKER_DO) return;
         try {
-          const listed = await env.OXIDE_INTEL_KV.list({ prefix: "active_desk:v2:", limit: 50 });
+          const listed = await env.OXIDE_INTEL_KV.list({ prefix: "active_desk:v2:", limit: 20 });
           const deskKeys = listed?.keys || [];
           if (deskKeys.length === 0) return;
           await Promise.all(

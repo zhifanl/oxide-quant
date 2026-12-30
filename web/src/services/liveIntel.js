@@ -257,6 +257,176 @@ export async function fetchInstitution13FReport(cik, limit = state.inst13fLimit 
   return data;
 }
 
+export async function fetchCompanyFilings(symbol) {
+  const upper = String(symbol || "").trim().toUpperCase();
+  if (!upper || upper.startsWith("STRESS-") || isCryptoSymbol(upper)) {
+    return { symbol: upper, cik: null, filings: [] };
+  }
+  const cached = state.companyFilingsCache.get(upper);
+  if (cached && Date.now() - cached.ts < 5 * 60_000) {
+    return cached.data;
+  }
+  const qs = `action=company_filings&symbol=${encodeURIComponent(upper)}`;
+  try {
+    let resp = await fetch(buildIntelUrl(qs));
+    if (!resp.ok && state.runtimeMode === "server" && !state.isCloudflareEdge) {
+      resp = await fetch(`${LIVE_INTEL_URL}?${qs}`);
+    }
+    if (resp.ok) {
+      recordEdgeCacheHeader(resp);
+      const data = await resp.json();
+      if (data && Array.isArray(data.filings)) {
+        state.companyFilingsCache.set(upper, { ts: Date.now(), data });
+        return data;
+      }
+    }
+  } catch (_) {}
+  return { symbol: upper, cik: null, filings: [] };
+}
+
+export async function fetchLiveSectorPeers(symbol, maxPeers = 5) {
+  const upper = String(symbol || "").trim().toUpperCase();
+  if (!upper || upper.startsWith("STRESS-")) {
+    return { sectorLabel: "Stress Scenario", rows: [] };
+  }
+  const cached = state.peerBenchmarksCache.get(upper);
+  if (cached && Date.now() - cached.ts < 2 * 60_000) {
+    return cached.data;
+  }
+
+  const targetMeta = getInstrumentMeta(upper);
+  const allInstruments = state.catalog?.instruments || state.liveUniverse?.instruments || [];
+  const sameSector = [];
+  const sameUniverse = [];
+  for (const inst of allInstruments) {
+    const s = String(inst?.symbol || "").trim().toUpperCase();
+    if (!s || s === upper || s.startsWith("STRESS-")) continue;
+    if (targetMeta.sector && inst.sector === targetMeta.sector) {
+      sameSector.push(inst);
+    } else if (targetMeta.universe && inst.universe === targetMeta.universe) {
+      sameUniverse.push(inst);
+    }
+  }
+  const peerInsts = [...sameSector, ...sameUniverse].slice(0, maxPeers);
+  const peerSyms = peerInsts.map((i) => i.symbol.toUpperCase());
+  const allSyms = [upper, ...peerSyms];
+
+  if (isCryptoSymbol(upper)) {
+    try {
+      const resp = await fetch("https://data-api.binance.vision/api/v3/ticker/24hr");
+      if (resp.ok) {
+        const list = await resp.json();
+        const byPair = new Map();
+        for (const r of list || []) {
+          if (r?.symbol) byPair.set(String(r.symbol).toUpperCase(), r);
+        }
+        const rows = allSyms
+          .map((sym) => {
+            const pair = sym.endsWith("-USD") ? `${sym.slice(0, -4)}USDT` : sym;
+            const tk = byPair.get(pair);
+            const meta = getInstrumentMeta(sym);
+            const last = parseCleanFloat(tk?.lastPrice);
+            const hi = parseCleanFloat(tk?.highPrice);
+            const lo = parseCleanFloat(tk?.lowPrice);
+            const rangePct =
+              last != null && hi != null && lo != null && hi > lo
+                ? ((last - lo) / (hi - lo)) * 100
+                : null;
+            return {
+              symbol: sym,
+              name: meta.name || sym,
+              isTarget: sym === upper,
+              lastPrice: last,
+              dayChangePct: parseCleanFloat(tk?.priceChangePercent),
+              marketCap: tk?.quoteVolume
+                ? `$${(Number(tk.quoteVolume) / 1e6).toFixed(0)}M 24h Vol`
+                : "24/7 Spot",
+              forwardPe: null,
+              roePct: null,
+              netMarginPct: null,
+              dividendYieldPct: null,
+              range52wPct: rangePct,
+            };
+          })
+          .filter((r) => r.lastPrice != null || r.isTarget);
+        const res = {
+          sectorLabel: targetMeta.sector_label || "Digital Assets (24/7)",
+          rows,
+        };
+        state.peerBenchmarksCache.set(upper, { ts: Date.now(), data: res });
+        return res;
+      }
+    } catch (_) {}
+    return { sectorLabel: targetMeta.sector_label || "Digital Assets", rows: [] };
+  }
+
+  // Batch-fetch live quotes & fundamentals for target + same-sector peers in 1 HTTP call
+  const aliasToOrig = new Map();
+  const cnbcSyms = [];
+  for (const sym of allSyms) {
+    const cSym = normalizeCnbcEquitySymbol(sym);
+    if (!aliasToOrig.has(cSym)) {
+      aliasToOrig.set(cSym, []);
+      cnbcSyms.push(cSym);
+    }
+    aliasToOrig.get(cSym).push(sym);
+  }
+
+  const quoteByOrig = new Map();
+  try {
+    const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
+      cnbcSyms.join("|")
+    )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json`;
+    const resp = await fetch(url);
+    if (resp.ok) {
+      const json = await resp.json();
+      const rawFq = json?.FormattedQuoteResult?.FormattedQuote;
+      const list = Array.isArray(rawFq) ? rawFq : rawFq ? [rawFq] : [];
+      for (const q of list) {
+        const qSym = String(q?.symbol ?? "").trim().toUpperCase();
+        if (!qSym) continue;
+        for (const orig of aliasToOrig.get(qSym) || []) {
+          quoteByOrig.set(orig, q);
+        }
+      }
+    }
+  } catch (_) {}
+
+  const rows = [];
+  for (const sym of allSyms) {
+    const q = quoteByOrig.get(sym);
+    const meta = getInstrumentMeta(sym);
+    const lastPrice = parseCleanFloat(q?.last);
+    if (lastPrice == null && !q && sym !== upper) continue;
+    const hi52 = parseCleanFloat(q?.yrhiprice);
+    const lo52 = parseCleanFloat(q?.yrloprice);
+    const range52wPct =
+      lastPrice != null && hi52 != null && lo52 != null && hi52 > lo52
+        ? Math.max(0, Math.min(100, ((lastPrice - lo52) / (hi52 - lo52)) * 100))
+        : null;
+    rows.push({
+      symbol: sym,
+      name: parseCleanString(q?.name) || meta.name || sym,
+      isTarget: sym === upper,
+      lastPrice,
+      dayChangePct: parseCleanFloat(q?.change_pct),
+      marketCap: parseCleanString(q?.mktcapView) || parseCleanString(q?.mktcap) || "—",
+      forwardPe: parseCleanFloat(q?.fpe) ?? parseCleanFloat(q?.pe),
+      roePct: parseCleanFloat(q?.ROETTM),
+      netMarginPct: parseCleanFloat(q?.NETPROFTTM),
+      dividendYieldPct: parseCleanFloat(q?.dividendyield),
+      range52wPct,
+    });
+  }
+
+  const payload = {
+    sectorLabel: targetMeta.sector_label || targetMeta.universe || "Sector Peers",
+    rows,
+  };
+  state.peerBenchmarksCache.set(upper, { ts: Date.now(), data: payload });
+  return payload;
+}
+
 function mapWasmQuoteToSnap(upper, q) {
   const ev = q?.EventData || {};
   return {

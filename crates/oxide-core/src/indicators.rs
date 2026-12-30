@@ -122,24 +122,55 @@ pub fn compute_rolling_vwap(candles: &[Candle], period: usize) -> Vec<Option<f64
     out
 }
 
-/// Multi-scale Rescaled-Range (`R/S`) Hurst Exponent estimator (`H` in `[0.08, 0.92]`).
+/// Exact Anis & Lloyd (1976) finite-sample expected Rescaled Range `E[(R/S)_k]`
+/// under an IID Gaussian random walk (`H = 0.50`) using MLE standard deviation (denominator `k`):
+/// `E[(R/S)_k] = [Gamma((k - 1)/2) / (sqrt(pi) * Gamma(k / 2))] * sum_{r=1..k-1} sqrt((k - r) / r)`.
+fn anis_lloyd_expected_rs(k: usize) -> f64 {
+    if k < 2 {
+        return 1.0;
+    }
+    // Exact recurrence for g(k) = Gamma((k - 1)/2) / (sqrt(pi) * Gamma(k/2))
+    let mut g = if k.is_multiple_of(2) {
+        1.0_f64
+    } else {
+        2.0 / std::f64::consts::PI
+    };
+    let start_m = if k.is_multiple_of(2) { 4 } else { 5 };
+    let mut m = start_m;
+    while m <= k {
+        g *= (m - 3) as f64 / (m - 2) as f64;
+        m += 2;
+    }
+    let mut sum_sqrt = 0.0_f64;
+    for r in 1..k {
+        sum_sqrt += ((k - r) as f64 / r as f64).sqrt();
+    }
+    (g * sum_sqrt).max(1e-9)
+}
+
+/// Anis-Lloyd (1976) / Weron (2002) bias-corrected, chunk-weighted multi-scale Rescaled-Range (`R/S`)
+/// Hurst Exponent estimator (`H` in `[0.08, 0.92]`):
 /// - `H > 0.55`: persistent fractal trend (positive long-memory autocorrelation)
-/// - `H ~ 0.50`: geometric Brownian motion / memoryless random walk
+/// - `H ~ 0.50`: geometric Brownian motion / memoryless random walk (unbiased even at `W = 65`)
 /// - `H < 0.45`: anti-persistent / mean-reverting process
 pub fn estimate_hurst_exponent(closes: &[f64]) -> f64 {
-    if closes.len() < 24 {
+    let clean: Vec<f64> = closes
+        .iter()
+        .copied()
+        .filter(|p| p.is_finite() && *p > 0.0)
+        .collect();
+    if clean.len() < 24 {
         return 0.50;
     }
-    let mut log_rets = Vec::with_capacity(closes.len() - 1);
-    for w in closes.windows(2) {
-        let p0 = w[0].max(1e-9);
-        let p1 = w[1].max(1e-9);
-        log_rets.push((p1 / p0).ln());
+    let mut log_rets = Vec::with_capacity(clean.len() - 1);
+    for w in clean.windows(2) {
+        log_rets.push((w[1] / w[0]).ln());
     }
 
     let scales = [8_usize, 16, 32, 64];
     let mut xs = Vec::with_capacity(4);
     let mut ys = Vec::with_capacity(4);
+    let mut ws = Vec::with_capacity(4);
 
     for &k in &scales {
         if log_rets.len() < k {
@@ -179,9 +210,12 @@ pub fn estimate_hurst_exponent(closes: &[f64]) -> f64 {
         }
         if valid_chunks > 0 {
             let avg_rs = rs_sum / valid_chunks as f64;
-            if avg_rs > 0.0 {
+            let expected_rs = anis_lloyd_expected_rs(k);
+            if avg_rs > 0.0 && expected_rs > 0.0 {
                 xs.push((k as f64).ln());
-                ys.push(avg_rs.ln());
+                // Deviation from Anis-Lloyd random-walk expectation; slope + 0.50 = unbiased Hurst
+                ys.push(avg_rs.ln() - expected_rs.ln());
+                ws.push(valid_chunks as f64);
             }
         }
     }
@@ -190,29 +224,39 @@ pub fn estimate_hurst_exponent(closes: &[f64]) -> f64 {
         return 0.50;
     }
 
-    let m = xs.len() as f64;
-    let mx = xs.iter().sum::<f64>() / m;
-    let my = ys.iter().sum::<f64>() / m;
+    let w_sum: f64 = ws.iter().sum();
+    if w_sum <= 1e-12 {
+        return 0.50;
+    }
+    let mx: f64 = xs.iter().zip(ws.iter()).map(|(x, w)| x * w).sum::<f64>() / w_sum;
+    let my: f64 = ys.iter().zip(ws.iter()).map(|(y, w)| y * w).sum::<f64>() / w_sum;
     let mut num = 0.0;
     let mut den = 0.0;
-    for (&x, &y) in xs.iter().zip(ys.iter()) {
-        num += (x - mx) * (y - my);
-        den += (x - mx) * (x - mx);
+    for i in 0..xs.len() {
+        let dx = xs[i] - mx;
+        num += ws[i] * dx * (ys[i] - my);
+        den += ws[i] * dx * dx;
     }
     if den <= 1e-12 {
         0.50
     } else {
-        (num / den).clamp(0.08, 0.92)
+        (0.50 + num / den).clamp(0.08, 0.92)
     }
 }
 
-/// Ornstein-Uhlenbeck AR(1) mean-reversion half-life estimator in bars:
-/// Regresses `Delta(log P_t) = alpha + beta * log P_{t-1}`; `half_life = -ln(2) / beta` when `beta < 0`.
+/// Discrete AR(1) Ornstein-Uhlenbeck mean-reversion half-life estimator in bars with Dickey-Fuller gate:
+/// Regresses `Delta(log P_t) = alpha + beta * log P_{t-1}`; exact discrete half-life is `-ln(2) / ln(1 + beta)`
+/// gated by the Dickey-Fuller t-statistic so unit-root random walks do not fabricate spurious short half-lives.
 pub fn estimate_ou_half_life(closes: &[f64]) -> f64 {
-    if closes.len() < 20 {
+    let logs: Vec<f64> = closes
+        .iter()
+        .copied()
+        .filter(|p| p.is_finite() && *p > 0.0)
+        .map(f64::ln)
+        .collect();
+    if logs.len() < 20 {
         return 60.0;
     }
-    let logs: Vec<f64> = closes.iter().map(|&p| p.max(1e-9).ln()).collect();
     let n = logs.len() - 1;
     let x = &logs[..n];
     let dy: Vec<f64> = (0..n).map(|i| logs[i + 1] - logs[i]).collect();
@@ -231,10 +275,41 @@ pub fn estimate_ou_half_life(closes: &[f64]) -> f64 {
     }
     let beta = num / den;
     if beta >= -1e-5 {
-        120.0
-    } else {
-        (-std::f64::consts::LN_2 / beta).clamp(1.5, 120.0)
+        return 120.0;
     }
+    let alpha = my - beta * mx;
+    let dof = (n.saturating_sub(2)).max(1) as f64;
+    let rss: f64 = (0..n)
+        .map(|i| {
+            let resid = dy[i] - (alpha + beta * x[i]);
+            resid * resid
+        })
+        .sum();
+    let se_beta = ((rss / dof) / den).max(0.0).sqrt();
+    let t_df = if se_beta > 1e-12 {
+        beta / se_beta
+    } else {
+        -10.0
+    };
+
+    // Guard against Hurwicz/Kendall finite-sample bias on unit-root random walks
+    if t_df > -1.25 {
+        return 90.0;
+    }
+
+    let phi = 1.0 + beta;
+    let raw_hl = if phi <= 0.02 {
+        1.5
+    } else {
+        -std::f64::consts::LN_2 / phi.ln()
+    };
+    // Smooth uncertainty penalty between weak stationarity (-1.25) and ADF significance (-1.95)
+    let df_penalty = if t_df > -1.95 {
+        1.0 + ((-1.25 - t_df).max(0.01) / 0.70).recip().min(1.5) * 0.25
+    } else {
+        1.0
+    };
+    (raw_hl * df_penalty).clamp(1.5, 120.0)
 }
 
 /// Causal rolling Hurst Exponent and Ornstein-Uhlenbeck Half-Life series (`0..=i`).
@@ -553,16 +628,44 @@ pub fn build_indicators(
     let rolling_vwap = compute_rolling_vwap(candles, params.bollinger_period.max(14));
     let (hurst_exponent, ou_half_life) = compute_rolling_fractal_metrics(&closes, 65);
 
+    let atr_pct_series: Vec<Option<f64>> = candles
+        .iter()
+        .enumerate()
+        .map(|(i, c)| atr[i].map(|a| a / c.close.max(1e-9)))
+        .collect();
+
     candles
         .iter()
         .enumerate()
         .map(|(i, c)| {
-            let atr_pct = atr[i].map(|a| a / c.close.max(1e-9)).unwrap_or(0.0);
-            let is_high_vol = atr_pct > 0.045;
+            let atr_pct = atr_pct_series[i].unwrap_or(0.0);
+            // Causal 90-bar ATR% z-score so HighVolatility adapts across 15m/1h/4h/1d/1w and bonds/equities/crypto
+            let vol_start = i.saturating_sub(89);
+            let mut vol_sum = 0.0_f64;
+            let mut vol_sq_sum = 0.0_f64;
+            let mut vol_cnt = 0_usize;
+            for v in atr_pct_series[vol_start..=i].iter().flatten() {
+                vol_sum += *v;
+                vol_sq_sum += (*v) * (*v);
+                vol_cnt += 1;
+            }
+            let atr_z = if vol_cnt >= 20 {
+                let mean_v = vol_sum / vol_cnt as f64;
+                let var_v = (vol_sq_sum / vol_cnt as f64 - mean_v * mean_v).max(0.0);
+                let std_v = var_v.sqrt();
+                if std_v > 1e-9 {
+                    (atr_pct - mean_v) / std_v
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            let is_high_vol = (atr_z >= 1.95 && atr_pct > 0.006) || atr_pct > 0.075;
             let is_trending = adx[i]
                 .map(|v| v >= params.adx_trend_threshold)
                 .unwrap_or(false)
-                || hurst_exponent[i].map(|h| h >= 0.58).unwrap_or(false);
+                || hurst_exponent[i].map(|h| h >= 0.56).unwrap_or(false);
             let above_macro = sma_regime[i]
                 .map(|m| c.close >= m)
                 .or_else(|| ema_slow[i].map(|s| c.close >= s))

@@ -379,19 +379,19 @@ fn compute_ten_discipline_scores(
         1.05
     });
 
-    // 1. Quality Compounder & Moat: high ROE + high Net/Gross Margin + low Debt/Eq + disciplined Fwd P/E
+    // 1. Quality Compounder & Moat: high ROE + high Net/Gross Margin + low Debt/Eq + disciplined Fwd P/E (observed-only, no synthetic equity imputations)
     let quality_moat = if is_crypto {
         12.0
     } else {
         let roe_pts = roe
             .map(|r| r.clamp(-10.0, 65.0) * 0.72)
-            .unwrap_or(if is_fund { 16.0 } else { 8.0 });
+            .unwrap_or(if is_fund { 16.0 } else { 0.0 });
         let mgn_pts = net_m
             .map(|m| m.clamp(-10.0, 45.0) * 0.85)
-            .unwrap_or(if is_fund { 14.0 } else { 6.0 });
+            .unwrap_or(if is_fund { 14.0 } else { 0.0 });
         let debt_adj = debt_eq
             .map(|d| (80.0 - d.clamp(0.0, 220.0)) * 0.11)
-            .unwrap_or(2.0);
+            .unwrap_or(if is_fund { 4.0 } else { 0.0 });
         let pe_adj = forward_pe
             .map(|p| {
                 if p <= 24.0 {
@@ -415,17 +415,17 @@ fn compute_ten_discipline_scores(
         let debt_adj = debt_eq
             .map(|d| (75.0 - d.clamp(0.0, 200.0)) * 0.10)
             .unwrap_or(0.0);
-        let profit_ok = if net_m.unwrap_or(8.0) >= 6.0 {
-            10.0
-        } else {
-            -12.0
+        let profit_ok = match net_m {
+            Some(m) if m >= 6.0 => 10.0,
+            Some(_) => -12.0,
+            None => 0.0,
         };
         let div_bonus = div_y.min(6.0) * 1.8;
         (18.0 + earn_yield * 4.2 + ps_adj + debt_adj + profit_ok + div_bonus).clamp(5.0, 99.0)
     } else if is_fund {
         (42.0 + div_y.min(6.0) * 4.5 + (22.0 - ann_vol.min(35.0)) * 0.5).clamp(15.0, 82.0)
     } else {
-        22.0
+        20.0
     };
     map.insert("deep_value_margin".to_string(), round2(deep_value));
 
@@ -437,7 +437,7 @@ fn compute_ten_discipline_scores(
         let gr_pts = implied_eps_growth
             .map(|g| g.clamp(0.0, 48.0) * 0.48)
             .unwrap_or(0.0);
-        let mgn_pts = net_m.unwrap_or(8.0).clamp(-5.0, 30.0) * 0.35;
+        let mgn_pts = net_m.map(|m| m.clamp(-5.0, 30.0) * 0.35).unwrap_or(0.0);
         let rsi_adj = if rsi < 72.0 { 4.0 } else { -8.0 };
         (18.0 + peg_pts + gr_pts + mgn_pts + rsi_adj).clamp(5.0, 99.0)
     } else {
@@ -445,7 +445,7 @@ fn compute_ten_discipline_scores(
         let pe_pen = forward_pe
             .map(|p| (26.0 - p).clamp(-20.0, 12.0))
             .unwrap_or(0.0);
-        (30.0 + fallback_gr + pe_pen).clamp(8.0, 74.0)
+        (28.0 + fallback_gr + pe_pen).clamp(8.0, 74.0)
     };
     map.insert("garp_valuation".to_string(), round2(garp));
 
@@ -464,7 +464,7 @@ fn compute_ten_discipline_scores(
     let velocity_inflection = (ret_20d - (ret_60d / 3.0)).clamp(-25.0, 30.0) * 1.15;
     let squeeze_pts = if is_squeeze { 20.0 } else { 0.0 };
     let er_pts = (eff_ratio * 24.0).clamp(0.0, 22.0);
-    let gm_bonus = gross_m.unwrap_or(35.0).clamp(0.0, 75.0) * 0.14;
+    let gm_bonus = gross_m.map(|g| g.clamp(0.0, 75.0) * 0.14).unwrap_or(0.0);
     let roc_inflection = (30.0
         + velocity_inflection
         + squeeze_pts
@@ -480,13 +480,13 @@ fn compute_ten_discipline_scores(
     } else {
         let gm_pts = gross_m
             .map(|g| g.clamp(0.0, 85.0) * 0.62)
-            .unwrap_or(if is_fund { 14.0 } else { 10.0 });
+            .unwrap_or(if is_fund { 14.0 } else { 0.0 });
         let mult_compression = match (trailing_pe, forward_pe) {
             (Some(tp), Some(fp)) if tp > fp => ((tp - fp) / tp.max(1.0) * 55.0).clamp(0.0, 22.0),
             _ => 0.0,
         };
         let eps_pts = implied_eps_growth.unwrap_or(0.0).clamp(-10.0, 45.0) * 0.35;
-        let roe_bonus = roe.unwrap_or(10.0).clamp(0.0, 45.0) * 0.25;
+        let roe_bonus = roe.map(|r| r.clamp(0.0, 45.0) * 0.25).unwrap_or(0.0);
         (16.0 + gm_pts + mult_compression + eps_pts + roe_bonus).clamp(5.0, 99.0)
     };
     map.insert("scalable_compounder".to_string(), round2(scalable));

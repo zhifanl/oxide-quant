@@ -1,6 +1,7 @@
 import {
   buildBroadEdgeUniverse,
   discoverEdge13fInstitutions,
+  fetchEdgeCompanyFilings,
   fetchEdgeInstitution13F,
   searchEdgeLiveSymbols,
 } from "./secEdgar.mjs";
@@ -121,9 +122,14 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
 
   if (action === "institution_13f") {
     const cleanCik = cik.replace(/\D/g, "").padStart(10, "0");
-    kvKey = `13f:v2:${cleanCik}:${limit}`;
-    kvTtl = 86400; // 24h in Workers KV for quarterly SEC Form 13F-HR XML tables + QoQ diff
+    kvKey = `13f:v3:${cleanCik}:${limit}`;
+    kvTtl = 86400; // 24h in Workers KV for quarterly SEC Form 13F-HR XML tables + full-book QoQ diff
     edgeMaxAge = 3600;
+  } else if (action === "company_filings") {
+    const symKey = (searchParams.get("symbol") || cik || q || "").trim().toUpperCase();
+    kvKey = `co_filings:v1:${symKey}`;
+    kvTtl = 3600;
+    edgeMaxAge = 900;
   } else if (action === "discover_institutions") {
     kvKey = `13f_disc:v2:${category.toLowerCase()}:${q.toLowerCase() || "recent"}:p${page}:d${days}`;
     kvTtl = 1800;
@@ -176,6 +182,11 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
       data = await discoverEdge13fInstitutions(env, searchParams);
     } else if (action === "institution_13f") {
       data = await fetchEdgeInstitution13F(env, cik, limit);
+    } else if (action === "company_filings") {
+      data = await fetchEdgeCompanyFilings(
+        env,
+        searchParams.get("symbol") || cik || q
+      );
     } else if (action === "search") {
       data = await searchEdgeLiveSymbols(env, q);
     } else {
@@ -211,7 +222,11 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
       },
     });
     const writes = [caches.default.put(cacheReq, toCache).catch(() => {})];
-    if (env.OXIDE_INTEL_KV && String(env.OXIDE_ENV || "") !== "preview") {
+    // Free-tier KV write budget (1,000/day): persist canonical universe, 13F filings, and company filings in KV;
+    // free-text search/discovery queries use per-colo Edge Cache only.
+    const shouldPersistKv =
+      action === "universe" || action === "institution_13f" || action === "company_filings";
+    if (shouldPersistKv && env.OXIDE_INTEL_KV && String(env.OXIDE_ENV || "") !== "preview") {
       writes.push(
         env.OXIDE_INTEL_KV.put(kvKey, JSON.stringify(data), {
           expirationTtl: kvTtl,
@@ -268,28 +283,70 @@ export async function loadEdgeMarketCandles(
   let dataset = null;
 
   if (isCryptoSymbol(upper)) {
-    if (upper.includes("-")) {
+    const pair = upper.endsWith("-USD") ? `${upper.slice(0, -4)}USDT` : upper.replace("-", "");
+    const interval =
+      timeframe === "15m"
+        ? "15m"
+        : timeframe === "1h"
+        ? "1h"
+        : timeframe === "4h"
+        ? "4h"
+        : timeframe === "1w"
+        ? "1w"
+        : "1d";
+    try {
+      const resp = await fetch(
+        `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=${interval}&limit=${Math.min(
+          1000,
+          limit
+        )}`,
+        { signal: AbortSignal.timeout(7_500) }
+      );
+      if (resp.ok) {
+        const rows = await resp.json();
+        const candles = dedupSortCandles(
+          rows.map((r) => ({
+            timestamp: Math.floor(Number(r[0]) / 1000),
+            open: parseFloat(r[1]),
+            high: parseFloat(r[2]),
+            low: parseFloat(r[3]),
+            close: parseFloat(r[4]),
+            volume: parseFloat(r[5]),
+          }))
+        );
+        if (candles.length >= 40) {
+          dataset = {
+            symbol: upper,
+            timeframe,
+            source: "Binance Vision Spot Market Feed",
+            candles,
+          };
+        }
+      }
+    } catch (_) {}
+
+    if (!dataset && upper.includes("-")) {
       try {
+        // Coinbase Exchange public API supports granularities 60, 300, 900, 3600, 21600, 86400;
+        // for true 4h bars, fetch 3600 (1h) and aggregate 4-hour UTC buckets.
         const gran =
           timeframe === "15m"
             ? 900
-            : timeframe === "1h"
+            : timeframe === "1h" || timeframe === "4h"
             ? 3600
-            : timeframe === "4h"
-            ? 21600
             : 86400;
         const resp = await fetch(
           `https://api.exchange.coinbase.com/products/${encodeURIComponent(
             upper
           )}/candles?granularity=${gran}`,
           {
-            headers: { "User-Agent": "OxideQuant-Cloudflare-Edge/4.4" },
-            signal: AbortSignal.timeout(8_500),
+            headers: { "User-Agent": "OxideQuant-Edge/5.0" },
+            signal: AbortSignal.timeout(7_500),
           }
         );
         if (resp.ok) {
           const rows = await resp.json();
-          const candles = dedupSortCandles(
+          let candles = dedupSortCandles(
             rows.map((r) => ({
               timestamp: Number(r[0]),
               low: Number(r[1]),
@@ -298,56 +355,29 @@ export async function loadEdgeMarketCandles(
               close: Number(r[4]),
               volume: Number(r[5]),
             }))
-          ).slice(-limit);
-          if (candles.length >= 40) {
+          );
+          if (timeframe === "4h") {
+            const byBucket = new Map();
+            for (const c of candles) {
+              const b = Math.floor(c.timestamp / 14400) * 14400;
+              const cur = byBucket.get(b);
+              if (!cur) {
+                byBucket.set(b, { ...c, timestamp: b });
+              } else {
+                cur.high = Math.max(cur.high, c.high);
+                cur.low = Math.min(cur.low, c.low);
+                cur.close = c.close;
+                cur.volume += c.volume || 0;
+              }
+            }
+            candles = Array.from(byBucket.values()).sort((a, b) => a.timestamp - b.timestamp);
+          }
+          candles = candles.slice(-limit);
+          if (candles.length >= 35) {
             dataset = {
               symbol: upper,
               timeframe,
               source: "Coinbase Exchange Live Spot Feed",
-              candles,
-            };
-          }
-        }
-      } catch (_) {}
-    }
-
-    if (!dataset) {
-      const pair = upper.endsWith("-USD") ? `${upper.slice(0, -4)}USDT` : upper.replace("-", "");
-      const interval =
-        timeframe === "15m"
-          ? "15m"
-          : timeframe === "1h"
-          ? "1h"
-          : timeframe === "4h"
-          ? "4h"
-          : timeframe === "1w"
-          ? "1w"
-          : "1d";
-      try {
-        const resp = await fetch(
-          `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=${interval}&limit=${Math.min(
-            1000,
-            limit
-          )}`,
-          { signal: AbortSignal.timeout(8_500) }
-        );
-        if (resp.ok) {
-          const rows = await resp.json();
-          const candles = dedupSortCandles(
-            rows.map((r) => ({
-              timestamp: Math.floor(Number(r[0]) / 1000),
-              open: parseFloat(r[1]),
-              high: parseFloat(r[2]),
-              low: parseFloat(r[3]),
-              close: parseFloat(r[4]),
-              volume: parseFloat(r[5]),
-            }))
-          );
-          if (candles.length >= 40) {
-            dataset = {
-              symbol: upper,
-              timeframe,
-              source: "Binance Vision Spot Market Feed",
               candles,
             };
           }

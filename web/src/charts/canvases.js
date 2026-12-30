@@ -1,7 +1,23 @@
 import { state } from "../store.js";
-import { fmtPct, fmtUsd, negAlpha, negHex, posAlpha, posHex } from "../utils/format.js";
+import { escapeHtml, fmtPct, fmtUsd, negAlpha, negHex, posAlpha, posHex } from "../utils/format.js";
 
-export function drawMonteCarloCanvas(canvas, mc) {
+function ensureCanvasTooltip(canvas) {
+  const wrap = canvas?.parentElement;
+  if (!wrap) return null;
+  if (getComputedStyle(wrap).position === "static") {
+    wrap.style.position = "relative";
+  }
+  let tip = wrap.querySelector(".canvas-tooltip-floating");
+  if (!tip) {
+    tip = document.createElement("div");
+    tip.className = "canvas-tooltip-floating";
+    tip.hidden = true;
+    wrap.appendChild(tip);
+  }
+  return tip;
+}
+
+export function drawMonteCarloCanvas(canvas, mc, hoverIdx = null) {
   if (!canvas || !mc?.fan?.p50 || mc.fan.p50.length < 2) return;
   const rect = canvas.parentElement.getBoundingClientRect();
   if (rect.width < 20 || rect.height < 20) return;
@@ -58,9 +74,58 @@ export function drawMonteCarloCanvas(canvas, mc) {
   ctx.strokeStyle = posHex();
   ctx.lineWidth = 2.2;
   ctx.stroke();
+
+  if (hoverIdx != null && hoverIdx >= 0 && hoverIdx < n) {
+    const hx = xAt(hoverIdx);
+    ctx.save();
+    ctx.strokeStyle = state.theme === "light" ? "rgba(37, 99, 235, 0.55)" : "rgba(122, 167, 247, 0.65)";
+    ctx.setLineDash([4, 3]);
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(hx, pad.t);
+    ctx.lineTo(hx, pad.t + ph);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = posHex();
+    ctx.beginPath();
+    ctx.arc(hx, yAt(p50[hoverIdx]), 3.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  canvas._mcState = { mc, pad, pw, n };
+  if (!canvas.dataset.hoverBound) {
+    canvas.dataset.hoverBound = "1";
+    const tip = ensureCanvasTooltip(canvas);
+    canvas.addEventListener("mousemove", (ev) => {
+      const st = canvas._mcState;
+      if (!st || !tip) return;
+      const r = canvas.getBoundingClientRect();
+      const rx = ev.clientX - r.left;
+      const ratio = Math.max(0, Math.min(1, (rx - st.pad.l) / Math.max(1, st.pw)));
+      const idx = Math.round(ratio * (st.n - 1));
+      drawMonteCarloCanvas(canvas, st.mc, idx);
+      const fan = st.mc.fan;
+      tip.hidden = false;
+      tip.innerHTML = `
+        <div style="font-weight:700;margin-bottom:2px">Horizon Step ${idx + 1} / ${st.n}</div>
+        <div>P95: ${fmtUsd(fan.p95[idx], 0)} · P75: ${fmtUsd(fan.p75[idx], 0)}</div>
+        <div style="color:${posHex()};font-weight:600">Median P50: ${fmtUsd(fan.p50[idx], 0)}</div>
+        <div>P25: ${fmtUsd(fan.p25[idx], 0)} · P5: ${fmtUsd(fan.p5[idx], 0)}</div>
+      `;
+      const leftPx = Math.min(r.width - tip.offsetWidth - 8, Math.max(8, rx + 12));
+      tip.style.left = `${leftPx}px`;
+      tip.style.top = `12px`;
+    });
+    canvas.addEventListener("mouseleave", () => {
+      const st = canvas._mcState;
+      if (tip) tip.hidden = true;
+      if (st) drawMonteCarloCanvas(canvas, st.mc, null);
+    });
+  }
 }
 
-export function drawTradeDistributionCanvas(canvas, trades) {
+export function drawTradeDistributionCanvas(canvas, trades, hoverBinIdx = null) {
   if (!canvas) return;
   const rect = canvas.parentElement.getBoundingClientRect();
   if (rect.width < 20 || rect.height < 20) return;
@@ -76,6 +141,7 @@ export function drawTradeDistributionCanvas(canvas, trades) {
   ctx.clearRect(0, 0, w, h);
 
   if (!trades || trades.length === 0) {
+    canvas._distState = null;
     ctx.fillStyle = state.theme === "light" ? "#6b7280" : "#8b95a5";
     ctx.font = "12px 'IBM Plex Mono', monospace";
     ctx.fillText("No closed trades in sample window.", 20, h / 2);
@@ -83,20 +149,21 @@ export function drawTradeDistributionCanvas(canvas, trades) {
   }
 
   const bins = [
-    { label: "<-8%", min: -999, max: -8, count: 0, pos: false },
-    { label: "-8..-4%", min: -8, max: -4, count: 0, pos: false },
-    { label: "-4..-1%", min: -4, max: -1, count: 0, pos: false },
-    { label: "-1..0%", min: -1, max: 0, count: 0, pos: false },
-    { label: "0..+2%", min: 0, max: 2, count: 0, pos: true },
-    { label: "+2..+5%", min: 2, max: 5, count: 0, pos: true },
-    { label: "+5..+10%", min: 5, max: 10, count: 0, pos: true },
-    { label: ">+10%", min: 10, max: 999, count: 0, pos: true },
+    { label: "<-8%", min: -999, max: -8, count: 0, sumPnl: 0, pos: false },
+    { label: "-8..-4%", min: -8, max: -4, count: 0, sumPnl: 0, pos: false },
+    { label: "-4..-1%", min: -4, max: -1, count: 0, sumPnl: 0, pos: false },
+    { label: "-1..0%", min: -1, max: 0, count: 0, sumPnl: 0, pos: false },
+    { label: "0..+2%", min: 0, max: 2, count: 0, sumPnl: 0, pos: true },
+    { label: "+2..+5%", min: 2, max: 5, count: 0, sumPnl: 0, pos: true },
+    { label: "+5..+10%", min: 5, max: 10, count: 0, sumPnl: 0, pos: true },
+    { label: ">+10%", min: 10, max: 999, count: 0, sumPnl: 0, pos: true },
   ];
 
   for (const t of trades) {
     const r = t.return_pct;
     const b = bins.find((x) => r >= x.min && r < x.max) || bins[bins.length - 1];
     b.count += 1;
+    b.sumPnl += t.net_pnl || 0;
   }
 
   const maxCount = Math.max(1, ...bins.map((b) => b.count));
@@ -113,9 +180,16 @@ export function drawTradeDistributionCanvas(canvas, trades) {
     const x = pad.l + idx * slotW + slotW * 0.14;
     const bw = slotW * 0.72;
     const y = pad.t + plotH - barH;
+    const isHovered = hoverBinIdx === idx;
 
-    ctx.fillStyle = b.pos ? posAlpha(0.75) : negAlpha(0.75);
+    ctx.fillStyle = b.pos ? posAlpha(isHovered ? 0.95 : 0.75) : negAlpha(isHovered ? 0.95 : 0.75);
     ctx.fillRect(x, y, bw, Math.max(2, barH));
+
+    if (isHovered) {
+      ctx.strokeStyle = state.theme === "light" ? "#2563eb" : "#8ab4f8";
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(x, y, bw, Math.max(2, barH));
+    }
 
     if (b.count > 0) {
       ctx.fillStyle = state.theme === "light" ? "#111827" : "#eef1f6";
@@ -124,6 +198,41 @@ export function drawTradeDistributionCanvas(canvas, trades) {
     ctx.fillStyle = state.theme === "light" ? "#6b7280" : "#8b95a5";
     ctx.fillText(b.label, x + bw / 2, h - 8);
   });
+
+  canvas._distState = { trades, bins, pad, slotW };
+  if (!canvas.dataset.hoverBound) {
+    canvas.dataset.hoverBound = "1";
+    const tip = ensureCanvasTooltip(canvas);
+    canvas.addEventListener("mousemove", (ev) => {
+      const st = canvas._distState;
+      if (!st || !tip) return;
+      const r = canvas.getBoundingClientRect();
+      const rx = ev.clientX - r.left;
+      const idx = Math.floor((rx - st.pad.l) / Math.max(1, st.slotW));
+      if (idx < 0 || idx >= st.bins.length) {
+        tip.hidden = true;
+        drawTradeDistributionCanvas(canvas, st.trades, null);
+        return;
+      }
+      drawTradeDistributionCanvas(canvas, st.trades, idx);
+      const b = st.bins[idx];
+      const share = st.trades.length > 0 ? ((b.count / st.trades.length) * 100).toFixed(1) : "0.0";
+      tip.hidden = false;
+      tip.innerHTML = `
+        <div style="font-weight:700">Return Bucket ${escapeHtml(b.label)}</div>
+        <div>Trades: <strong>${b.count}</strong> (${share}% of ${st.trades.length})</div>
+        <div>Net Bucket PnL: <strong>${fmtUsd(b.sumPnl, 2)}</strong></div>
+      `;
+      const leftPx = Math.min(r.width - tip.offsetWidth - 8, Math.max(8, rx + 10));
+      tip.style.left = `${leftPx}px`;
+      tip.style.top = `10px`;
+    });
+    canvas.addEventListener("mouseleave", () => {
+      const st = canvas._distState;
+      if (tip) tip.hidden = true;
+      if (st) drawTradeDistributionCanvas(canvas, st.trades, null);
+    });
+  }
 }
 
 export function renderFrictionAndExpectancyHTML(res) {

@@ -160,7 +160,7 @@ export async function initRuntimeEngine() {
     }
   } catch (_) {}
 
-  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=4.7.0", import.meta.url).href;
+  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=5.0.0", import.meta.url).href;
   const [wasmMod, liveUni] = await Promise.all([
     import(wasmEntryUrl),
     fetchLiveMarketUniverse(),
@@ -587,6 +587,8 @@ export async function executePortfolio() {
   const reqToken = nextRequestToken("portfolio");
   const params = buildParamsPayload();
   const risk = buildRiskPayload();
+  const customWeights =
+    state.portfolioMode === "custom_weights" ? state.portfolioCustomWeights || null : null;
   let report;
 
   if (state.runtimeMode === "server") {
@@ -599,15 +601,19 @@ export async function executePortfolio() {
         twelve_data_key: state.twelveDataKey || null,
         allocation_mode: state.portfolioMode,
         rebalance_cadence: state.portfolioCadence,
+        custom_weights: customWeights,
         strategy_id: state.strategyId,
         params,
         risk,
       }),
     });
   } else {
-    const datasets = await Promise.all(
-      state.portfolioSymbols.map((sym) => loadWasmMarketDataset(sym, "1d", state.limit))
-    );
+    const [datasets, fundMap] = await Promise.all([
+      Promise.all(
+        state.portfolioSymbols.map((sym) => loadWasmMarketDataset(sym, "1d", state.limit))
+      ),
+      fetchWasmBatchFundamentals(state.portfolioSymbols),
+    ]);
     report = JSON.parse(
       state.wasm.wasm_run_portfolio_json(
         JSON.stringify({
@@ -618,11 +624,13 @@ export async function executePortfolio() {
               name: meta.name,
               universe: meta.universe,
               issuer_or_industry: meta.issuer_or_industry,
+              fundamentals: fundMap.get(ds.symbol) || null,
               candles: ds.candles,
             };
           }),
           allocation_mode: state.portfolioMode,
           rebalance_cadence: state.portfolioCadence,
+          custom_weights: customWeights,
           strategy_id: state.strategyId,
           params,
           risk,
@@ -643,29 +651,28 @@ export async function executePortfolioDisciplines() {
   const vol = state.portfolioReport?.metrics?.annualized_volatility_pct ?? 16.5;
   const sharpe = state.portfolioReport?.metrics?.sharpe_ratio ?? 0.95;
   const divBenefit = state.portfolioReport?.diversification_benefit_pct ?? 14.0;
+  const pf = state.portfolioReport?.portfolio_fundamentals || {};
+  const payload = {
+    symbols: state.portfolioSymbols,
+    portfolio_vol_pct: vol,
+    portfolio_sharpe: sharpe,
+    diversification_benefit_pct: divBenefit,
+    weighted_forward_pe: pf.weighted_forward_pe ?? null,
+    weighted_roe_pct: pf.weighted_roe_pct ?? null,
+    weighted_dividend_yield_pct: pf.weighted_dividend_yield_pct ?? null,
+    portfolio_return_pct: state.portfolioReport?.metrics?.total_return_pct ?? null,
+  };
 
   let verdicts = [];
   if (state.runtimeMode === "server") {
     verdicts = await fetchJson(`${ASSET_PREFIX}api/disciplines/portfolio`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        symbols: state.portfolioSymbols,
-        portfolio_vol_pct: vol,
-        portfolio_sharpe: sharpe,
-        diversification_benefit_pct: divBenefit,
-      }),
+      body: JSON.stringify(payload),
     });
   } else {
     verdicts = JSON.parse(
-      state.wasm.wasm_evaluate_portfolio_disciplines_json(
-        JSON.stringify({
-          symbols: state.portfolioSymbols,
-          portfolio_vol_pct: vol,
-          portfolio_sharpe: sharpe,
-          diversification_benefit_pct: divBenefit,
-        })
-      )
+      state.wasm.wasm_evaluate_portfolio_disciplines_json(JSON.stringify(payload))
     );
   }
   state.portfolioDisciplineVerdicts = verdicts;

@@ -1,0 +1,362 @@
+/**
+ * Reusable Grounded Gemini AI Co-Analyst Research Card.
+ * Renders verified metric citation pills, upside drivers vs. risk watchpoints,
+ * follow-up prompt chips + custom question input, and a 1-click $0 Free Google AI Studio
+ * key & live `/v1beta/models` model picker drawer.
+ */
+import {
+  discoverLiveGeminiModelsClient,
+  generateGroundedAiInsight,
+  getSelectedAiModelPref,
+  getStoredFreeAiKey,
+  setSelectedAiModelPref,
+  setStoredFreeAiKey,
+} from "../services/aiInsights.js";
+import { subscribeStore } from "../store.js";
+import { escapeHtml, showToast } from "../utils/format.js";
+
+function toneBadgeClass(tone) {
+  if (tone === "bullish") return "badge-pass";
+  if (tone === "bearish") return "badge-fail";
+  if (tone === "cautious") return "badge-warn";
+  return "";
+}
+
+export function mountAiBriefCard(
+  slotEl,
+  { scope, title, subtitle, getRawData, followUpChips = [] }
+) {
+  if (!slotEl) {
+    return { refresh() {}, destroy() {} };
+  }
+
+  let destroyed = false;
+  let reqCounter = 0;
+  let activeQuestion = "";
+  let drawerOpen = false;
+  let cachedModels = [];
+
+  slotEl.innerHTML = `
+    <div class="surface-card ai-brief-card" data-ai-scope="${escapeHtml(scope)}">
+      <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="route-breadcrumb" style="margin:0;">AI RESEARCH CO-ANALYST</span>
+            <span class="pill-tag mono-val" data-ai-role="engine-pill">Evaluating...</span>
+            <span class="pill-tag mono-val" data-ai-role="grounding-pill">Grounded Telemetry</span>
+          </div>
+          <h2 class="card-title" style="margin-top:4px;">${escapeHtml(title)}</h2>
+          <span class="card-subtitle">${escapeHtml(subtitle)}</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn-outline compact" data-ai-role="btn-toggle-drawer">
+            <svg class="icon-13"><use href="#ic-sliders"></use></svg>
+            <span data-ai-role="drawer-btn-label">Free Gemini Key &amp; Model</span>
+          </button>
+          <button type="button" class="btn-tonal compact" data-ai-role="btn-refresh">
+            <svg class="icon-13"><use href="#ic-refresh"></use></svg>
+            <span>Refresh Brief</span>
+          </button>
+        </div>
+      </div>
+
+      <div data-ai-role="settings-drawer" hidden style="padding:12px 16px;border-bottom:1px solid var(--border-subtle);background:rgba(15,23,42,0.35);">
+        <div style="display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;">
+          <div style="flex:2;min-width:240px;">
+            <label class="field-label">Free Google AI Studio Key ($0.00 Free Tier · Stored in Browser Only)</label>
+            <input type="password" class="text-input mono-val" data-ai-role="input-key" placeholder="Paste AIza... free key from aistudio.google.com/apikey" autocomplete="off" />
+          </div>
+          <div style="flex:1;min-width:200px;">
+            <label class="field-label">Live Discovered Gemini Model</label>
+            <select class="text-input" data-ai-role="select-model">
+              <option value="auto">Auto (Best Free Flash Model)</option>
+            </select>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn-primary compact" data-ai-role="btn-save-key">Verify &amp; Connect</button>
+            <button type="button" class="btn-outline compact" data-ai-role="btn-clear-key">Disconnect</button>
+          </div>
+        </div>
+        <div style="margin-top:8px;font-size:11.5px;color:var(--text-secondary);display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;">
+          <span>Models are discovered dynamically from Google AI Studio <code>/v1beta/models</code> — zero hardcoded stale model IDs and $0.00 cost.</span>
+          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" style="color:var(--accent-primary);text-decoration:none;display:inline-flex;align-items:center;gap:4px;">
+            <span>Get a free Google AI Studio key</span>
+            <svg class="icon-13"><use href="#ic-external"></use></svg>
+          </a>
+        </div>
+      </div>
+
+      <div style="padding:14px 16px;display:flex;flex-direction:column;gap:12px;" data-ai-role="body">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span class="badge" data-ai-role="stance-badge">ANALYZING</span>
+          <strong style="font-size:14px;color:var(--text-primary);" data-ai-role="headline">Synthesizing live telemetry...</strong>
+        </div>
+
+        <p style="margin:0;font-size:13px;line-height:1.6;color:var(--text-primary);" data-ai-role="summary">
+          Reading verified numbers from the quantitative engine...
+        </p>
+
+        <div style="display:flex;flex-wrap:wrap;gap:6px;" data-ai-role="citations"></div>
+
+        <div class="grid-2col-balanced" style="gap:12px;">
+          <div style="padding:10px 12px;border:1px solid var(--border-subtle);border-radius:var(--radius-sm);background:rgba(34,197,94,0.03);">
+            <div class="field-label" style="margin-bottom:6px;color:var(--pos-color);">UPSIDE DRIVERS &amp; STRENGTHS</div>
+            <ul class="thesis-list bull" style="padding:0 0 0 16px;margin:0;font-size:12px;" data-ai-role="drivers"></ul>
+          </div>
+          <div style="padding:10px 12px;border:1px solid var(--border-subtle);border-radius:var(--radius-sm);background:rgba(239,68,68,0.03);">
+            <div class="field-label" style="margin-bottom:6px;color:var(--neg-color);">RISK WATCHPOINTS &amp; CONSTRAINTS</div>
+            <ul class="thesis-list bear" style="padding:0 0 0 16px;margin:0;font-size:12px;" data-ai-role="risks"></ul>
+          </div>
+        </div>
+
+        <div class="info-callout" style="margin:0;font-size:12.5px;" data-ai-role="action-plan"></div>
+
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding-top:6px;border-top:1px solid var(--border-subtle);">
+          <div style="display:flex;flex-wrap:wrap;gap:6px;" data-ai-role="chips">
+            ${followUpChips
+              .map(
+                (q) =>
+                  `<button type="button" class="filter-pill" data-ai-chip="${escapeHtml(q)}" style="font-size:11.5px;padding:4px 10px;">${escapeHtml(q)}</button>`
+              )
+              .join("")}
+          </div>
+          <form data-ai-role="ask-form" style="display:flex;gap:6px;flex:1;min-width:240px;max-width:440px;">
+            <input type="text" class="text-input" data-ai-role="ask-input" placeholder="Ask a follow-up question grounded in live data..." maxlength="240" style="padding:5px 10px;font-size:12px;" />
+            <button type="button" class="btn-outline compact" data-ai-role="ask-reset" hidden title="Reset to overview">Reset</button>
+            <button type="submit" class="btn-tonal compact">Ask AI</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const qEl = (role) => slotEl.querySelector(`[data-ai-role="${role}"]`);
+
+  async function syncDrawerModels() {
+    const keyInput = qEl("input-key");
+    const sel = qEl("select-model");
+    const btnLbl = qEl("drawer-btn-label");
+    const storedKey = getStoredFreeAiKey();
+    if (keyInput && document.activeElement !== keyInput) {
+      keyInput.value = storedKey;
+    }
+    if (btnLbl) {
+      btnLbl.textContent = storedKey ? "Gemini Connected" : "Connect Free Gemini Key";
+    }
+    try {
+      cachedModels = await discoverLiveGeminiModelsClient();
+    } catch (_) {
+      cachedModels = [];
+    }
+    if (!sel || destroyed) return;
+    const pref = getSelectedAiModelPref();
+    const topLabel = cachedModels[0]?.id ? ` (${cachedModels[0].id})` : "";
+    const opts = [`<option value="auto">Auto — Best Free Flash${escapeHtml(topLabel)}</option>`];
+    for (const m of cachedModels) {
+      opts.push(
+        `<option value="${escapeHtml(m.id)}" ${pref === m.id ? "selected" : ""}>${escapeHtml(
+          m.display_name || m.id
+        )} (${escapeHtml(m.id)})</option>`
+      );
+    }
+    sel.innerHTML = opts.join("");
+    if (pref !== "auto" && cachedModels.some((m) => m.id === pref)) {
+      sel.value = pref;
+    } else {
+      sel.value = "auto";
+    }
+  }
+
+  function renderResult(res) {
+    if (destroyed || !res) return;
+    const enginePill = qEl("engine-pill");
+    const groundPill = qEl("grounding-pill");
+    const stanceEl = qEl("stance-badge");
+    const headEl = qEl("headline");
+    const sumEl = qEl("summary");
+    const citEl = qEl("citations");
+    const drvEl = qEl("drivers");
+    const rskEl = qEl("risks");
+    const actEl = qEl("action-plan");
+
+    if (enginePill) {
+      enginePill.textContent =
+        res.source_mode === "gemini_live"
+          ? `Gemini Live · ${res.model}`
+          : "Quant Synthesis · $0 Gemini Ready";
+    }
+    if (groundPill) {
+      const cnt = res.verified_citations_count ?? (res.citations?.length || 0);
+      groundPill.textContent = `Grounded: ${cnt} Verified Metrics`;
+    }
+    if (stanceEl) {
+      stanceEl.textContent = res.stance_badge || "EVALUATED";
+      stanceEl.className = `badge ${toneBadgeClass(res.stance_tone)}`;
+    }
+    if (headEl) headEl.textContent = res.headline || "";
+    if (sumEl) {
+      sumEl.textContent = res.fallback_reason
+        ? `${res.executive_summary} (${res.fallback_reason})`
+        : res.executive_summary || "";
+    }
+    if (citEl) {
+      citEl.innerHTML = (res.citations || [])
+        .map(
+          (c, i) => `
+          <button type="button" class="pill-tag mono-val" data-cit-idx="${i}" style="cursor:pointer;border:1px solid var(--border-subtle);background:rgba(56,189,248,0.08);" title="Click to highlight verified metric on page">
+            <span style="color:var(--text-secondary);">${escapeHtml(c.label)}:</span>
+            <strong style="margin-left:4px;color:var(--text-primary);">${escapeHtml(c.value)}</strong>
+          </button>`
+        )
+        .join("");
+
+      citEl.querySelectorAll("button[data-cit-idx]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const cit = res.citations[Number(btn.dataset.citIdx)];
+          if (cit?.targetId) {
+            const target = document.getElementById(cit.targetId);
+            if (target) {
+              target.scrollIntoView({ behavior: "smooth", block: "center" });
+              target.style.transition = "box-shadow 0.25s ease";
+              target.style.boxShadow = "0 0 0 2px var(--accent-primary)";
+              setTimeout(() => {
+                target.style.boxShadow = "";
+              }, 1400);
+              return;
+            }
+          }
+          showToast(`Verified against live telemetry: ${cit.label} = ${cit.value}`);
+        });
+      });
+    }
+    if (drvEl) {
+      drvEl.innerHTML = (res.key_drivers || [])
+        .map((d) => `<li>${escapeHtml(d)}</li>`)
+        .join("");
+    }
+    if (rskEl) {
+      rskEl.innerHTML = (res.risk_watchpoints || [])
+        .map((r) => `<li>${escapeHtml(r)}</li>`)
+        .join("");
+    }
+    if (actEl) {
+      actEl.textContent = res.action_plan || "";
+    }
+  }
+
+  async function refresh({ force = false } = {}) {
+    if (destroyed) return;
+    const rawData = getRawData?.();
+    if (!rawData) return;
+
+    const mySeq = ++reqCounter;
+    const enginePill = qEl("engine-pill");
+    if (enginePill) enginePill.textContent = "Synthesizing...";
+
+    const res = await generateGroundedAiInsight({
+      scope,
+      rawData,
+      question: activeQuestion,
+      forceRefresh: force,
+    });
+    if (destroyed || mySeq !== reqCounter) return;
+    renderResult(res);
+  }
+
+  qEl("btn-toggle-drawer")?.addEventListener("click", async () => {
+    drawerOpen = !drawerOpen;
+    const dr = qEl("settings-drawer");
+    if (dr) dr.hidden = !drawerOpen;
+    if (drawerOpen) await syncDrawerModels();
+  });
+
+  qEl("btn-refresh")?.addEventListener("click", () => refresh({ force: true }));
+
+  qEl("btn-save-key")?.addEventListener("click", async () => {
+    const raw = qEl("input-key")?.value?.trim() || "";
+    if (!raw) {
+      showToast("Paste your free Google AI Studio key first");
+      return;
+    }
+    const btn = qEl("btn-save-key");
+    if (btn) btn.disabled = true;
+    try {
+      const models = await discoverLiveGeminiModelsClient(raw);
+      if (!models.length) {
+        throw new Error("Key valid, but no generateContent Gemini models returned");
+      }
+      setStoredFreeAiKey(raw);
+      await syncDrawerModels();
+      showToast(`Connected live Gemini (${models[0].id}) — $0 free tier active`);
+      await refresh({ force: true });
+    } catch (err) {
+      showToast(err?.message || "Could not verify Google AI Studio key");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  qEl("btn-clear-key")?.addEventListener("click", async () => {
+    setStoredFreeAiKey("");
+    if (qEl("input-key")) qEl("input-key").value = "";
+    await syncDrawerModels();
+    showToast("Cleared browser Gemini key — using built-in quantitative synthesis");
+    await refresh({ force: true });
+  });
+
+  qEl("select-model")?.addEventListener("change", async (e) => {
+    setSelectedAiModelPref(e.target.value);
+    await refresh({ force: true });
+  });
+
+  slotEl.querySelectorAll("[data-ai-chip]").forEach((chip) => {
+    chip.addEventListener("click", async () => {
+      const q = chip.dataset.aiChip || "";
+      const isSame = activeQuestion === q;
+      activeQuestion = isSame ? "" : q;
+      slotEl
+        .querySelectorAll("[data-ai-chip]")
+        .forEach((c) => c.classList.toggle("active", c.dataset.aiChip === activeQuestion));
+      if (qEl("ask-input")) qEl("ask-input").value = activeQuestion;
+      if (qEl("ask-reset")) qEl("ask-reset").hidden = !activeQuestion;
+      await refresh({ force: false });
+    });
+  });
+
+  qEl("ask-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const val = qEl("ask-input")?.value?.trim() || "";
+    activeQuestion = val;
+    slotEl
+      .querySelectorAll("[data-ai-chip]")
+      .forEach((c) => c.classList.toggle("active", c.dataset.aiChip === activeQuestion));
+    if (qEl("ask-reset")) qEl("ask-reset").hidden = !activeQuestion;
+    await refresh({ force: true });
+  });
+
+  qEl("ask-reset")?.addEventListener("click", async () => {
+    activeQuestion = "";
+    if (qEl("ask-input")) qEl("ask-input").value = "";
+    qEl("ask-reset").hidden = true;
+    slotEl.querySelectorAll("[data-ai-chip]").forEach((c) => c.classList.remove("active"));
+    await refresh({ force: false });
+  });
+
+  const unsub = subscribeStore((topic) => {
+    if (topic === "ai_config") {
+      syncDrawerModels();
+      refresh({ force: false });
+    }
+  });
+
+  syncDrawerModels();
+  refresh({ force: false });
+
+  return {
+    refresh,
+    destroy() {
+      destroyed = true;
+      unsub();
+    },
+  };
+}

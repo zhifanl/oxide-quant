@@ -1,3 +1,4 @@
+import { mountAiBriefCard } from "../components/aiBriefCard.js";
 import { openCommandModal } from "../components/commandModal.js";
 import { togglePinActiveInstitution } from "../services/cloudSync.js";
 import {
@@ -179,6 +180,12 @@ function getAllDisciplineScreenerMatches(disciplineId) {
 export function createPageController({ navigateTo, setExperienceMode }) {
   let unsubStore = null;
   let activeSearchQuery = "";
+  let aiBriefCtrl = null;
+  let load13fSeq = 0;
+  let active13fTab = "holdings"; // "holdings" | "new_buys" | "exits" | "options"
+  let qoqFilter = "ALL";
+  let sort13fCol = "weight_pct";
+  let sort13fDir = "desc";
 
   function template() {
     return `
@@ -312,21 +319,39 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
             <div class="inst-fingerprint-grid" id="inst-13f-fingerprint"></div>
 
+            <div id="inst-ai-brief-slot" style="margin:12px 0;"></div>
+
+            <div style="padding:10px 16px;border-top:1px solid var(--border-subtle);border-bottom:1px solid var(--border-subtle);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;background:var(--bg-elevated);">
+              <div class="seg-control compact" id="inst-13f-book-tabs">
+                <button type="button" class="seg-item active" data-13ftab="holdings" id="tab-13f-holdings">Top Equity Book</button>
+                <button type="button" class="seg-item" data-13ftab="new_buys" id="tab-13f-newbuys">QoQ New Buys</button>
+                <button type="button" class="seg-item" data-13ftab="exits" id="tab-13f-exits">Sold Out Exits</button>
+                <button type="button" class="seg-item" data-13ftab="options" id="tab-13f-options">Options Overlay</button>
+              </div>
+              <div class="seg-control compact" id="inst-13f-qoq-filter">
+                <button type="button" class="seg-item active" data-qoq="ALL">All QoQ</button>
+                <button type="button" class="seg-item" data-qoq="NEW_BUY">New Buys</button>
+                <button type="button" class="seg-item" data-qoq="ADDED">Added</button>
+                <button type="button" class="seg-item" data-qoq="TRIMMED">Trimmed</button>
+                <button type="button" class="seg-item" data-qoq="HELD">Unchanged</button>
+              </div>
+            </div>
+
             <div class="table-scroll">
               <table class="quant-table interactive-rows">
-                <thead>
+                <thead id="inst-13f-thead">
                   <tr>
-                    <th>Symbol</th>
+                    <th class="sticky-sym-col">Symbol</th>
                     <th>Reported Issuer / Live Security</th>
                     <th>CUSIP</th>
-                    <th class="num-col">13F Weight</th>
-                    <th class="num-col">Reported Value</th>
-                    <th class="num-col">Shares</th>
+                    <th class="num-col sortable-col" data-13fcol="weight_pct" data-label="13F Weight">13F Weight ↓</th>
+                    <th class="num-col sortable-col" data-13fcol="reported_value_usd" data-label="Reported Value">Reported Value</th>
+                    <th class="num-col sortable-col" data-13fcol="shares" data-label="Shares">Shares</th>
                     <th>QoQ Activity</th>
-                    <th class="num-col">Live Price</th>
-                    <th class="num-col">1D %</th>
-                    <th class="num-col">Fwd P/E</th>
-                    <th class="num-col">ROE %</th>
+                    <th class="num-col sortable-col" data-13fcol="live_price" data-label="Live Price">Live Price</th>
+                    <th class="num-col sortable-col" data-13fcol="day_change_pct" data-label="1D %">1D %</th>
+                    <th class="num-col sortable-col" data-13fcol="forward_pe" data-label="Fwd P/E">Fwd P/E</th>
+                    <th class="num-col sortable-col" data-13fcol="roe_pct" data-label="ROE %">ROE %</th>
                   </tr>
                 </thead>
                 <tbody id="inst-13f-tbody">
@@ -531,6 +556,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
   async function load13F(cik) {
     if (!cik) return;
+    const mySeq = ++load13fSeq;
     state.selectedInstitutionCik = cik;
     renderInstitutionPills();
     const tbody = $("inst-13f-tbody");
@@ -540,12 +566,23 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       )}...</td></tr>`;
     }
     try {
-      state.active13fReport = await fetchInstitution13FReport(cik, state.inst13fLimit);
+      const report = await fetchInstitution13FReport(cik, state.inst13fLimit);
+      if (mySeq !== load13fSeq) return;
+      state.active13fReport = report;
+      active13fTab = "holdings";
+      qoqFilter = "ALL";
+      document
+        .querySelectorAll("#inst-13f-book-tabs .seg-item")
+        .forEach((b) => b.classList.toggle("active", b.dataset["13ftab"] === "holdings"));
+      document
+        .querySelectorAll("#inst-13f-qoq-filter .seg-item")
+        .forEach((b) => b.classList.toggle("active", b.dataset.qoq === "ALL"));
       renderActive13F();
       if (state.screenerCohort === "active_13f_holdings") {
         executeScreener({ cohort: "active_13f_holdings" });
       }
     } catch (err) {
+      if (mySeq !== load13fSeq) return;
       if (tbody) {
         tbody.innerHTML = `<tr><td colspan="11" class="empty-cell">SEC 13F load error: ${escapeHtml(
           err.message || err
@@ -680,21 +717,131 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     }</strong></div>
     `;
 
+    const newCnt = rep.new_buys_count ?? (rep.top_new_buys?.length || 0);
+    const exitCnt = rep.exited_positions_count ?? (rep.exited_positions?.length || 0);
+    const optCnt = (rep.call_option_positions_count || 0) + (rep.put_option_positions_count || 0);
+    if ($("tab-13f-holdings")) $("tab-13f-holdings").textContent = `Top Equity Book (${holdings.length})`;
+    if ($("tab-13f-newbuys")) $("tab-13f-newbuys").textContent = `QoQ New Buys (+${newCnt})`;
+    if ($("tab-13f-exits")) $("tab-13f-exits").textContent = `Sold Out Exits (-${exitCnt})`;
+    if ($("tab-13f-options")) $("tab-13f-options").textContent = `Options Book (${optCnt})`;
+    if ($("inst-13f-qoq-filter")) $("inst-13f-qoq-filter").hidden = active13fTab !== "holdings";
+
+    document.querySelectorAll("th.sortable-col[data-13fcol]").forEach((th) => {
+      const col = th.dataset["13fcol"];
+      const lbl = th.dataset.label || th.textContent;
+      const isCur = col === sort13fCol;
+      th.classList.toggle("is-sorted", isCur);
+      th.textContent = isCur ? `${lbl} ${sort13fDir === "asc" ? "↑" : "↓"}` : lbl;
+    });
+
     const tbody = $("inst-13f-tbody");
-    if (!holdings.length) {
-      tbody.innerHTML = `<tr><td colspan="11" class="empty-cell">No common equity positions found in this Form 13F-HR XML table.</td></tr>`;
+    if (active13fTab === "exits") {
+      const exits = rep.exited_positions || [];
+      if (!exits.length) {
+        tbody.innerHTML = `<tr><td colspan="11" class="empty-cell">No full position exits detected versus prior quarter (${escapeHtml(
+          rep.prior_report_period || "single-quarter filing"
+        )}).</td></tr>`;
+      } else {
+        tbody.innerHTML = "";
+        for (const ex of exits) {
+          const sym = ex.symbol || ex.issuer_name || "—";
+          const tradeable = /^[A-Z.\-]{1,6}$/.test(sym);
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td class="mono-val sticky-sym-col" style="font-weight:700">${escapeHtml(sym)}</td>
+            <td style="font-weight:500">${escapeHtml(ex.name || ex.issuer_name || "—")}</td>
+            <td class="mono-val" style="font-size:11px;color:var(--text-muted)">${escapeHtml(ex.cusip || "—")}</td>
+            <td class="num-col negative">${(ex.prior_weight_pct ?? ex.weight_pct ?? 0).toFixed(2)}% (Prior)</td>
+            <td class="num-col">${fmtCompactUsd(ex.prior_value_usd ?? ex.reported_value_usd ?? 0)} (Prior)</td>
+            <td class="num-col">${Number(ex.prior_shares ?? ex.shares ?? 0).toLocaleString("en-US")} (Exited)</td>
+            <td><span class="badge badge-fail">100% SOLD OUT</span></td>
+            <td class="num-col">—</td>
+            <td class="num-col">—</td>
+            <td class="num-col">—</td>
+            <td class="num-col">—</td>
+          `;
+          if (tradeable) tr.addEventListener("click", () => navigateTo("investor", { symbol: sym }));
+          tbody.appendChild(tr);
+        }
+      }
+      aiBriefCtrl?.refresh();
+      return;
+    }
+
+    if (active13fTab === "options") {
+      const opts = rep.options_overlay || [];
+      if (!opts.length) {
+        tbody.innerHTML = `<tr><td colspan="11" class="empty-cell">No 13F Put or Call option positions reported in this Form 13F-HR XML table.</td></tr>`;
+      } else {
+        tbody.innerHTML = "";
+        for (const op of opts) {
+          const isCall = String(op.option_type || op.put_call || "").toUpperCase().startsWith("C");
+          const sym = op.symbol || op.issuer_name || "—";
+          const tradeable = /^[A-Z.\-]{1,6}$/.test(sym);
+          const pctVal = Number(op.pct_of_equity_aum ?? op.weight_pct ?? 0);
+          const shrsVal = Number(op.shares_or_contracts ?? op.shares ?? 0);
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td class="mono-val sticky-sym-col" style="font-weight:700">${escapeHtml(sym)}</td>
+            <td style="font-weight:500">${escapeHtml(op.name || op.issuer_name || "—")}</td>
+            <td class="mono-val" style="font-size:11px;color:var(--text-muted)">${escapeHtml(op.cusip || "—")}</td>
+            <td class="num-col">${pctVal.toFixed(2)}%</td>
+            <td class="num-col">${fmtCompactUsd(op.reported_value_usd)}</td>
+            <td class="num-col">${shrsVal.toLocaleString("en-US")}</td>
+            <td><span class="badge ${isCall ? "badge-pass" : "badge-warn"}">13F ${isCall ? "CALL" : "PUT"} OPTION</span></td>
+            <td class="num-col">—</td>
+            <td class="num-col">—</td>
+            <td class="num-col">—</td>
+            <td class="num-col">—</td>
+          `;
+          if (tradeable) tr.addEventListener("click", () => navigateTo("investor", { symbol: sym }));
+          tbody.appendChild(tr);
+        }
+      }
+      aiBriefCtrl?.refresh();
+      return;
+    }
+
+    let sourceRows =
+      active13fTab === "new_buys"
+        ? rep.top_new_buys?.length
+          ? rep.top_new_buys
+          : holdings.filter((h) => h.qoq_action === "NEW_BUY")
+        : holdings;
+
+    if (active13fTab === "holdings" && qoqFilter !== "ALL") {
+      sourceRows = sourceRows.filter((h) => (h.qoq_action || "REPORTED") === qoqFilter);
+    }
+
+    const sortedRows = [...sourceRows].sort((a, b) => {
+      const va = a[sort13fCol];
+      const vb = b[sort13fCol];
+      if (va == null && vb == null) return 0;
+      if (va == null) return 1;
+      if (vb == null) return -1;
+      return sort13fDir === "asc" ? Number(va) - Number(vb) : Number(vb) - Number(va);
+    });
+
+    if (!sortedRows.length) {
+      tbody.innerHTML = `<tr><td colspan="11" class="empty-cell">${
+        active13fTab === "new_buys"
+          ? "No new QoQ equity initiations detected in this filing."
+          : "No positions matched the selected QoQ filter."
+      }</td></tr>`;
+      aiBriefCtrl?.refresh();
       return;
     }
     tbody.innerHTML = "";
-    for (const h of holdings) {
+    for (const h of sortedRows) {
       const chgCls = (h.day_change_pct || 0) >= 0 ? "positive" : "negative";
-      const tradeable = /^[A-Z.\-]{1,6}$/.test(h.symbol);
+      const sym = h.symbol || h.issuer_name || "—";
+      const tradeable = /^[A-Z.\-]{1,6}$/.test(sym);
       const tr = document.createElement("tr");
       tr.innerHTML = `
-        <td class="mono-val" style="font-weight:700">${escapeHtml(h.symbol)}</td>
-        <td style="font-weight:500">${escapeHtml(h.name)}</td>
+        <td class="mono-val sticky-sym-col" style="font-weight:700">${escapeHtml(sym)}</td>
+        <td style="font-weight:500">${escapeHtml(h.name || h.issuer_name || "—")}</td>
         <td class="mono-val" style="font-size:11px;color:var(--text-muted)">${escapeHtml(h.cusip || "—")}</td>
-        <td class="num-col" style="font-weight:600">${h.weight_pct.toFixed(2)}%</td>
+        <td class="num-col" style="font-weight:600">${Number(h.weight_pct || 0).toFixed(2)}%</td>
         <td class="num-col">${fmtCompactUsd(h.reported_value_usd)}</td>
         <td class="num-col">${Number(h.shares || 0).toLocaleString("en-US")}</td>
         <td>${formatQoqBadge(h)}</td>
@@ -704,10 +851,11 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         <td class="num-col">${h.roe_pct != null ? `${h.roe_pct.toFixed(1)}%` : "—"}</td>
       `;
       if (tradeable) {
-        tr.addEventListener("click", () => navigateTo("investor", { symbol: h.symbol }));
+        tr.addEventListener("click", () => navigateTo("investor", { symbol: sym }));
       }
       tbody.appendChild(tr);
     }
+    aiBriefCtrl?.refresh();
   }
 
   function renderDisciplines() {
@@ -845,7 +993,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     }
 
     $("btn-ms-load-portfolio").onclick = async () => {
-      const syms = pageRows.map((m) => m.symbol).slice(0, 8);
+      const syms = allMatches.slice(0, 8).map((m) => m.symbol);
       if (syms.length < 2) return;
       state.portfolioSymbols = syms;
       state.portfolioReport = null;
@@ -880,6 +1028,18 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   return {
     async mount(outlet) {
       outlet.innerHTML = template();
+      aiBriefCtrl = mountAiBriefCard($("inst-ai-brief-slot"), {
+        scope: "institutions",
+        title: "Institutional 13F Conviction, QoQ Shifts & Factor Tilt Brief",
+        subtitle:
+          "Synthesizes full-book SEC Form 13F-HR concentration (HHI), QoQ initiations vs. exits, options book, and factor fingerprint",
+        getRawData: () => state.active13fReport,
+        followUpChips: [
+          "Top-5 Concentration & HHI Risk",
+          "QoQ New Buys vs. Exited Positions",
+          "Factor Tilt (ROE, Fwd P/E & Beta)",
+        ],
+      });
 
       $("btn-masters-pick-sym").addEventListener("click", () => openCommandModal("primary"));
       $("btn-masters-audit-portfolio").addEventListener("click", async () => {
@@ -964,6 +1124,39 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           if (state.selectedInstitutionCik) {
             await load13F(state.selectedInstitutionCik);
           }
+        });
+      });
+
+      outlet.querySelectorAll("#inst-13f-book-tabs .seg-item").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          active13fTab = btn.dataset["13ftab"] || "holdings";
+          outlet
+            .querySelectorAll("#inst-13f-book-tabs .seg-item")
+            .forEach((b) => b.classList.toggle("active", b === btn));
+          renderActive13F();
+        });
+      });
+
+      outlet.querySelectorAll("#inst-13f-qoq-filter .seg-item").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          qoqFilter = btn.dataset.qoq || "ALL";
+          outlet
+            .querySelectorAll("#inst-13f-qoq-filter .seg-item")
+            .forEach((b) => b.classList.toggle("active", b === btn));
+          renderActive13F();
+        });
+      });
+
+      outlet.querySelectorAll("th.sortable-col[data-13fcol]").forEach((th) => {
+        th.addEventListener("click", () => {
+          const col = th.dataset["13fcol"];
+          if (sort13fCol === col) {
+            sort13fDir = sort13fDir === "desc" ? "asc" : "desc";
+          } else {
+            sort13fCol = col;
+            sort13fDir = col === "forward_pe" ? "asc" : "desc";
+          }
+          renderActive13F();
         });
       });
 
@@ -1083,6 +1276,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     },
 
     unmount() {
+      aiBriefCtrl?.destroy();
       if (unsubStore) unsubStore();
     },
   };

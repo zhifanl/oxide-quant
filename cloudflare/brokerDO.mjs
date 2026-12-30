@@ -43,6 +43,7 @@ export class AutonomousBrokerDO extends DurableObject {
     super(ctx, env);
     this.broker = null;
     this.lastRegisteredRunning = null;
+    this.metaRawCache = new Map();
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS desk_meta (
@@ -72,10 +73,19 @@ export class AutonomousBrokerDO extends DurableObject {
   }
 
   getMeta(key, fallback = null) {
+    if (this.metaRawCache.has(key)) {
+      const cachedRaw = this.metaRawCache.get(key);
+      try {
+        return JSON.parse(cachedRaw);
+      } catch (_) {
+        return cachedRaw;
+      }
+    }
     const rows = this.ctx.storage.sql
       .exec("SELECT value FROM desk_meta WHERE key = ?", key)
       .toArray();
     if (!rows.length) return fallback;
+    this.metaRawCache.set(key, rows[0].value);
     try {
       return JSON.parse(rows[0].value);
     } catch (_) {
@@ -84,11 +94,14 @@ export class AutonomousBrokerDO extends DurableObject {
   }
 
   setMeta(key, val) {
+    const serialized = JSON.stringify(val);
+    if (this.metaRawCache.get(key) === serialized) return;
     this.ctx.storage.sql.exec(
       "INSERT OR REPLACE INTO desk_meta (key, value) VALUES (?, ?)",
       key,
-      JSON.stringify(val)
+      serialized
     );
+    this.metaRawCache.set(key, serialized);
   }
 
   async resolveDefaultLiveDeskSymbol(preferredSymbol = "") {
@@ -193,6 +206,8 @@ export class AutonomousBrokerDO extends DurableObject {
             this.getMeta("circuit_breaker_triggered", false)
           ),
           max_drawdown_pct: this.getMeta("max_drawdown_pct", 0),
+          peak_equity: this.getMeta("peak_equity", null),
+          benchmark_base_price: this.getMeta("benchmark_base_price", null),
         })
       );
     }
@@ -223,7 +238,7 @@ export class AutonomousBrokerDO extends DurableObject {
     });
   }
 
-  persistSnapshotToSqlite(snap) {
+  persistSnapshotToSqlite(snap, { fullCandleReplace = false } = {}) {
     if (!snap) return;
     const nowSec = Math.floor(Date.now() / 1000);
     this.ctx.storage.transactionSync(() => {
@@ -241,6 +256,12 @@ export class AutonomousBrokerDO extends DurableObject {
         Boolean(snap.circuit_breaker_triggered)
       );
       this.setMeta("max_drawdown_pct", Number(snap.max_drawdown_pct || 0));
+      if (snap.peak_equity != null) {
+        this.setMeta("peak_equity", Number(snap.peak_equity));
+      }
+      if (snap.benchmark_base_price != null) {
+        this.setMeta("benchmark_base_price", Number(snap.benchmark_base_price));
+      }
 
       this.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO desk_ledger (id, cash, open_position_json, updated_at) VALUES (1, ?, ?, ?)",
@@ -250,28 +271,65 @@ export class AutonomousBrokerDO extends DurableObject {
       );
 
       if (Array.isArray(snap.candles) && snap.candles.length >= 35) {
-        const trimmed = snap.candles.slice(-260);
-        this.ctx.storage.sql.exec("DELETE FROM desk_candles");
-        for (const c of trimmed) {
-          this.ctx.storage.sql.exec(
-            "INSERT OR REPLACE INTO desk_candles (timestamp, open, high, low, close, volume) VALUES (?, ?, ?, ?, ?, ?)",
-            Math.floor(Number(c.timestamp)),
-            Number(c.open),
-            Number(c.high),
-            Number(c.low),
-            Number(c.close),
-            Number(c.volume || 0)
-          );
+        if (fullCandleReplace) {
+          const trimmed = snap.candles.slice(-260);
+          this.ctx.storage.sql.exec("DELETE FROM desk_candles");
+          for (const c of trimmed) {
+            this.ctx.storage.sql.exec(
+              "INSERT OR REPLACE INTO desk_candles (timestamp, open, high, low, close, volume) VALUES (?, ?, ?, ?, ?, ?)",
+              Math.floor(Number(c.timestamp)),
+              Number(c.open),
+              Number(c.high),
+              Number(c.low),
+              Number(c.close),
+              Number(c.volume || 0)
+            );
+          }
+        } else {
+          // Delta write: only upsert the last 2 bars (prior closed + active forming bar) to save ~98% DO SQLite row writes
+          const dirtyBars = snap.candles.slice(-2);
+          for (const c of dirtyBars) {
+            this.ctx.storage.sql.exec(
+              "INSERT OR REPLACE INTO desk_candles (timestamp, open, high, low, close, volume) VALUES (?, ?, ?, ?, ?, ?)",
+              Math.floor(Number(c.timestamp)),
+              Number(c.open),
+              Number(c.high),
+              Number(c.low),
+              Number(c.close),
+              Number(c.volume || 0)
+            );
+          }
+          if (
+            Number(snap.ticks_processed || 0) % 60 === 0 &&
+            snap.candles.length >= 200
+          ) {
+            const minTs = Math.floor(Number(snap.candles[0].timestamp));
+            this.ctx.storage.sql.exec(
+              "DELETE FROM desk_candles WHERE timestamp < ?",
+              minTs
+            );
+          }
         }
       }
 
-      this.ctx.storage.sql.exec("DELETE FROM desk_trades");
-      for (const tr of snap.trades || []) {
-        this.ctx.storage.sql.exec(
-          "INSERT OR REPLACE INTO desk_trades (id, trade_json) VALUES (?, ?)",
-          Number(tr.id),
-          JSON.stringify(tr)
-        );
+      if (fullCandleReplace) {
+        this.ctx.storage.sql.exec("DELETE FROM desk_trades");
+        for (const tr of snap.trades || []) {
+          this.ctx.storage.sql.exec(
+            "INSERT OR REPLACE INTO desk_trades (id, trade_json) VALUES (?, ?)",
+            Number(tr.id),
+            JSON.stringify(tr)
+          );
+        }
+      } else if (Array.isArray(snap.trades) && snap.trades.length > 0) {
+        // snap.trades is ordered newest -> oldest; upsert only the latest 2 trade records on delta ticks
+        for (const tr of snap.trades.slice(0, 2)) {
+          this.ctx.storage.sql.exec(
+            "INSERT OR REPLACE INTO desk_trades (id, trade_json) VALUES (?, ?)",
+            Number(tr.id),
+            JSON.stringify(tr)
+          );
+        }
       }
     });
   }
@@ -465,7 +523,11 @@ export class AutonomousBrokerDO extends DurableObject {
       rawSnap = JSON.parse(broker.snapshot_json());
     }
 
-    this.persistSnapshotToSqlite(rawSnap);
+    const didFullReload =
+      action === "restore_cloud" ||
+      action === "reset" ||
+      Boolean(action === "configure" && (payload.symbol || payload.timeframe));
+    this.persistSnapshotToSqlite(rawSnap, { fullCandleReplace: didFullReload });
     await this.scheduleOrCancelAlarm(
       rawSnap,
       action === "start" || action === "pause" || action === "reset"

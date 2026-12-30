@@ -214,6 +214,7 @@ pub fn compute_rolling_metrics(
         }
         let slice = &rets[(i + 1 - window)..=i];
         let mean = slice.iter().sum::<f64>() / window as f64;
+        let denom = (window.saturating_sub(1)).max(1) as f64;
         let var = slice
             .iter()
             .map(|r| {
@@ -221,7 +222,7 @@ pub fn compute_rolling_metrics(
                 d * d
             })
             .sum::<f64>()
-            / window as f64;
+            / denom;
         let std = var.sqrt();
         let vol_pct = std * bars_per_year.sqrt() * 100.0;
         let r_sharpe = if std > 1e-10 {
@@ -333,21 +334,27 @@ pub fn compute_walk_forward(
 ) -> WalkForwardReport {
     let n = candles.len();
     let split_idx = (((n as f64) * 0.70).round() as usize).clamp(1, n.saturating_sub(1).max(1));
+    let embargo_bars = if n >= 50 { 3.min(n / 25) } else { 0 };
+    let oos_start_idx = (split_idx + embargo_bars).min(n.saturating_sub(1));
     let split_ts = candles
         .get(split_idx)
         .map(|c| c.timestamp)
         .unwrap_or_default();
+    let oos_start_ts = candles
+        .get(oos_start_idx)
+        .map(|c| c.timestamp)
+        .unwrap_or(split_ts);
 
     let is_candles = &candles[..split_idx];
-    let oos_candles = if split_idx < n {
-        &candles[split_idx..]
+    let oos_candles = if oos_start_idx < n {
+        &candles[oos_start_idx..]
     } else {
         candles
     };
 
     let is_eq = &equity_curve[..split_idx.min(equity_curve.len())];
-    let oos_eq_raw = if split_idx < equity_curve.len() {
-        &equity_curve[split_idx..]
+    let oos_eq_raw = if oos_start_idx < equity_curve.len() {
+        &equity_curve[oos_start_idx..]
     } else {
         equity_curve
     };
@@ -399,9 +406,10 @@ pub fn compute_walk_forward(
         .filter(|t| t.exit_time < split_ts)
         .cloned()
         .collect();
+    // Purge overlap trades opened in In-Sample so OOS reflects strictly unseen entries
     let oos_trades: Vec<TradeRecord> = trades
         .iter()
-        .filter(|t| t.exit_time >= split_ts)
+        .filter(|t| t.entry_time >= oos_start_ts && t.exit_time >= oos_start_ts)
         .cloned()
         .collect();
 
@@ -454,17 +462,26 @@ pub fn compute_walk_forward(
     }
 }
 
-fn evaluate_wf_verdict(
+pub fn evaluate_wf_verdict(
     is_m: &PerformanceMetrics,
     oos_m: &PerformanceMetrics,
 ) -> (String, f64, String) {
-    if is_m.total_trades == 0 && oos_m.total_trades == 0 {
-        return (
-            "LOW_SAMPLE".to_string(),
-            50.0,
+    if is_m.total_trades == 0 || oos_m.total_trades == 0 {
+        let detail = if is_m.total_trades == 0 && oos_m.total_trades == 0 {
             "No trades triggered across either partition; widen lookback or relax thresholds."
-                .to_string(),
-        );
+                .to_string()
+        } else if oos_m.total_trades == 0 {
+            format!(
+                "Zero trades executed in unseen Out-of-Sample window ({} In-Sample trades); idle cash yield cannot validate signal generalization.",
+                is_m.total_trades
+            )
+        } else {
+            format!(
+                "Zero In-Sample training trades ({} Out-of-Sample trades); insufficient calibration history.",
+                oos_m.total_trades
+            )
+        };
+        return ("LOW_SAMPLE".to_string(), 45.0, detail);
     }
 
     let oos_positive = oos_m.total_return_pct > 0.0;
@@ -545,8 +562,16 @@ pub fn run_monte_carlo_bootstrap(
         running_eq = (running_eq + t.net_pnl).max(initial_capital * 0.05);
     }
 
+    let n_rets = portfolio_returns.len();
     let horizon = trades.len().clamp(8, 60);
     let steps = horizon + 1;
+    // Politis & Romano (1994) Stationary Block Bootstrap: preserves serial win/loss streak clustering
+    let expected_block_len = (n_rets as f64).cbrt().floor().clamp(2.0, 6.0);
+    let restart_prob = if n_rets >= 6 {
+        1.0 / expected_block_len
+    } else {
+        1.0
+    };
     let mut rng = DeterministicRng::from_seed(0x517c_c1b7_2722_0a95 ^ (trades.len() as u64));
 
     let mut paths: Vec<Vec<f64>> = Vec::with_capacity(simulations);
@@ -559,10 +584,17 @@ pub fn run_monte_carlo_bootstrap(
         let mut max_dd = 0.0_f64;
         let mut path = Vec::with_capacity(steps);
         path.push(eq);
+        let mut block_cursor = rng.next_usize(n_rets);
 
-        for _ in 0..horizon {
-            let pick = rng.next_usize(portfolio_returns.len());
-            let r = portfolio_returns[pick];
+        for step_idx in 0..horizon {
+            if step_idx > 0 {
+                if rng.next_f64() < restart_prob {
+                    block_cursor = rng.next_usize(n_rets);
+                } else {
+                    block_cursor = (block_cursor + 1) % n_rets;
+                }
+            }
+            let r = portfolio_returns[block_cursor];
             eq = (eq * (1.0 + r)).max(initial_capital * 0.05);
             if eq > peak {
                 peak = eq;

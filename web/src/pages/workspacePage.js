@@ -1,5 +1,10 @@
 import { renderWatchlistBar } from "../components/shell.js";
 import {
+  discoverLiveGeminiModelsClient,
+  getStoredFreeAiKey,
+  setStoredFreeAiKey,
+} from "../services/aiInsights.js";
+import {
   deriveUserProfileSummary,
   exportWorkspaceBackupJson,
   importWorkspaceBackupJson,
@@ -135,6 +140,18 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                   </label>
                 </div>
               </div>
+
+              <div class="mt-12" style="padding-top:10px;border-top:1px solid var(--border-subtle);">
+                <label class="field-label" for="pref-free-ai-key">Free Google AI Studio Key ($0.00 Free Tier · Stored in Browser Only)</label>
+                <div class="basket-add-row">
+                  <input type="password" id="pref-free-ai-key" class="text-input mono-val" value="${escapeHtml(
+                    getStoredFreeAiKey()
+                  )}" placeholder="Paste AIza... free key from aistudio.google.com/apikey" autocomplete="off" />
+                  <button type="button" class="btn-tonal compact" id="btn-ws-verify-ai-key">Verify &amp; Save Key</button>
+                  <button type="button" class="btn-outline compact" id="btn-ws-clear-ai-key">Clear</button>
+                </div>
+                <div class="card-subtitle" style="margin-top:4px;">Powers grounded Gemini AI Research Briefs across Investor Hub, 13F Institutions, Screener, Portfolio &amp; Quant Lab with live <code>/v1beta/models</code> discovery.</div>
+              </div>
             </div>
           </div>
 
@@ -158,6 +175,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                       state.editingWatchlistId != null ? "Update Watchlist" : "Save Watchlist"
                     }</span>
                   </button>
+                  <button type="button" class="btn-outline compact" id="btn-cancel-edit-wl" ${
+                    state.editingWatchlistId != null ? "" : "hidden"
+                  }>Cancel Edit</button>
                 </div>
 
                 <div class="wl-search-wrap mt-8">
@@ -396,6 +416,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       }
       state.editingWatchlistId = null;
       if ($("btn-create-wl-label")) $("btn-create-wl-label").textContent = "Save Watchlist";
+      if ($("btn-cancel-edit-wl")) $("btn-cancel-edit-wl").hidden = true;
       showToast(`Updated watchlist "${rawName}"`);
     } else if (state.sb && state.user) {
       const { data, error } = await state.sb
@@ -433,9 +454,42 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     renderTables();
   }
 
+  function bindTwoClickDelete(btn, onConfirm) {
+    if (!btn) return;
+    let armed = false;
+    let timer = null;
+    const origHtml = btn.innerHTML;
+    btn.addEventListener("click", async () => {
+      if (!armed) {
+        armed = true;
+        btn.className = "btn-danger-tonal xs";
+        btn.textContent = "Confirm?";
+        timer = setTimeout(() => {
+          armed = false;
+          btn.className = "icon-btn xs";
+          btn.innerHTML = origHtml;
+        }, 3500);
+        return;
+      }
+      if (timer) clearTimeout(timer);
+      await onConfirm();
+    });
+  }
+
+  function resolveStrategyDisplayName(strategyId) {
+    const found = (state.catalog?.strategies || []).find((x) => x.id === strategyId);
+    if (found?.name) return found.name;
+    return String(strategyId || "regime_ensemble")
+      .replace(/_/g, " ")
+      .replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+
   function renderTables() {
     renderAccountBanner();
     renderStagedChips();
+    if ($("btn-cancel-edit-wl")) {
+      $("btn-cancel-edit-wl").hidden = state.editingWatchlistId == null;
+    }
 
     const wlWrap = $("saved-watchlists-container");
     if (wlWrap) {
@@ -471,9 +525,10 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             $("input-new-wl-name").value = wl.name || "";
             state.stagedWatchlistSymbols = [...(wl.symbols || [])];
             if ($("btn-create-wl-label")) $("btn-create-wl-label").textContent = "Update Watchlist";
+            if ($("btn-cancel-edit-wl")) $("btn-cancel-edit-wl").hidden = false;
             renderStagedChips();
           });
-          row.querySelector(".btn-del-wl").addEventListener("click", async () => {
+          bindTwoClickDelete(row.querySelector(".btn-del-wl"), async () => {
             if (state.sb && state.user && typeof wl.id === "number") {
               const { error } = await state.sb.from("user_watchlists").delete().eq("id", wl.id);
               if (error) {
@@ -483,6 +538,11 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             }
             state.savedWatchlists = state.savedWatchlists.filter((x) => x.id !== wl.id);
             saveJsonStorage("oxide_named_watchlists_v4_live", state.savedWatchlists);
+            if (state.editingWatchlistId === wl.id) {
+              state.editingWatchlistId = null;
+              if ($("btn-create-wl-label")) $("btn-create-wl-label").textContent = "Save Watchlist";
+              if ($("btn-cancel-edit-wl")) $("btn-cancel-edit-wl").hidden = true;
+            }
             if (state.activeWatchlistName === String(wl.name || "").toUpperCase()) {
               const fb = state.savedWatchlists[0];
               state.watchlist = fb?.symbols?.length
@@ -534,7 +594,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             state.portfolioReport = null;
             await navigateTo("portfolio");
           });
-          tr.querySelector(".btn-del-port").addEventListener("click", async () => {
+          bindTwoClickDelete(tr.querySelector(".btn-del-port"), async () => {
             if (state.sb && state.user && typeof p.id === "number") {
               const { error } = await state.sb.from("saved_portfolios").delete().eq("id", p.id);
               if (error) {
@@ -566,7 +626,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           tr.innerHTML = `
             <td style="font-weight:600">${escapeHtml(s.name)}</td>
             <td class="mono-val">${escapeHtml(s.symbol)} · ${escapeHtml(s.timeframe)}</td>
-            <td>${escapeHtml(s.strategy_id)}</td>
+            <td>${escapeHtml(resolveStrategyDisplayName(s.strategy_id))}</td>
             <td class="num-col ${ret >= 0 ? "positive" : "negative"}" style="font-weight:600">${fmtPct(ret)}</td>
             <td class="num-col">${sr.toFixed(2)}</td>
             <td class="num-col negative">-${dd.toFixed(2)}%</td>
@@ -587,7 +647,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             await setExperienceMode("quant", { navigateIfHidden: false });
             await navigateTo("terminal", { symbol: s.symbol });
           });
-          tr.querySelector(".btn-del-strat").addEventListener("click", async () => {
+          bindTwoClickDelete(tr.querySelector(".btn-del-strat"), async () => {
             if (state.sb && state.user && typeof s.id === "number") {
               const { error } = await state.sb.from("saved_strategies").delete().eq("id", s.id);
               if (error) {
@@ -639,6 +699,31 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         await setExperienceMode(expMode, { navigateIfHidden: false });
       });
 
+      $("btn-ws-verify-ai-key")?.addEventListener("click", async () => {
+        const raw = $("pref-free-ai-key")?.value?.trim() || "";
+        if (!raw) {
+          showToast("Paste your free Google AI Studio key first");
+          return;
+        }
+        $("btn-ws-verify-ai-key").disabled = true;
+        try {
+          const models = await discoverLiveGeminiModelsClient(raw);
+          if (!models.length) throw new Error("No compatible Gemini models returned");
+          setStoredFreeAiKey(raw);
+          showToast(`Verified free Google AI Studio key (${models[0].id})`);
+        } catch (err) {
+          showToast(err?.message || "Key verification failed");
+        } finally {
+          if ($("btn-ws-verify-ai-key")) $("btn-ws-verify-ai-key").disabled = false;
+        }
+      });
+
+      $("btn-ws-clear-ai-key")?.addEventListener("click", () => {
+        setStoredFreeAiKey("");
+        if ($("pref-free-ai-key")) $("pref-free-ai-key").value = "";
+        showToast("Cleared browser Gemini key");
+      });
+
       $("btn-wl-stage-current").addEventListener("click", () => {
         state.stagedWatchlistSymbols = [...state.watchlist];
         renderStagedChips();
@@ -662,6 +747,15 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       });
       $("btn-wl-add-top-matches").addEventListener("click", addTopLiveMatches);
       $("btn-create-watchlist").addEventListener("click", saveWatchlist);
+      $("btn-cancel-edit-wl")?.addEventListener("click", () => {
+        state.editingWatchlistId = null;
+        $("input-new-wl-name").value = "";
+        state.stagedWatchlistSymbols = [];
+        if ($("btn-create-wl-label")) $("btn-create-wl-label").textContent = "Save Watchlist";
+        $("btn-cancel-edit-wl").hidden = true;
+        renderStagedChips();
+        showToast("Cancelled watchlist edit");
+      });
 
       unsubStore = subscribeStore((topic) => {
         if (

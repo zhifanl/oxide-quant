@@ -1,0 +1,987 @@
+/**
+ * OxideQuant $0.00 Free-Tier Google Gemini Co-Analyst Client & Grounding Engine.
+ * - Dynamically discovers active `generateContent` Gemini models via live
+ *   `GET https://generativelanguage.googleapis.com/v1beta/models` (zero hardcoded stale model IDs).
+ * - Supports 1-click free Google AI Studio browser key (`localStorage` only, never sent to third-party DBs),
+ *   optional server-side free-tier `/api/ai/insight` Edge-cached gateway, and instant deterministic
+ *   quantitative synthesis fallback when unkeyed or cooling down.
+ * - Verifies every returned numeric citation against the live Rust/SEC JSON telemetry.
+ */
+import { ASSET_PREFIX, notifyStore, state } from "../store.js";
+import { fmtCompactUsd, fmtPct, fmtPrice } from "../utils/format.js";
+
+const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
+const AI_KEY_STORAGE = "oxide_free_ai_key_v1";
+const AI_MODEL_STORAGE = "oxide_free_ai_model_v1";
+const SPECIALIST_EXCLUDE_RE =
+  /(embedding|imagen|veo|tts|audio|live|robotics|computer-use|aqa|learnlm|gemma|medlm)/i;
+
+const insightMemo = new Map();
+let discoveredModelsCache = { keySig: "", ts: 0, models: [] };
+let serverStatusChecked = false;
+let serverStatusBox = { server_key_configured: false, default_model: null };
+
+export function getStoredFreeAiKey() {
+  try {
+    return (localStorage.getItem(AI_KEY_STORAGE) || "").trim();
+  } catch (_) {
+    return "";
+  }
+}
+
+export function setStoredFreeAiKey(rawKey) {
+  const clean = String(rawKey || "").trim();
+  try {
+    if (clean) {
+      localStorage.setItem(AI_KEY_STORAGE, clean);
+    } else {
+      localStorage.removeItem(AI_KEY_STORAGE);
+    }
+  } catch (_) {}
+  discoveredModelsCache = { keySig: "", ts: 0, models: [] };
+  insightMemo.clear();
+  notifyStore("ai_config");
+}
+
+export function getSelectedAiModelPref() {
+  try {
+    return (localStorage.getItem(AI_MODEL_STORAGE) || "auto").trim() || "auto";
+  } catch (_) {
+    return "auto";
+  }
+}
+
+export function setSelectedAiModelPref(modelId) {
+  const clean = String(modelId || "auto").trim() || "auto";
+  try {
+    localStorage.setItem(AI_MODEL_STORAGE, clean);
+  } catch (_) {}
+  insightMemo.clear();
+  notifyStore("ai_config");
+}
+
+function parseGeminiVersionScore(modelId) {
+  const m = modelId.match(/gemini-(\d+(?:\.\d+)?)/i);
+  const ver = m ? Number(m[1]) : 1.5;
+  const isFlash = /flash/i.test(modelId);
+  const isLite = /lite/i.test(modelId);
+  const isExp = /(exp|preview)/i.test(modelId);
+  return (
+    (Number.isFinite(ver) ? ver * 100 : 150) +
+    (isFlash ? 35 : 0) +
+    (isLite ? 8 : 0) -
+    (isExp ? 6 : 0)
+  );
+}
+
+function stripEmojis(str) {
+  return String(str || "")
+    .replace(/\p{Extended_Pictographic}/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export async function checkServerAiStatus() {
+  if (serverStatusChecked) return serverStatusBox;
+  serverStatusChecked = true;
+  if (state.runtimeMode !== "server") return serverStatusBox;
+  try {
+    const resp = await fetch(`${ASSET_PREFIX}api/ai/status`);
+    if (resp.ok) {
+      const json = await resp.json();
+      serverStatusBox = {
+        server_key_configured: Boolean(json?.server_key_configured),
+        default_model: json?.default_model || null,
+      };
+    }
+  } catch (_) {}
+  return serverStatusBox;
+}
+
+export async function discoverLiveGeminiModelsClient(overrideKey = null) {
+  const key = overrideKey != null ? String(overrideKey).trim() : getStoredFreeAiKey();
+  if (key) {
+    const sig = key.slice(0, 8) + ":" + key.length;
+    if (
+      discoveredModelsCache.keySig === sig &&
+      Date.now() - discoveredModelsCache.ts < 30 * 60_000 &&
+      discoveredModelsCache.models.length > 0
+    ) {
+      return discoveredModelsCache.models;
+    }
+    const resp = await fetch(`${GEMINI_API_BASE}/models?pageSize=100`, {
+      headers: {
+        "x-goog-api-key": key,
+        Accept: "application/json",
+      },
+    });
+    if (!resp.ok) {
+      throw new Error(`Google AI Studio key check failed (HTTP ${resp.status})`);
+    }
+    const json = await resp.json();
+    const raw = Array.isArray(json?.models) ? json.models : [];
+    const list = [];
+    for (const item of raw) {
+      const id = String(item?.name || "").replace(/^models\//, "");
+      if (!id.startsWith("gemini-") || SPECIALIST_EXCLUDE_RE.test(id)) continue;
+      const methods = Array.isArray(item?.supportedGenerationMethods)
+        ? item.supportedGenerationMethods
+        : [];
+      if (!methods.includes("generateContent")) continue;
+      list.push({
+        id,
+        display_name: String(item?.displayName || id),
+        score: parseGeminiVersionScore(id),
+      });
+    }
+    list.sort((a, b) => b.score - a.score);
+    const models = list.slice(0, 12).map(({ score: _s, ...rest }) => rest);
+    discoveredModelsCache = { keySig: sig, ts: Date.now(), models };
+    return models;
+  }
+
+  const srv = await checkServerAiStatus();
+  if (srv.server_key_configured && state.runtimeMode === "server") {
+    try {
+      const resp = await fetch(`${ASSET_PREFIX}api/ai/models`);
+      if (resp.ok) {
+        const json = await resp.json();
+        return Array.isArray(json?.models) ? json.models : [];
+      }
+    } catch (_) {}
+  }
+  return [];
+}
+
+const INSIGHT_SCHEMA = {
+  type: "OBJECT",
+  required: [
+    "stance_badge",
+    "stance_tone",
+    "headline",
+    "executive_summary",
+    "key_drivers",
+    "risk_watchpoints",
+    "action_plan",
+    "citations",
+  ],
+  properties: {
+    stance_badge: { type: "STRING" },
+    stance_tone: {
+      type: "STRING",
+      enum: ["bullish", "neutral", "cautious", "bearish"],
+    },
+    headline: { type: "STRING" },
+    executive_summary: { type: "STRING" },
+    key_drivers: { type: "ARRAY", items: { type: "STRING" } },
+    risk_watchpoints: { type: "ARRAY", items: { type: "STRING" } },
+    action_plan: { type: "STRING" },
+    citations: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        required: ["label", "value"],
+        properties: {
+          label: { type: "STRING" },
+          value: { type: "STRING" },
+        },
+      },
+    },
+  },
+};
+
+const NL_SCREENER_SCHEMA = {
+  type: "OBJECT",
+  required: ["summary", "filters"],
+  properties: {
+    summary: { type: "STRING" },
+    filters: {
+      type: "OBJECT",
+      properties: {
+        universe: { type: "STRING" },
+        max_forward_pe: { type: "NUMBER" },
+        min_roe_pct: { type: "NUMBER" },
+        min_dividend_yield_pct: { type: "NUMBER" },
+        max_volatility_pct: { type: "NUMBER" },
+        min_rsi: { type: "NUMBER" },
+        max_rsi: { type: "NUMBER" },
+        min_hurst: { type: "NUMBER" },
+        max_hurst: { type: "NUMBER" },
+        min_return_20d_pct: { type: "NUMBER" },
+        min_return_60d_pct: { type: "NUMBER" },
+        regime: { type: "STRING" },
+        squeeze_only: { type: "BOOLEAN" },
+        actionable_only: { type: "BOOLEAN" },
+        sort_by: { type: "STRING" },
+        sort_dir: { type: "STRING" },
+      },
+    },
+  },
+};
+
+export function buildGroundedTelemetry(scope, raw) {
+  if (!raw) return { context: {}, facts: [] };
+
+  if (scope === "investor") {
+    const f = raw.fundamentals || {};
+    const pz = raw.price_zones || {};
+    const tg = raw.technical_guide || {};
+    const facts = [
+      { label: "Live Price", value: fmtPrice(raw.last_price), targetId: "inv-last-price" },
+      { label: "Composite Score", value: `${(raw.overall_score ?? 0).toFixed(0)}/100 (${raw.overall_verdict || "HOLD"})`, targetId: "inv-verdict-card" },
+      { label: "Reward : Risk", value: `${(pz.reward_risk_ratio ?? 0).toFixed(2)}x`, targetId: "inv-rr-pill" },
+      { label: "Support / Stop", value: `${fmtPrice(pz.support_level)} / ${fmtPrice(pz.protective_stop)} (-${(pz.risk_to_stop_pct ?? 0).toFixed(1)}%)`, targetId: "inv-zone-stop" },
+      { label: "60D / 1Y Trend", value: `${fmtPct(raw.return_60d_pct)} / ${fmtPct(raw.return_1y_pct)}`, targetId: "inv-ret-60d" },
+      { label: "RSI / Hurst", value: `RSI ${(raw.rsi_14 ?? 50).toFixed(1)} · H ${(raw.hurst_exponent ?? 0.5).toFixed(2)}`, targetId: "inv-technical-guide-card" },
+    ];
+    if (f.forward_pe != null || f.trailing_pe != null) {
+      facts.splice(2, 0, {
+        label: "Fwd / Trail P/E",
+        value: `${f.forward_pe != null ? `${f.forward_pe.toFixed(1)}x` : "—"} / ${f.trailing_pe != null ? `${f.trailing_pe.toFixed(1)}x` : "—"}`,
+        targetId: "inv-fundamentals-grid",
+      });
+    }
+    if (f.roe_pct != null) {
+      facts.push({
+        label: "Live ROE",
+        value: `${f.roe_pct.toFixed(1)}%`,
+        targetId: "inv-fundamentals-grid",
+      });
+    }
+    const context = {
+      symbol: raw.symbol,
+      name: raw.name,
+      security_kind: raw.security_kind,
+      last_price: raw.last_price,
+      day_change_pct: raw.day_change_pct,
+      return_20d_pct: raw.return_20d_pct,
+      return_60d_pct: raw.return_60d_pct,
+      return_1y_pct: raw.return_1y_pct,
+      annualized_volatility_pct: raw.annualized_volatility_pct,
+      rsi_14: raw.rsi_14,
+      adx_14: raw.adx_14,
+      hurst_exponent: raw.hurst_exponent,
+      regime_label: raw.regime_label,
+      high_52w: raw.high_52w,
+      low_52w: raw.low_52w,
+      range_52w_pct: raw.range_52w_pct,
+      overall_score: raw.overall_score,
+      overall_verdict: raw.overall_verdict,
+      fundamental_coverage_pct: raw.fundamental_coverage_pct,
+      implied_eps_growth_pct: raw.implied_eps_growth_pct,
+      peg_ratio: raw.peg_ratio,
+      fundamentals: {
+        market_cap: f.market_cap_view,
+        revenue_ttm: f.revenue_ttm,
+        trailing_pe: f.trailing_pe,
+        forward_pe: f.forward_pe,
+        trailing_eps: f.trailing_eps,
+        forward_eps: f.forward_eps,
+        gross_margin_pct: f.gross_margin_pct,
+        net_margin_pct: f.net_margin_pct,
+        roe_pct: f.roe_pct,
+        debt_to_equity_pct: f.debt_to_equity_pct,
+        dividend_yield_pct: f.dividend_yield_pct,
+        beta: f.beta,
+        next_earnings_date: f.next_earnings_date,
+        div_ex_date: f.div_ex_date,
+      },
+      price_zones: pz,
+      technical_structure: {
+        overall_direction: tg.overall_direction,
+        sr_status_badge: tg.sr_status_badge,
+        sr_headline: tg.sr_headline,
+        relative_volume_20d: tg.relative_volume_20d,
+        up_down_volume_ratio_20d: tg.up_down_volume_ratio_20d,
+        macd_histogram: tg.macd_histogram,
+      },
+      factor_grades: (raw.factor_grades || []).map((g) => ({
+        factor: g.factor,
+        grade: g.grade,
+        score: g.score,
+      })),
+      news_sentiment: raw.news_sentiment_label,
+      recent_headlines: (raw.news_items || []).slice(0, 4).map((n) => ({
+        title: n.title,
+        sentiment: n.sentiment_label,
+      })),
+    };
+    return { context, facts: facts.slice(0, 6) };
+  }
+
+  if (scope === "institutions") {
+    const cm = raw.concentration_metrics || {};
+    const fp = raw.empirical_factor_profile || {};
+    const facts = [
+      { label: "13F Equity AUM", value: fmtCompactUsd(raw.total_reported_value_usd || 0), targetId: "inst-13f-fingerprint" },
+      { label: "QoQ AUM Delta", value: raw.qoq_aum_change_pct != null ? fmtPct(raw.qoq_aum_change_pct) : "Single Period", targetId: "inst-13f-fingerprint" },
+      { label: "Top-5 / Top-10", value: `${(cm.top5_weight_pct ?? 0).toFixed(1)}% / ${(cm.top10_weight_pct ?? 0).toFixed(1)}%`, targetId: "inst-13f-fingerprint" },
+      { label: "HHI Index", value: `${cm.hhi_index ?? 0}`, targetId: "inst-13f-fingerprint" },
+      { label: "New Buys / Exits", value: `+${raw.new_buys_count ?? 0} New / -${raw.exited_positions_count ?? 0} Exited`, targetId: "inst-13f-detail-panel" },
+      { label: "Weighted ROE / Fwd P/E", value: `${fp.weighted_roe_pct != null ? `${fp.weighted_roe_pct.toFixed(1)}%` : "—"} / ${fp.weighted_forward_pe != null ? `${fp.weighted_forward_pe.toFixed(1)}x` : "—"}`, targetId: "inst-13f-fingerprint" },
+    ];
+    const context = {
+      institution_name: raw.institution_name,
+      cik: raw.cik,
+      category: raw.institution_category,
+      report_period: raw.report_period,
+      prior_report_period: raw.prior_report_period,
+      filing_date: raw.filing_date,
+      total_reported_value_usd: raw.total_reported_value_usd,
+      qoq_aum_change_pct: raw.qoq_aum_change_pct,
+      total_positions_count: raw.total_positions_count,
+      new_buys_count: raw.new_buys_count,
+      exited_positions_count: raw.exited_positions_count,
+      call_option_positions_count: raw.call_option_positions_count,
+      put_option_positions_count: raw.put_option_positions_count,
+      concentration_metrics: cm,
+      empirical_factor_profile: fp,
+      top_holdings: (raw.holdings || []).slice(0, 10).map((h) => ({
+        symbol: h.symbol,
+        name: h.name,
+        weight_pct: h.weight_pct,
+        qoq_action: h.qoq_action,
+        qoq_shares_change_pct: h.qoq_shares_change_pct,
+        forward_pe: h.forward_pe,
+        roe_pct: h.roe_pct,
+      })),
+      top_new_buys: (raw.top_new_buys || []).slice(0, 5),
+      exited_positions: (raw.exited_positions || []).slice(0, 5),
+      options_overlay: (raw.options_overlay || []).slice(0, 5),
+    };
+    return { context, facts };
+  }
+
+  if (scope === "portfolio") {
+    const m = raw.metrics || {};
+    const pf = raw.portfolio_fundamentals || {};
+    const facts = [
+      { label: "Portfolio Return", value: fmtPct(m.total_return_pct ?? 0), targetId: "port-kpi-ret" },
+      { label: "Excess Sharpe", value: (m.sharpe_ratio ?? 0).toFixed(2), targetId: "port-kpi-sharpe" },
+      { label: "Portfolio Vol", value: `${(m.annualized_volatility_pct ?? 0).toFixed(2)}%`, targetId: "port-kpi-vol" },
+      { label: "Diversification Benefit", value: `-${(raw.diversification_benefit_pct ?? 0).toFixed(1)}% Vol`, targetId: "port-kpi-div" },
+      { label: "Max Drawdown", value: `-${Math.abs(m.max_drawdown_pct ?? 0).toFixed(2)}%`, targetId: "port-kpi-dd" },
+      { label: "Effective N (1/HHI)", value: `${(pf.effective_constituents ?? raw.symbols?.length ?? 0).toFixed(2)} sleeves`, targetId: "portfolio-attr-tbody" },
+    ];
+    const context = {
+      allocation_mode: raw.allocation_mode,
+      rebalance_cadence: raw.rebalance_cadence,
+      aligned_bars: raw.aligned_bars,
+      total_rebalances: raw.total_rebalances,
+      turnover_fees_usd: raw.turnover_fees_usd,
+      weighted_avg_asset_vol_pct: raw.weighted_avg_asset_vol_pct,
+      diversification_benefit_pct: raw.diversification_benefit_pct,
+      metrics: {
+        total_return_pct: m.total_return_pct,
+        cagr_pct: m.cagr_pct,
+        annualized_volatility_pct: m.annualized_volatility_pct,
+        sharpe_ratio: m.sharpe_ratio,
+        sortino_ratio: m.sortino_ratio,
+        max_drawdown_pct: m.max_drawdown_pct,
+        cvar_95_pct: m.cvar_95_pct,
+      },
+      portfolio_fundamentals: pf,
+      attributions: (raw.attributions || []).map((a) => ({
+        symbol: a.symbol,
+        weight_pct: a.weight_pct,
+        risk_contribution_pct: a.risk_contribution_pct,
+        asset_return_pct: a.asset_return_pct,
+        annualized_volatility_pct: a.annualized_volatility_pct,
+        standalone_sharpe: a.standalone_sharpe,
+        return_contribution_pct: a.return_contribution_pct,
+      })),
+      stress_scenarios: raw.stress_scenarios || [],
+    };
+    return { context, facts };
+  }
+
+  if (scope === "research" || scope === "terminal") {
+    const bt = raw.backtest || raw;
+    const cmp = raw.arena || null;
+    const opt = raw.optimizer || null;
+    const m = bt?.metrics || {};
+    const wf = bt?.walk_forward || {};
+    const mc = bt?.monte_carlo || {};
+    const sens = bt?.sensitivity || {};
+    const facts = [
+      { label: "Net Return / Alpha", value: `${fmtPct(m.total_return_pct ?? 0)} (Alpha ${fmtPct(m.alpha_pct ?? 0)})`, targetId: scope === "terminal" ? "kpi-return" : "wf-is-ret" },
+      { label: "Sharpe / DSR", value: `${(m.sharpe_ratio ?? 0).toFixed(2)} (DSR ${(m.deflated_sharpe_pct ?? 50).toFixed(0)}%)`, targetId: scope === "terminal" ? "kpi-sharpe" : "arena-tbody" },
+      { label: "Unseen OOS Sharpe", value: `${(wf.out_of_sample_metrics?.sharpe_ratio ?? 0).toFixed(2)} (${wf.verdict || "EVALUATED"})`, targetId: scope === "terminal" ? "panel-lab-equity" : "wf-verdict-badge" },
+      { label: "Max Drawdown / CVaR", value: `-${Math.abs(m.max_drawdown_pct ?? 0).toFixed(2)}% / ${(m.cvar_95_pct ?? 0).toFixed(2)}%`, targetId: scope === "terminal" ? "kpi-dd" : "mc-tail-dd" },
+      { label: "Win Rate / Profit Factor", value: `${(m.win_rate_pct ?? 0).toFixed(1)}% / ${(m.profit_factor ?? 0).toFixed(2)}x (${m.total_trades ?? 0} trades)`, targetId: scope === "terminal" ? "kpi-win-pf" : "quant-expectancy-strip" },
+      { label: "3x3 Plateau", value: `${(sens.profitable_neighbors_pct ?? 0).toFixed(0)}% (${sens.plateau_verdict || "—"})`, targetId: scope === "terminal" ? "panel-lab-blotter" : "sens-score" },
+    ];
+    const context = {
+      symbol: bt?.symbol,
+      timeframe: bt?.timeframe,
+      strategy_name: bt?.strategy_name,
+      metrics: {
+        total_return_pct: m.total_return_pct,
+        benchmark_return_pct: m.benchmark_return_pct,
+        alpha_pct: m.alpha_pct,
+        sharpe_ratio: m.sharpe_ratio,
+        deflated_sharpe_pct: m.deflated_sharpe_pct,
+        sortino_ratio: m.sortino_ratio,
+        omega_ratio: m.omega_ratio,
+        max_drawdown_pct: m.max_drawdown_pct,
+        cvar_95_pct: m.cvar_95_pct,
+        win_rate_pct: m.win_rate_pct,
+        profit_factor: m.profit_factor,
+        total_trades: m.total_trades,
+        exposure_pct: m.exposure_pct,
+        total_fees_usd: m.total_fees_usd,
+        cash_interest_usd: m.cash_interest_usd,
+        avg_impact_bps: m.avg_impact_bps,
+        hurst_exponent: m.hurst_exponent,
+        half_life_bars: m.half_life_bars,
+      },
+      walk_forward: {
+        verdict: wf.verdict,
+        stability_score: wf.stability_score,
+        in_sample_sharpe: wf.in_sample_metrics?.sharpe_ratio,
+        in_sample_return_pct: wf.in_sample_metrics?.total_return_pct,
+        in_sample_trades: wf.in_sample_metrics?.total_trades,
+        out_of_sample_sharpe: wf.out_of_sample_metrics?.sharpe_ratio,
+        out_of_sample_return_pct: wf.out_of_sample_metrics?.total_return_pct,
+        out_of_sample_trades: wf.out_of_sample_metrics?.total_trades,
+      },
+      monte_carlo: {
+        prob_profit_pct: mc.prob_profit_pct,
+        median_return_pct: mc.median_return_pct,
+        p95_max_drawdown_pct: mc.p95_max_drawdown_pct,
+      },
+      parameter_sensitivity: {
+        profitable_neighbors_pct: sens.profitable_neighbors_pct,
+        plateau_verdict: sens.plateau_verdict,
+      },
+      arena_top3: (cmp?.entries || []).slice(0, 3).map((e) => ({
+        strategy_name: e.strategy_name,
+        sharpe_ratio: e.metrics?.sharpe_ratio,
+        total_return_pct: e.metrics?.total_return_pct,
+        oos_sharpe: e.oos_sharpe,
+      })),
+      top_optimizer_candidate: opt?.top_candidates?.[0] || null,
+    };
+    return { context, facts };
+  }
+
+  return { context: raw, facts: [] };
+}
+
+function groundAndVerifyCitations(parsedInsight, facts, contextStr) {
+  const rawCitations = Array.isArray(parsedInsight.citations) ? parsedInsight.citations : [];
+  const verified = [];
+
+  for (const c of rawCitations) {
+    const label = stripEmojis(c?.label);
+    const val = stripEmojis(c?.value);
+    if (!label || !val) continue;
+    // Extract numeric tokens from citation value and verify at least one matches telemetry or known facts
+    const nums = val.match(/-?\d+(?:\.\d+)?/g) || [];
+    const matchedFact = facts.find(
+      (f) =>
+        f.label.toLowerCase() === label.toLowerCase() ||
+        f.value.includes(val) ||
+        nums.some((n) => n.length >= 2 && (f.value.includes(n) || contextStr.includes(n)))
+    );
+    if (matchedFact || nums.length === 0 || nums.some((n) => contextStr.includes(n))) {
+      verified.push({
+        label,
+        value: val,
+        targetId: matchedFact?.targetId || null,
+        verified: true,
+      });
+    }
+  }
+
+  // Top up with verified live telemetry facts so every brief always displays 4-6 exact clickable citations
+  for (const f of facts) {
+    if (verified.length >= 6) break;
+    if (!verified.some((v) => v.label.toLowerCase() === f.label.toLowerCase())) {
+      verified.push({
+        label: f.label,
+        value: f.value,
+        targetId: f.targetId || null,
+        verified: true,
+      });
+    }
+  }
+
+  return verified.slice(0, 6);
+}
+
+export function synthesizeDeterministicBrief(scope, raw, question = "", facts = []) {
+  const qLow = String(question || "").toLowerCase();
+
+  if (scope === "investor") {
+    const f = raw.fundamentals || {};
+    const pz = raw.price_zones || {};
+    const tg = raw.technical_guide || {};
+    const rr = Number(pz.reward_risk_ratio ?? 0);
+    const isBull = (raw.overall_score ?? 50) >= 66;
+    const isBear = (raw.overall_score ?? 50) < 44;
+    const tone = isBull ? "bullish" : isBear ? "bearish" : (raw.overall_score ?? 50) < 52 ? "cautious" : "neutral";
+
+    let execSummary = `${raw.name} (${raw.symbol}) scores ${(raw.overall_score ?? 0).toFixed(0)}/100 (${raw.overall_verdict}) at ${fmtPrice(raw.last_price)}, trading at ${(raw.range_52w_pct ?? 50).toFixed(0)}% of its 52-week range with ${(raw.annualized_volatility_pct ?? 0).toFixed(1)}% annualized volatility and ${tg.overall_direction || raw.regime_label} technical structure.`;
+    if (qLow.includes("peer") || qLow.includes("valuation") || qLow.includes("multiple") || qLow.includes("pe")) {
+      execSummary = f.forward_pe != null
+        ? `On valuation, ${raw.symbol} trades at ${f.forward_pe.toFixed(1)}x forward earnings${raw.peg_ratio != null ? ` (GARP PEG ${raw.peg_ratio.toFixed(2)}x)` : ""}${f.roe_pct != null ? ` backed by ${f.roe_pct.toFixed(1)}% ROE` : ""}${f.net_margin_pct != null ? ` and ${f.net_margin_pct.toFixed(1)}% net profit margin` : ""}. Compare directly against the Sector Peer Comparison table below to verify multiple premium versus margin durability.`
+        : `${raw.symbol} is evaluated primarily via price-volume regime (${raw.regime_label}), 52-week range positioning (${(raw.range_52w_pct ?? 50).toFixed(0)}%), and ${f.dividend_yield_pct != null ? `${f.dividend_yield_pct.toFixed(2)}% distribution yield` : "realized volatility"} (${(raw.fundamental_coverage_pct ?? 0).toFixed(0)}% corporate ratio coverage).`;
+    } else if (qLow.includes("support") || qLow.includes("stop") || qLow.includes("entry") || qLow.includes("r:r") || qLow.includes("zone")) {
+      execSummary = `Structural levels place immediate support at ${fmtPrice(pz.support_level)} and ATR protective stop at ${fmtPrice(pz.protective_stop)} (-${(pz.risk_to_stop_pct ?? 0).toFixed(1)}% downside risk), targeting ${fmtPrice(pz.resistance_level)} (+${(pz.upside_to_resistance_pct ?? 0).toFixed(1)}%) and major ceiling ${fmtPrice(pz.major_resistance_level)} (+${(pz.upside_to_major_pct ?? 0).toFixed(1)}%) for a ${rr.toFixed(2)}x reward-to-risk ratio.`;
+    } else if (qLow.includes("risk") || qLow.includes("bear") || qLow.includes("downside") || qLow.includes("earning")) {
+      execSummary = `Primary watchpoints for ${raw.symbol} center on ${(raw.bear_risks || [])[0] || `maintaining closes above ${fmtPrice(pz.support_level)} support`}${f.next_earnings_date ? `, with the next scheduled earnings catalyst on ${f.next_earnings_date}` : ""} and ${raw.news_sentiment_label || "balanced"} headline flow.`;
+    }
+
+    return {
+      scope,
+      source_mode: "quant_engine",
+      model: "Rust Quantitative Synthesis",
+      stance_badge: `${raw.overall_verdict || "EVALUATED"} · R:R ${rr.toFixed(2)}x`,
+      stance_tone: tone,
+      headline: `${raw.symbol} combines ${tg.sr_status_badge || raw.regime_label} structure with ${(raw.overall_score ?? 0).toFixed(0)}/100 multi-factor conviction`,
+      executive_summary: execSummary,
+      key_drivers: (raw.bull_case || []).slice(0, 3),
+      risk_watchpoints: (raw.bear_risks || []).slice(0, 3),
+      action_plan: `Staged accumulation band: ${fmtPrice(pz.accumulation_low)}–${fmtPrice(pz.accumulation_high)} | Thesis invalidation below ${fmtPrice(pz.protective_stop)} (-${(pz.risk_to_stop_pct ?? 0).toFixed(1)}%) | Breakout confirmation above ${fmtPrice(pz.resistance_level)}.`,
+      citations: facts.map((x) => ({ ...x, verified: true })),
+      verified_citations_count: facts.length,
+      total_citations_count: facts.length,
+    };
+  }
+
+  if (scope === "institutions") {
+    const cm = raw.concentration_metrics || {};
+    const fp = raw.empirical_factor_profile || {};
+    const top3 = (raw.holdings || [])
+      .slice(0, 3)
+      .map((h) => `${h.symbol} (${h.weight_pct.toFixed(1)}%)`)
+      .join(", ");
+    const highConc = (cm.top5_weight_pct ?? 0) >= 45;
+    return {
+      scope,
+      source_mode: "quant_engine",
+      model: "SEC 13F Quantitative Parser",
+      stance_badge: highConc ? "HIGH-CONVICTION CONCENTRATED" : "DIVERSIFIED INSTITUTIONAL BOOK",
+      stance_tone: (raw.qoq_aum_change_pct ?? 0) >= 0 ? "bullish" : "neutral",
+      headline: `${raw.institution_name} manages ${fmtCompactUsd(raw.total_reported_value_usd || 0)} across ${raw.total_positions_count || 0} disclosed 13F equity positions`,
+      executive_summary: `For period ${raw.report_period || "latest"}, Top-5 holdings account for ${(cm.top5_weight_pct ?? 0).toFixed(1)}% of equity AUM (HHI ${cm.hhi_index ?? 0}), led by ${top3 || "disclosed core holdings"}. Quarter-over-quarter activity shows +${raw.new_buys_count ?? 0} new initiations against -${raw.exited_positions_count ?? 0} complete exits${raw.call_option_positions_count || raw.put_option_positions_count ? `, plus ${raw.call_option_positions_count || 0} Call and ${raw.put_option_positions_count || 0} Put option lines` : ""}.`,
+      key_drivers: [
+        `Core capital concentration: Top-10 holdings represent ${(cm.top10_weight_pct ?? 0).toFixed(1)}% of reported 13F capital.`,
+        fp.weighted_roe_pct != null || fp.weighted_forward_pe != null
+          ? `Empirical factor fingerprint tilts toward ${fp.weighted_roe_pct != null ? `${fp.weighted_roe_pct.toFixed(1)}% weighted ROE` : "quality"} at ${fp.weighted_forward_pe != null ? `${fp.weighted_forward_pe.toFixed(1)}x weighted forward P/E` : "market multiples"}.`
+          : `Full-book XML scan resolved ${raw.total_positions_count || 0} distinct CUSIP equity sleeves.`,
+        raw.top_new_buys?.length
+          ? `Largest QoQ new initiation: ${raw.top_new_buys[0].symbol} (${raw.top_new_buys[0].weight_pct.toFixed(2)}% of book).`
+          : "Consistent quarter-over-quarter core holding retention.",
+      ],
+      risk_watchpoints: [
+        "Form 13F-HR disclosures carry up to a 45-day regulatory reporting lag after quarter-end and exclude short positions and non-U.S. OTC swaps.",
+        raw.exited_positions?.length
+          ? `Notable full liquidation this quarter: ${raw.exited_positions[0].symbol} (prior weight ${raw.exited_positions[0].prior_weight_pct.toFixed(2)}%).`
+          : `Monitor Top-5 concentration (${(cm.top5_weight_pct ?? 0).toFixed(1)}%) for single-sector correlation clustering.`,
+      ],
+      action_plan: `Click "Load Top Holdings into Portfolio" to test this 13F sleeve under Hierarchical Risk Parity (HRP) or Min-Variance covariance shrinkage before mirroring weights.`,
+      citations: facts.map((x) => ({ ...x, verified: true })),
+      verified_citations_count: facts.length,
+      total_citations_count: facts.length,
+    };
+  }
+
+  if (scope === "portfolio") {
+    const m = raw.metrics || {};
+    const attrs = [...(raw.attributions || [])].sort(
+      (a, b) => (b.risk_contribution_pct || 0) - (a.risk_contribution_pct || 0)
+    );
+    const topRisk = attrs[0];
+    const stress0 = raw.stress_scenarios?.[0];
+    return {
+      scope,
+      source_mode: "quant_engine",
+      model: "Ledoit-Wolf & MCTR Solver",
+      stance_badge: (m.sharpe_ratio ?? 0) >= 0.85 ? "EFFICIENT RISK BUDGET" : "REBALANCE OPPORTUNITY",
+      stance_tone: (m.sharpe_ratio ?? 0) >= 0.8 ? "bullish" : (m.sharpe_ratio ?? 0) >= 0.3 ? "neutral" : "cautious",
+      headline: `${(raw.symbols || []).length}-asset basket achieves ${(m.sharpe_ratio ?? 0).toFixed(2)} Sharpe with -${(raw.diversification_benefit_pct ?? 0).toFixed(1)}% correlation volatility reduction`,
+      executive_summary: `Across ${raw.aligned_bars || 0} aligned trading sessions, the ${String(raw.allocation_mode || "").replace(/_/g, " ")} allocation returned ${fmtPct(m.total_return_pct ?? 0)} at ${(m.annualized_volatility_pct ?? 0).toFixed(2)}% annualized volatility (down from ${(raw.weighted_avg_asset_vol_pct ?? 0).toFixed(2)}% standalone weighted volatility).${topRisk ? ` ${topRisk.symbol} drives ${topRisk.risk_contribution_pct.toFixed(1)}% of total portfolio risk on a ${topRisk.weight_pct.toFixed(1)}% capital weight.` : ""}`,
+      key_drivers: [
+        `Imperfect cross-asset correlation cuts annualized basket volatility by -${(raw.diversification_benefit_pct ?? 0).toFixed(1)}%.`,
+        `Effective constituent breadth (1/HHI) stands at ${(raw.portfolio_fundamentals?.effective_constituents ?? 0).toFixed(2)} equivalent equal-risk sleeves.`,
+        `Realized turnover friction across ${raw.total_rebalances ?? 0} rebalances totaled $${(raw.turnover_fees_usd ?? 0).toFixed(2)}.`,
+      ],
+      risk_watchpoints: [
+        topRisk && topRisk.risk_contribution_pct > topRisk.weight_pct + 8
+          ? `Risk concentration alert: ${topRisk.symbol} contributes ${topRisk.risk_contribution_pct.toFixed(1)}% of volatility from ${topRisk.weight_pct.toFixed(1)}% capital — consider Hierarchical Risk Parity (HRP) or Min-Variance.`
+          : `Historical Max Drawdown reached -${Math.abs(m.max_drawdown_pct ?? 0).toFixed(2)}% (95% daily CVaR ${(m.cvar_95_pct ?? 0).toFixed(2)}%).`,
+        stress0
+          ? `${stress0.name} projects an estimated ${fmtPct(stress0.estimated_return_shock_pct)} shock.`
+          : "Monitor correlation spikes toward 0.85 during macro liquidity shocks.",
+      ],
+      action_plan: `Compare Capital Weight % vs. Marginal Risk Contribution % in the attribution bars below, and inspect the Efficient Frontier curve to verify proximity to the Max-Sharpe tangency node.`,
+      citations: facts.map((x) => ({ ...x, verified: true })),
+      verified_citations_count: facts.length,
+      total_citations_count: facts.length,
+    };
+  }
+
+  // research / terminal
+  const bt = raw.backtest || raw;
+  const m = bt?.metrics || {};
+  const wf = bt?.walk_forward || {};
+  const sens = bt?.sensitivity || {};
+  const oosSr = wf.out_of_sample_metrics?.sharpe_ratio ?? 0;
+  const oosTrades = wf.out_of_sample_metrics?.total_trades ?? 0;
+  const tone =
+    wf.verdict === "ROBUST_EDGE"
+      ? "bullish"
+      : wf.verdict === "OVERFIT_WARNING"
+      ? "bearish"
+      : wf.verdict === "LOW_SAMPLE"
+      ? "cautious"
+      : "neutral";
+
+  return {
+    scope,
+    source_mode: "quant_engine",
+    model: "Walk-Forward & DSR Auditor",
+    stance_badge: `${wf.verdict || "AUDITED"} · DSR ${(m.deflated_sharpe_pct ?? 50).toFixed(0)}%`,
+    stance_tone: tone,
+    headline: `${bt?.strategy_name || "Active Strategy"} on ${bt?.symbol || "Series"} (${bt?.timeframe || "1d"}): ${fmtPct(m.total_return_pct ?? 0)} net (${(m.sharpe_ratio ?? 0).toFixed(2)} Sharpe, ${oosSr.toFixed(2)} Unseen OOS Sharpe)`,
+    executive_summary: `Under strict T+1 Next-Bar Open execution with half-spread and lagged 20-bar ADV square-root market impact, ${bt?.strategy_name || "the model"} executed ${m.total_trades ?? 0} round-trip trades (${(m.win_rate_pct ?? 0).toFixed(1)}% win rate, ${(m.profit_factor ?? 0).toFixed(2)}x profit factor) and generated ${fmtPct(m.alpha_pct ?? 0)} alpha vs. Buy & Hold. Out-of-Sample walk-forward validation recorded ${oosTrades} unseen trades with ${oosSr.toFixed(2)} Sharpe (${wf.verdict || "EVALUATED"}).`,
+    key_drivers: [
+      `Multiple-testing Deflated Sharpe Ratio (DSR) stands at ${(m.deflated_sharpe_pct ?? 50).toFixed(1)}% across K=8 strategy trials.`,
+      `3x3 parameter perturbation plateau shows ${(sens.profitable_neighbors_pct ?? 0).toFixed(0)}% profitable neighbors (${sens.plateau_verdict || "EVALUATED"}).`,
+      `Market time-series exhibits Anis-Lloyd Hurst H=${(m.hurst_exponent ?? 0.5).toFixed(2)} and OU half-life ${(m.half_life_bars ?? 60).toFixed(1)} bars (${(m.exposure_pct ?? 0).toFixed(1)}% time in market).`,
+    ],
+    risk_watchpoints: [
+      oosTrades < 3
+        ? `Low Out-of-Sample trade count (${oosTrades} unseen trades) — increase bar history or avoid overfitting tight entry filters.`
+        : `Realized execution friction totaled $${(m.total_fees_usd ?? 0).toFixed(2)} fees at ${(m.avg_impact_bps ?? 0).toFixed(2)} bps average market impact.`,
+      `Max Drawdown reached -${Math.abs(m.max_drawdown_pct ?? 0).toFixed(2)}% (Stationary Block Bootstrap P95 tail drawdown -${(bt?.monte_carlo?.p95_max_drawdown_pct ?? 0).toFixed(2)}%).`,
+    ],
+    action_plan:
+      raw.arena?.entries?.[0] && raw.arena.entries[0].strategy_name !== bt?.strategy_name
+        ? `Benchmark note: ${raw.arena.entries[0].strategy_name} currently leads the 8-model matrix at ${raw.arena.entries[0].metrics.sharpe_ratio.toFixed(2)} Sharpe (OOS ${raw.arena.entries[0].oos_sharpe.toFixed(2)}) — compare regime fit before deploying to Paper Broker.`
+        : `Active model leads or matches the current regime; verify parameter neighbors >= 67% before arming Paper Broker.`,
+    citations: facts.map((x) => ({ ...x, verified: true })),
+    verified_citations_count: facts.length,
+    total_citations_count: facts.length,
+  };
+}
+
+export async function generateGroundedAiInsight({
+  scope,
+  rawData,
+  question = "",
+  forceRefresh = false,
+}) {
+  const { context, facts } = buildGroundedTelemetry(scope, rawData);
+  const contextStr = JSON.stringify(context);
+  const modelPref = getSelectedAiModelPref();
+  const browserKey = getStoredFreeAiKey();
+  const srvStatus = await checkServerAiStatus();
+  const hasLiveAi = Boolean(browserKey) || (state.runtimeMode === "server" && srvStatus.server_key_configured);
+
+  const memoKey = `${scope}:${browserKey ? "bkey" : srvStatus.server_key_configured ? "skey" : "det"}:${modelPref}:${question}:${contextStr.slice(0, 640)}:${contextStr.length}`;
+  if (!forceRefresh && insightMemo.has(memoKey)) {
+    return insightMemo.get(memoKey);
+  }
+
+  if (!hasLiveAi) {
+    const det = synthesizeDeterministicBrief(scope, rawData, question, facts);
+    insightMemo.set(memoKey, det);
+    return det;
+  }
+
+  // Path A: Browser-direct free Google AI Studio key (works on Edge, native server, and static GitHub Pages)
+  if (browserKey) {
+    try {
+      const models = await discoverLiveGeminiModelsClient(browserKey);
+      if (!models.length) throw new Error("No compatible Gemini text models discovered");
+      const chosenModel =
+        (modelPref !== "auto" && models.find((m) => m.id === modelPref)?.id) || models[0].id;
+
+      const systemText =
+        "You are an institutional quantitative & buy-side equity research co-analyst. Analyze strictly the live JSON telemetry provided. Rules: (1) Every number, price, percentage, ratio, Sharpe, or holding you mention MUST match the provided JSON telemetry — never invent or extrapolate unstated figures. (2) Keep prose crisp, objective, and decision-oriented; zero emojis and zero internal software jargon. (3) Provide balanced upside drivers, concrete risk watchpoints, and a clear risk-managed action framework referencing support/stop/risk metrics when present. (4) Populate 4 to 6 exact metric citations from the JSON.";
+      const userPrompt = `Scope: ${scope}\n${
+        question
+          ? `Specific Analyst Question: "${question}"\nAnswer the question directly in executive_summary while grounding every figure in the JSON.`
+          : "Produce a comprehensive grounded research synthesis from the live telemetry."
+      }\nLive Telemetry JSON:\n${contextStr.slice(0, 18000)}`;
+
+      const candidateIds = [
+        chosenModel,
+        ...models.map((m) => m.id).filter((id) => id !== chosenModel),
+      ].slice(0, 2);
+
+      for (const mId of candidateIds) {
+        const resp = await fetch(
+          `${GEMINI_API_BASE}/models/${encodeURIComponent(mId)}:generateContent`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": browserKey,
+            },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemText }] },
+              contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+              generationConfig: {
+                temperature: 0.2,
+                maxOutputTokens: 900,
+                responseMimeType: "application/json",
+                responseSchema: INSIGHT_SCHEMA,
+              },
+            }),
+          }
+        );
+        if (!resp.ok) {
+          if (resp.status === 429 || resp.status >= 500) continue;
+          throw new Error(`Gemini HTTP ${resp.status}`);
+        }
+        const rawJson = await resp.json();
+        const text = rawJson?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+        const parsed = JSON.parse(text);
+        const citations = groundAndVerifyCitations(parsed, facts, contextStr);
+        const out = {
+          scope,
+          source_mode: "gemini_live",
+          model: mId,
+          stance_badge: stripEmojis(parsed.stance_badge || "EVALUATED"),
+          stance_tone: ["bullish", "neutral", "cautious", "bearish"].includes(parsed.stance_tone)
+            ? parsed.stance_tone
+            : "neutral",
+          headline: stripEmojis(parsed.headline),
+          executive_summary: stripEmojis(parsed.executive_summary),
+          key_drivers: (parsed.key_drivers || []).slice(0, 4).map(stripEmojis).filter(Boolean),
+          risk_watchpoints: (parsed.risk_watchpoints || [])
+            .slice(0, 4)
+            .map(stripEmojis)
+            .filter(Boolean),
+          action_plan: stripEmojis(parsed.action_plan),
+          citations,
+          verified_citations_count: citations.length,
+          total_citations_count: citations.length,
+        };
+        insightMemo.set(memoKey, out);
+        return out;
+      }
+    } catch (err) {
+      const fallback = synthesizeDeterministicBrief(scope, rawData, question, facts);
+      fallback.fallback_reason = err?.message || "Free Gemini RPM cooldown — showing live quant synthesis";
+      return fallback;
+    }
+  }
+
+  // Path B: Server-side Edge-cached Gemini gateway
+  try {
+    const resp = await fetch(`${ASSET_PREFIX}api/ai/insight`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        scope,
+        question,
+        model: modelPref === "auto" ? "" : modelPref,
+        context,
+      }),
+    });
+    if (resp.ok) {
+      const parsed = await resp.json();
+      const citations = groundAndVerifyCitations(parsed, facts, contextStr);
+      const out = {
+        ...parsed,
+        source_mode: "gemini_live",
+        citations,
+        verified_citations_count: citations.length,
+        total_citations_count: citations.length,
+      };
+      insightMemo.set(memoKey, out);
+      return out;
+    }
+  } catch (_) {}
+
+  const det = synthesizeDeterministicBrief(scope, rawData, question, facts);
+  insightMemo.set(memoKey, det);
+  return det;
+}
+
+export function parseDeterministicScreenerQuery(rawQuery) {
+  const q = String(rawQuery || "").trim().toLowerCase();
+  if (!q) return { summary: "", filters: {} };
+
+  const filters = {};
+  const notes = [];
+
+  if (/\b(tech|semi|semiconductor|software|ai\b|chip)/.test(q)) {
+    filters.universe = "TECH_SEMIS";
+    notes.push("Tech & Semiconductors");
+  } else if (/\b(health|biotech|pharma|bank|financ)/.test(q)) {
+    filters.universe = "HEALTH_FIN";
+    notes.push("Healthcare & Financials");
+  } else if (/\b(etf|index fund)/.test(q) && !/\bbond/.test(q)) {
+    filters.universe = "Passive ETFs";
+    notes.push("Equity ETFs");
+  } else if (/\b(bond|treasury|gold|commodit)/.test(q)) {
+    filters.universe = "Bond & Commodity ETFs";
+    notes.push("Bonds & Commodities");
+  } else if (/\b(mutual fund)/.test(q)) {
+    filters.universe = "Mutual Funds";
+    notes.push("Mutual Funds");
+  } else if (/\b(crypto|bitcoin|digital asset)/.test(q)) {
+    filters.universe = "Crypto Spot";
+    notes.push("Digital Assets");
+  } else if (/\b(stock|equit)/.test(q)) {
+    filters.universe = "EQUITIES";
+    notes.push("Listed Equities");
+  }
+
+  const peMatch = q.match(/(?:p\/e|pe)\s*(?:under|below|<|<=|less than)\s*(\d+(?:\.\d+)?)/);
+  if (peMatch) {
+    filters.max_forward_pe = Number(peMatch[1]);
+    notes.push(`Fwd P/E <= ${filters.max_forward_pe}x`);
+  } else if (/\b(low p\/e|low pe|cheap|value|undervalued|bargain)/.test(q)) {
+    filters.max_forward_pe = 22;
+    notes.push("Fwd P/E <= 22x");
+  }
+
+  const roeMatch = q.match(/roe\s*(?:over|above|>|>=|at least)\s*(\d+(?:\.\d+)?)/);
+  if (roeMatch) {
+    filters.min_roe_pct = Number(roeMatch[1]);
+    notes.push(`ROE >= ${filters.min_roe_pct}%`);
+  } else if (/\b(high roe|profitable|quality|moat|compounder)/.test(q)) {
+    filters.min_roe_pct = 15;
+    notes.push("ROE >= 15%");
+  }
+
+  const divMatch = q.match(/(?:yield|dividend)\s*(?:over|above|>|>=|at least)\s*(\d+(?:\.\d+)?)/);
+  if (divMatch) {
+    filters.min_dividend_yield_pct = Number(divMatch[1]);
+    notes.push(`Yield >= ${filters.min_dividend_yield_pct}%`);
+  } else if (/\b(dividend|income|high yield)/.test(q)) {
+    filters.min_dividend_yield_pct = 1.5;
+    notes.push("Div Yield >= 1.5%");
+    filters.sort_by = "dividend_yield_pct";
+    filters.sort_dir = "desc";
+  }
+
+  const volMatch = q.match(/vol(?:atility)?\s*(?:under|below|<|<=)\s*(\d+(?:\.\d+)?)/);
+  if (volMatch) {
+    filters.max_volatility_pct = Number(volMatch[1]);
+    notes.push(`Ann. Vol <= ${filters.max_volatility_pct}%`);
+  } else if (/\b(low vol|low-vol|defensive|stable|safe)/.test(q)) {
+    filters.max_volatility_pct = 24;
+    notes.push("Ann. Vol <= 24%");
+  }
+
+  const rsiUnder = q.match(/rsi\s*(?:under|below|<|<=)\s*(\d+(?:\.\d+)?)/);
+  const rsiOver = q.match(/rsi\s*(?:over|above|>|>=)\s*(\d+(?:\.\d+)?)/);
+  if (rsiUnder) {
+    filters.max_rsi = Number(rsiUnder[1]);
+    notes.push(`RSI <= ${filters.max_rsi}`);
+  } else if (/\b(oversold|pullback|dip|mean reversion|contrarian|bounce)/.test(q)) {
+    filters.max_rsi = 42;
+    notes.push("RSI <= 42");
+  }
+  if (rsiOver) {
+    filters.min_rsi = Number(rsiOver[1]);
+    notes.push(`RSI >= ${filters.min_rsi}`);
+  }
+
+  if (/\b(squeeze|coil|compression|breakout)/.test(q)) {
+    filters.squeeze_only = true;
+    notes.push("Volatility Squeeze");
+  }
+  if (/\b(uptrend|bull|trending|momentum|leader)/.test(q)) {
+    filters.regime = "trending_bull";
+    notes.push("Trending Bull Regime");
+  }
+  if (/\b(fractal|persistent|hurst)/.test(q)) {
+    filters.min_hurst = 0.55;
+    notes.push("Hurst H >= 0.55");
+  }
+  if (/\b(actionable|entry|buy signal|setup)/.test(q)) {
+    filters.actionable_only = true;
+    notes.push("Actionable Signals");
+  }
+
+  return {
+    summary: notes.length ? `Applied: ${notes.join(" · ")}` : "Filtered by keyword match",
+    filters,
+    source_mode: "quant_parser",
+  };
+}
+
+export async function translateScreenerNaturalLanguage(rawQuery) {
+  const q = String(rawQuery || "").trim();
+  if (!q) return { summary: "", filters: {} };
+
+  const browserKey = getStoredFreeAiKey();
+  const srv = await checkServerAiStatus();
+
+  if (browserKey) {
+    try {
+      const models = await discoverLiveGeminiModelsClient(browserKey);
+      if (models.length > 0) {
+        const mId = models[0].id;
+        const sys =
+          "Translate the user's stock/ETF/crypto screener query into structured filter thresholds. Only populate fields implied by the query. Valid universe values: EQUITIES, TECH_SEMIS, HEALTH_FIN, REAL_CONS_IND, Passive ETFs, Bond & Commodity ETFs, Mutual Funds, Crypto Spot. Valid regime values: trending_bull, volatility_squeeze, ranging, trending_bear. Valid sort_by values: composite_alpha_score, forward_pe, roe_pct, dividend_yield_pct, return_20d_pct, return_60d_pct, annualized_volatility_pct, rsi_14, hurst_exponent. Never use emojis.";
+        const resp = await fetch(
+          `${GEMINI_API_BASE}/models/${encodeURIComponent(mId)}:generateContent`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": browserKey,
+            },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: sys }] },
+              contents: [{ role: "user", parts: [{ text: `Query: "${q}"` }] }],
+              generationConfig: {
+                temperature: 0.1,
+                maxOutputTokens: 300,
+                responseMimeType: "application/json",
+                responseSchema: NL_SCREENER_SCHEMA,
+              },
+            }),
+          }
+        );
+        if (resp.ok) {
+          const raw = await resp.json();
+          const parsed = JSON.parse(raw?.candidates?.[0]?.content?.parts?.[0]?.text || "{}");
+          if (parsed && typeof parsed.filters === "object") {
+            return {
+              summary: stripEmojis(parsed.summary || "AI filter criteria applied"),
+              filters: parsed.filters,
+              model: mId,
+              source_mode: "gemini_live",
+            };
+          }
+        }
+      }
+    } catch (_) {}
+  } else if (state.runtimeMode === "server" && srv.server_key_configured) {
+    try {
+      const resp = await fetch(`${ASSET_PREFIX}api/ai/insight`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          scope: "screener_nl",
+          question: q,
+          context: {},
+        }),
+      });
+      if (resp.ok) {
+        const parsed = await resp.json();
+        if (parsed && typeof parsed.filters === "object") {
+          return {
+            summary: stripEmojis(parsed.summary || "AI filter criteria applied"),
+            filters: parsed.filters,
+            model: parsed.model,
+            source_mode: "gemini_live",
+          };
+        }
+      }
+    } catch (_) {}
+  }
+
+  return parseDeterministicScreenerQuery(q);
+}

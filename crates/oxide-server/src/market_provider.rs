@@ -2,7 +2,7 @@ use chrono::{Duration, Utc};
 use oxide_core::{
     catalog::infer_sector_for_symbol,
     investor_hub::{FundamentalSnapshot, NewsArticleInput},
-    stress_scenarios::{default_seed_for, generate_stress_scenario_candles, timeframe_to_seconds},
+    stress_scenarios::{default_seed_for, generate_stress_scenario_candles},
     types::{AssetSector, Candle, MarketInstrument},
 };
 use serde::{Deserialize, Serialize};
@@ -493,11 +493,23 @@ async fn fetch_coinbase_candles(
     limit: usize,
 ) -> Result<Vec<Candle>, String> {
     let safe_sym = sanitize_market_symbol(symbol);
-    let granularity = timeframe_to_seconds(timeframe);
+    // Coinbase Exchange supports {60, 300, 900, 3600, 21600, 86400}; aggregate 1h (3600s) into exact 4h UTC buckets
+    let is_4h = timeframe == "4h";
+    let granularity = if is_4h {
+        3_600_i64
+    } else {
+        match timeframe {
+            "15m" => 900,
+            "1h" => 3_600,
+            "6h" => 21_600,
+            _ => 86_400,
+        }
+    };
+    let fetch_target = if is_4h { limit * 4 } else { limit };
     let now = Utc::now();
-    let mut all_rows: Vec<[f64; 6]> = Vec::with_capacity(limit);
+    let mut all_rows: Vec<[f64; 6]> = Vec::with_capacity(fetch_target);
 
-    let batches = limit.div_ceil(300).clamp(1, 2);
+    let batches = fetch_target.div_ceil(300).clamp(1, 5);
     for b in 0..batches {
         let batch_end = now - Duration::seconds(granularity * 300 * b as i64);
         let batch_start = batch_end - Duration::seconds(granularity * 300);
@@ -509,7 +521,7 @@ async fn fetch_coinbase_candles(
 
         let resp = client
             .get(&url)
-            .header("User-Agent", "OxideQuant-Rust-Engine/4.1")
+            .header("User-Agent", "OxideQuant-Rust-Engine/5.0")
             .timeout(StdDuration::from_secs(6))
             .send()
             .await
@@ -537,6 +549,28 @@ async fn fetch_coinbase_candles(
 
     candles.sort_by_key(|c| c.timestamp);
     candles.dedup_by_key(|c| c.timestamp);
+    if is_4h {
+        let mut agg: Vec<Candle> = Vec::with_capacity(candles.len() / 4 + 2);
+        for c in candles {
+            let bucket_ts = c.timestamp.div_euclid(14_400) * 14_400;
+            if let Some(last) = agg.last_mut().filter(|b| b.timestamp == bucket_ts) {
+                last.high = last.high.max(c.high);
+                last.low = last.low.min(c.low);
+                last.close = c.close;
+                last.volume += c.volume.max(0.0);
+            } else {
+                agg.push(Candle {
+                    timestamp: bucket_ts,
+                    open: c.open,
+                    high: c.high,
+                    low: c.low,
+                    close: c.close,
+                    volume: c.volume.max(0.0),
+                });
+            }
+        }
+        candles = agg;
+    }
     if candles.len() > limit {
         candles = candles.split_off(candles.len() - limit);
     }

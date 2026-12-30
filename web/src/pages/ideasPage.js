@@ -1,7 +1,36 @@
+import { addSymbolToPortfolio, toggleWatchlistPin } from "../components/shell.js";
 import { executeScreener } from "../services/engine.js";
 import { getInstrumentMeta } from "../services/liveIntel.js";
 import { state, subscribeStore } from "../store.js";
-import { $, escapeHtml, fmtPct, fmtPrice, plainSignalLabel } from "../utils/format.js";
+import { $, escapeHtml, fmtPct, fmtPrice, plainSignalLabel, showToast } from "../utils/format.js";
+
+const DISC_SHORT_LABELS = {
+  quality_moat: "Quality Moat",
+  deep_value_margin: "Deep Value",
+  garp_valuation: "GARP",
+  macro_trend_acceleration: "Macro Trend",
+  roc_inflection: "ROC Inflection",
+  scalable_compounder: "Margin Scale",
+  dividend_fcf_yield: "Dividend Yield",
+  low_vol_diversification: "Min-Variance",
+  contrarian_reversion: "Contrarian OU",
+  risk_parity_all_weather: "All-Weather",
+};
+
+function topDisciplineBadge(r) {
+  const scores = r?.discipline_scores;
+  if (!scores || typeof scores !== "object") return "";
+  let bestId = "";
+  let bestVal = -1;
+  for (const [k, v] of Object.entries(scores)) {
+    if (typeof v === "number" && v > bestVal) {
+      bestVal = v;
+      bestId = k;
+    }
+  }
+  if (!bestId || bestVal < 58) return "";
+  return `${DISC_SHORT_LABELS[bestId] || bestId} ${bestVal.toFixed(0)}`;
+}
 
 export function createPageController({ navigateTo }) {
   let unsubStore = null;
@@ -14,15 +43,25 @@ export function createPageController({ navigateTo }) {
       return;
     }
     wrap.innerHTML = "";
-    for (const r of rows) {
+    rows.forEach((r, idx) => {
       const sig = plainSignalLabel(r);
+      const pinned = state.watchlist.includes(r.symbol);
+      const discTag = topDisciplineBadge(r);
       const card = document.createElement("div");
       card.className = "idea-item-card";
       card.innerHTML = `
-        <div>
-          <div class="idea-sym">${escapeHtml(r.symbol)}</div>
+        <div style="min-width:0">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="mono-val" style="font-size:11px;color:var(--text-muted)">#${idx + 1}</span>
+            <span class="idea-sym">${escapeHtml(r.symbol)}</span>
+            ${discTag ? `<span class="pill-tag mono-val" style="font-size:10px;padding:1px 6px;">${escapeHtml(discTag)}</span>` : ""}
+          </div>
           <div class="idea-name">${escapeHtml(r.name)}</div>
           <div class="idea-sub">${escapeHtml(r.issuer_or_industry || r.universe)} · Vol ${r.annualized_volatility_pct.toFixed(1)}% · H ${(r.hurst_exponent ?? 0.5).toFixed(2)}</div>
+          <div style="display:flex;gap:5px;margin-top:6px;">
+            <button type="button" class="btn-outline xs btn-idea-pin" title="${pinned ? "Pinned to Watchlist" : "Pin to Watchlist"}">${pinned ? "Pinned" : "Pin"}</button>
+            <button type="button" class="btn-tonal xs btn-idea-basket" title="Add to Portfolio Studio">+ Basket</button>
+          </div>
         </div>
         <div class="idea-right">
           <div class="mono-val" style="font-weight:600">${fmtPrice(r.last_price)}</div>
@@ -30,9 +69,19 @@ export function createPageController({ navigateTo }) {
           <div class="mt-8"><span class="badge ${sig.cls}">${escapeHtml(sig.text)}</span></div>
         </div>
       `;
+      card.querySelector(".btn-idea-pin").addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        toggleWatchlistPin(r.symbol);
+        renderAll();
+      });
+      card.querySelector(".btn-idea-basket").addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        addSymbolToPortfolio(r.symbol);
+        showToast(`Added ${r.symbol} to Portfolio Studio`);
+      });
       card.addEventListener("click", () => navigateTo("investor", { symbol: r.symbol }));
       wrap.appendChild(card);
-    }
+    });
   }
 
   function renderAll() {
@@ -42,6 +91,19 @@ export function createPageController({ navigateTo }) {
       sector: getInstrumentMeta(r.symbol).sector || "listed_equity",
     }));
 
+    const used = new Set();
+    const takeUnique = (list, count = 6) => {
+      const out = [];
+      for (const item of list) {
+        if (!used.has(item.symbol)) {
+          used.add(item.symbol);
+          out.push(item);
+          if (out.length >= count) break;
+        }
+      }
+      return out;
+    };
+
     const equityRows = withSector.filter(
       (r) =>
         r.universe !== "Mutual Funds" &&
@@ -50,61 +112,48 @@ export function createPageController({ navigateTo }) {
         r.universe !== "Crypto Spot"
     );
 
-    const techGrowth = equityRows
-      .filter(
+    const techGrowth = takeUnique(
+      equityRows.filter(
         (r) =>
           r.sector === "information_technology" ||
           r.sector === "technology_semis" ||
           r.return_60d_pct >= 6
-      )
-      .slice(0, 6);
-
-    const qualityCompounders = equityRows
-      .filter(
+      ),
+      6
+    );
+    const qualityCompounders = takeUnique(
+      equityRows.filter(
         (r) =>
-          !techGrowth.some((t) => t.symbol === r.symbol) &&
-          (r.sector === "healthcare" ||
-            r.sector === "financials" ||
-            r.sector === "consumer" ||
-            r.annualized_volatility_pct <= 28)
-      )
-      .slice(0, 6);
-
-    const cyclicalReal = equityRows
-      .filter(
-        (r) =>
-          !techGrowth.some((t) => t.symbol === r.symbol) &&
-          !qualityCompounders.some((q) => q.symbol === r.symbol)
-      )
-      .slice(0, 6);
-
-    const equityEtfs = withSector
-      .filter((r) => r.universe === "Passive ETFs" || r.sector === "passive_etf")
-      .slice(0, 6);
-
-    const bondCmdAndFunds = withSector
-      .filter(
+          r.sector === "healthcare" ||
+          r.sector === "financials" ||
+          r.sector === "consumer" ||
+          r.annualized_volatility_pct <= 28
+      ),
+      6
+    );
+    const cyclicalReal = takeUnique(equityRows, 6);
+    const equityEtfs = takeUnique(
+      withSector.filter((r) => r.universe === "Passive ETFs" || r.sector === "passive_etf"),
+      6
+    );
+    const bondCmdAndFunds = takeUnique(
+      withSector.filter(
         (r) =>
           r.universe === "Bond & Commodity ETFs" ||
           r.sector === "fixed_income_commodity" ||
           r.universe === "Mutual Funds" ||
           r.sector === "mutual_fund"
-      )
-      .slice(0, 6);
-
-    const cryptoAndAlt = withSector
-      .filter((r) => r.universe === "Crypto Spot" || r.sector === "crypto_spot")
-      .slice(0, 6);
-
-    renderCards("ideas-tech-list", techGrowth.length ? techGrowth : equityRows.slice(0, 6));
-    renderCards(
-      "ideas-compound-list",
-      qualityCompounders.length ? qualityCompounders : equityRows.slice(4, 10)
+      ),
+      6
     );
-    renderCards(
-      "ideas-real-list",
-      cyclicalReal.length ? cyclicalReal : equityRows.slice(8, 14)
+    const cryptoAndAlt = takeUnique(
+      withSector.filter((r) => r.universe === "Crypto Spot" || r.sector === "crypto_spot"),
+      6
     );
+
+    renderCards("ideas-tech-list", techGrowth);
+    renderCards("ideas-compound-list", qualityCompounders);
+    renderCards("ideas-real-list", cyclicalReal);
     renderCards("ideas-etfs-list", equityEtfs);
     renderCards("ideas-funds-list", bondCmdAndFunds);
     renderCards("ideas-crypto-list", cryptoAndAlt);

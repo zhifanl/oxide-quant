@@ -1,10 +1,53 @@
-import { applyTheme } from "../charts/theme.js";
+import { applyColorblindMode, applyTheme } from "../charts/theme.js";
 import { navigateTo, setExperienceMode, syncExperienceModeChrome } from "../router.js";
 import { renderAuthHeaderBadge } from "../services/cloudSync.js";
 import { sendBrokerControl, updateHeaderBrokerPill } from "../services/engine.js";
 import { getInstrumentMeta } from "../services/liveIntel.js";
 import { notifyStore, saveJsonStorage, state, subscribeStore } from "../store.js";
 import { $, escapeHtml, showToast } from "../utils/format.js";
+
+export function recordRecentSymbol(symbol) {
+  const clean = String(symbol || "").trim().toUpperCase();
+  if (!clean || clean === "STRESS-REGIME") return;
+  const existing = Array.isArray(state.recentSymbols) ? state.recentSymbols : [];
+  const next = [clean, ...existing.filter((s) => s !== clean)].slice(0, 8);
+  state.recentSymbols = next;
+  saveJsonStorage("oxide_recent_symbols_v1", next);
+}
+
+export function syncSyntheticWarningBanner(sourceLabel = "") {
+  const banner = $("synthetic-data-banner");
+  if (!banner) return;
+  const src = String(sourceLabel || "").trim();
+  const isSynthetic =
+    /synthetic|offline fallback|regime-switching/i.test(src) ||
+    state.symbol === "STRESS-REGIME";
+  if (!isSynthetic || !src) {
+    banner.hidden = true;
+    banner.innerHTML = "";
+    return;
+  }
+  banner.hidden = false;
+  banner.innerHTML = `
+    <div>
+      <strong>SIMULATED REGIME DATA</strong>
+      <span>Active dataset (${escapeHtml(
+        src
+      )}) is synthetic stress-test data, not a live exchange feed. Select any listed ticker via Cmd+K for live market quotes.</span>
+    </div>
+  `;
+}
+
+function updateShellStickyOffset() {
+  const topbar = document.querySelector(".topbar");
+  const wl = $("global-watchlist-strip");
+  const banner = $("synthetic-data-banner");
+  const h =
+    (topbar?.offsetHeight || 52) +
+    (wl && !wl.hidden ? wl.offsetHeight : 0) +
+    (banner && !banner.hidden ? banner.offsetHeight : 0);
+  document.documentElement.style.setProperty("--shell-top-offset", `${Math.max(52, h)}px`);
+}
 
 export function syncActiveSecurityChrome() {
   const meta = getInstrumentMeta(state.symbol);
@@ -68,6 +111,7 @@ export function addSymbolToPortfolio(symbol) {
 export async function selectPrimarySymbol(symbol) {
   const clean = String(symbol || "").trim().toUpperCase();
   if (!clean) return;
+  recordRecentSymbol(clean);
 
   if (state.activeRoute === "institutions" || state.activeRoute === "research") {
     await navigateTo(state.activeRoute, { symbol: clean });
@@ -88,10 +132,22 @@ export async function selectPrimarySymbol(symbol) {
 
 export function initShellChrome({ openCommandModal }) {
   applyTheme(state.theme);
+  applyColorblindMode(state.colorblindSafe);
   syncExperienceModeChrome();
   renderAuthHeaderBadge();
+  if (state.symbol) recordRecentSymbol(state.symbol);
   syncActiveSecurityChrome();
   updateHeaderBrokerPill();
+  updateShellStickyOffset();
+
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => updateShellStickyOffset());
+    const topbar = document.querySelector(".topbar");
+    const wl = $("global-watchlist-strip");
+    if (topbar) ro.observe(topbar);
+    if (wl) ro.observe(wl);
+  }
+  window.addEventListener("resize", updateShellStickyOffset);
 
   if (state.validationReport && $("nav-audit-pill")) {
     $("nav-audit-pill").textContent = `${state.validationReport.passed_count}/${state.validationReport.total_checks}`;
@@ -145,8 +201,19 @@ export function initShellChrome({ openCommandModal }) {
   });
 
   subscribeStore((topic) => {
-    if (topic === "symbol" || topic === "watchlist" || topic === "cloud_synced") {
+    if (topic === "symbol") {
+      recordRecentSymbol(state.symbol);
       syncActiveSecurityChrome();
+    } else if (topic === "watchlist" || topic === "cloud_synced") {
+      syncActiveSecurityChrome();
+    }
+    if (topic === "dossier" && state.investorDossier) {
+      syncSyntheticWarningBanner(state.investorDossier.data_source);
+      updateShellStickyOffset();
+    }
+    if (topic === "backtest" && state.backtestResult) {
+      syncSyntheticWarningBanner(state.backtestResult.data_source);
+      updateShellStickyOffset();
     }
     if (topic === "audit" && state.validationReport && $("nav-audit-pill")) {
       $("nav-audit-pill").textContent = `${state.validationReport.passed_count}/${state.validationReport.total_checks}`;

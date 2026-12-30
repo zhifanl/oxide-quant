@@ -1,8 +1,9 @@
 import { addSymbolToPortfolio } from "../components/shell.js";
+import { translateScreenerNaturalLanguage } from "../services/aiInsights.js";
 import { executeScreener } from "../services/engine.js";
 import { getInstrumentMeta } from "../services/liveIntel.js";
 import { state, subscribeStore } from "../store.js";
-import { $, escapeHtml, fmtPct, fmtPrice, showToast } from "../utils/format.js";
+import { $, downloadFile, escapeHtml, fmtIsoDate, fmtPct, fmtPrice, showToast } from "../utils/format.js";
 
 const SCREENER_COHORTS = [
   ["broad_multi_cap", "Broad Multi-Cap (70)"],
@@ -12,8 +13,114 @@ const SCREENER_COHORTS = [
   ["active_13f_holdings", "Active 13F Holdings"],
 ];
 
+const QUICK_QUANT_PRESETS = [
+  { id: "squeeze", label: "Squeeze Coils", filters: { squeeze_only: true } },
+  { id: "oversold_z", label: "Oversold Z <= -1.3", filters: { max_z_score: -1.3, sort_by: "rsi_14", sort_dir: "asc" } },
+  { id: "hurst_trend", label: "Persistent H >= 0.56", filters: { min_hurst: 0.56, sort_by: "hurst_exponent", sort_dir: "desc" } },
+  { id: "garp", label: "GARP (PEG <= 1.6, ROE >= 12%)", filters: { max_peg_ratio: 1.6, min_roe_pct: 12, sort_by: "composite_alpha_score", sort_dir: "desc" } },
+  { id: "income", label: "Income Yield >= 2.0%", filters: { min_dividend_yield_pct: 2.0, sort_by: "dividend_yield_pct", sort_dir: "desc" } },
+];
+
 export function createPageController({ navigateTo }) {
   let unsubStore = null;
+  let sortCol = "composite_alpha_score";
+  let sortDir = "desc";
+  let activeAiFilters = {};
+  let activeAiSummary = "";
+  let activeAiMode = "";
+  let activePresetId = "";
+  let lastFilteredRows = [];
+
+  function getSortValue(r, col) {
+    if (col === "roe_or_yield") {
+      return r.roe_pct ?? r.dividend_yield_pct ?? null;
+    }
+    if (col === "hurst_exponent") return r.hurst_exponent ?? 0.5;
+    if (col === "efficiency_ratio") return r.efficiency_ratio ?? 0.35;
+    const v = r[col];
+    return v == null || Number.isNaN(Number(v)) ? null : Number(v);
+  }
+
+  function describeActiveRules() {
+    const chips = [];
+    const f = activeAiFilters || {};
+    if (f.max_forward_pe != null) chips.push([`Fwd P/E <= ${f.max_forward_pe}x`, "max_forward_pe"]);
+    if (f.max_peg_ratio != null) chips.push([`PEG <= ${f.max_peg_ratio}x`, "max_peg_ratio"]);
+    if (f.min_roe_pct != null) chips.push([`ROE >= ${f.min_roe_pct}%`, "min_roe_pct"]);
+    if (f.min_dividend_yield_pct != null) chips.push([`Yield >= ${f.min_dividend_yield_pct}%`, "min_dividend_yield_pct"]);
+    if (f.max_volatility_pct != null) chips.push([`Vol <= ${f.max_volatility_pct}%`, "max_volatility_pct"]);
+    if (f.max_rsi != null) chips.push([`RSI <= ${f.max_rsi}`, "max_rsi"]);
+    if (f.min_rsi != null) chips.push([`RSI >= ${f.min_rsi}`, "min_rsi"]);
+    if (f.max_z_score != null) chips.push([`Z-Score <= ${f.max_z_score}`, "max_z_score"]);
+    if (f.min_hurst != null) chips.push([`Hurst H >= ${f.min_hurst}`, "min_hurst"]);
+    if (f.squeeze_only) chips.push(["Squeeze Coil", "squeeze_only"]);
+    if (f.regime) chips.push([`Regime: ${f.regime}`, "regime"]);
+    if (f.actionable_only) chips.push(["Actionable Signals", "actionable_only"]);
+    return chips;
+  }
+
+  function syncSortHeaders() {
+    document.querySelectorAll("th.sortable-col[data-scol]").forEach((th) => {
+      const col = th.dataset.scol;
+      const base = th.dataset.label || th.textContent;
+      const isCur = col === sortCol;
+      th.classList.toggle("is-sorted", isCur);
+      th.textContent = isCur ? `${base} ${sortDir === "asc" ? "↑" : "↓"}` : base;
+    });
+  }
+
+  function renderActiveRuleStrip() {
+    const strip = $("scr-active-rules");
+    if (!strip) return;
+    const chips = describeActiveRules();
+    if (!chips.length && !activeAiSummary) {
+      strip.hidden = true;
+      strip.innerHTML = "";
+      return;
+    }
+    strip.hidden = false;
+    const modeTag =
+      activeAiMode === "gemini_live"
+        ? `<span class="pill-tag mono-val">Gemini AI Filter</span>`
+        : activeAiSummary
+        ? `<span class="pill-tag mono-val">Quant Rule Filter</span>`
+        : "";
+    strip.innerHTML = `
+      ${modeTag}
+      ${chips
+        .map(
+          ([lbl, key]) =>
+            `<button type="button" class="ai-active-rule-pill" data-clear-rule="${escapeHtml(
+              key
+            )}" title="Click to remove filter">${escapeHtml(lbl)} ×</button>`
+        )
+        .join("")}
+      <button type="button" class="btn-outline xs" id="btn-scr-clear-all-rules">Clear All Rules</button>
+    `;
+    strip.querySelectorAll("[data-clear-rule]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        delete activeAiFilters[btn.dataset.clearRule];
+        activePresetId = "";
+        syncPresetButtons();
+        renderReport();
+      });
+    });
+    strip.querySelector("#btn-scr-clear-all-rules")?.addEventListener("click", () => {
+      activeAiFilters = {};
+      activeAiSummary = "";
+      activeAiMode = "";
+      activePresetId = "";
+      if ($("input-scr-nl")) $("input-scr-nl").value = "";
+      syncPresetButtons();
+      renderReport();
+    });
+  }
+
+  function syncPresetButtons() {
+    document.querySelectorAll("[data-qpreset]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.qpreset === activePresetId);
+    });
+  }
 
   function renderReport() {
     const rep = state.screenerReport;
@@ -24,6 +131,10 @@ export function createPageController({ navigateTo }) {
     $("scr-kpi-squeeze").textContent = String(rep.squeeze_count);
     $("scr-kpi-signals").textContent = String(rep.actionable_signals_count);
 
+    renderActiveRuleStrip();
+    syncSortHeaders();
+
+    const af = activeAiFilters || {};
     const tbody = $("screener-tbody");
     const filtered = rep.rows.filter((r) => {
       const sector = getInstrumentMeta(r.symbol)?.sector || "listed_equity";
@@ -57,14 +168,54 @@ export function createPageController({ navigateTo }) {
       } else if (f !== "ALL" && r.universe !== f) {
         return false;
       }
-      if (state.screenerSignalFilter === "ACTIONABLE" && r.signal_badge === "NEUTRAL") {
+      if (
+        (state.screenerSignalFilter === "ACTIONABLE" || af.actionable_only) &&
+        r.signal_badge === "NEUTRAL"
+      ) {
         return false;
+      }
+      if (af.max_forward_pe != null && (r.forward_pe == null || r.forward_pe <= 0 || r.forward_pe > af.max_forward_pe)) {
+        return false;
+      }
+      if (af.max_peg_ratio != null && (r.peg_ratio == null || r.peg_ratio <= 0 || r.peg_ratio > af.max_peg_ratio)) {
+        return false;
+      }
+      if (af.min_roe_pct != null && (r.roe_pct == null || r.roe_pct < af.min_roe_pct)) {
+        return false;
+      }
+      if (af.min_dividend_yield_pct != null && (r.dividend_yield_pct == null || r.dividend_yield_pct < af.min_dividend_yield_pct)) {
+        return false;
+      }
+      if (af.max_volatility_pct != null && r.annualized_volatility_pct > af.max_volatility_pct) {
+        return false;
+      }
+      if (af.max_rsi != null && r.rsi_14 > af.max_rsi) return false;
+      if (af.min_rsi != null && r.rsi_14 < af.min_rsi) return false;
+      if (af.max_z_score != null && (r.z_score_20 ?? 0) > af.max_z_score) return false;
+      if (af.min_hurst != null && (r.hurst_exponent ?? 0.5) < af.min_hurst) return false;
+      if (af.squeeze_only && r.signal_badge !== "SQUEEZE_COIL" && !/squeeze/i.test(r.regime_label || "")) {
+        return false;
+      }
+      if (af.regime) {
+        const regLow = String(r.regime_label || "").toLowerCase();
+        const want = String(af.regime).toLowerCase().replace("trending_", "");
+        if (!regLow.includes(want)) return false;
       }
       return true;
     });
 
+    filtered.sort((a, b) => {
+      const va = getSortValue(a, sortCol);
+      const vb = getSortValue(b, sortCol);
+      if (va == null && vb == null) return 0;
+      if (va == null) return 1;
+      if (vb == null) return -1;
+      return sortDir === "asc" ? va - vb : vb - va;
+    });
+    lastFilteredRows = filtered;
+
     if (!filtered.length) {
-      tbody.innerHTML = `<tr><td colspan="18" class="empty-cell">No scanned securities match the selected filter.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="18" class="empty-cell">No scanned securities match the active filters. Click "Clear All Rules" or widen the category filter above.</td></tr>`;
       return;
     }
 
@@ -88,7 +239,7 @@ export function createPageController({ navigateTo }) {
       const tr = document.createElement("tr");
       tr.innerHTML = `
         <td class="mono-val">#${idx + 1}</td>
-        <td class="mono-val" style="font-weight:700">${escapeHtml(r.symbol)}</td>
+        <td class="mono-val sticky-sym-col" style="font-weight:700">${escapeHtml(r.symbol)}</td>
         <td>
           <div style="font-weight:500">${escapeHtml(r.name)}</div>
           <div style="font-size:10.5px;color:var(--text-muted)">${escapeHtml(tierPrefix)}${escapeHtml(r.universe)} · ${escapeHtml(r.issuer_or_industry)}</div>
@@ -125,6 +276,46 @@ export function createPageController({ navigateTo }) {
     });
   }
 
+  function exportFilteredCsv() {
+    if (!lastFilteredRows.length) {
+      showToast("No rows to export");
+      return;
+    }
+    const lines = [
+      "rank,symbol,name,universe,last_price,return_1d_pct,return_20d_pct,return_60d_pct,forward_pe,roe_pct,dividend_yield_pct,ann_vol_pct,rsi_14,adx_14,hurst_h,kaufman_er,regime,signal,alpha_score",
+    ];
+    lastFilteredRows.forEach((r, i) => {
+      lines.push(
+        [
+          i + 1,
+          r.symbol,
+          `"${String(r.name || "").replace(/"/g, '""')}"`,
+          `"${String(r.universe || "").replace(/"/g, '""')}"`,
+          r.last_price.toFixed(4),
+          r.return_1d_pct.toFixed(2),
+          r.return_20d_pct.toFixed(2),
+          r.return_60d_pct.toFixed(2),
+          r.forward_pe != null ? r.forward_pe.toFixed(2) : "",
+          r.roe_pct != null ? r.roe_pct.toFixed(2) : "",
+          r.dividend_yield_pct != null ? r.dividend_yield_pct.toFixed(2) : "",
+          r.annualized_volatility_pct.toFixed(2),
+          r.rsi_14.toFixed(2),
+          r.adx_14.toFixed(2),
+          (r.hurst_exponent ?? 0.5).toFixed(3),
+          (r.efficiency_ratio ?? 0.35).toFixed(3),
+          `"${String(r.regime_label || "")}"`,
+          r.signal_badge,
+          r.composite_alpha_score.toFixed(2),
+        ].join(",")
+      );
+    });
+    downloadFile(
+      `oxidequant_screener_${state.screenerCohort}_${fmtIsoDate(Math.floor(Date.now() / 1000))}.csv`,
+      "text/csv;charset=utf-8",
+      lines.join("\n")
+    );
+  }
+
   return {
     async mount(outlet) {
       outlet.innerHTML = `
@@ -132,10 +323,14 @@ export function createPageController({ navigateTo }) {
           <div class="section-hero">
             <div>
               <div class="route-breadcrumb">ADVANCED &amp; QUANT / LIVE FACTOR SCREENER</div>
-              <h2>Live Cross-Sectional Multi-Factor Screener</h2>
-              <p>Batch-scans live-discovered <strong>SEC-listed equities, open-end mutual funds, exchange-traded funds, and high-volume digital assets</strong> on risk-adjusted momentum, Wilder RSI/ADX, Bollinger Bandwidth Squeeze, and point-in-time regime conviction.</p>
+              <h2>Live Cross-Sectional Multi-Factor Screener &amp; AI Rule Query</h2>
+              <p>Batch-scans live-discovered <strong>SEC-listed equities, open-end mutual funds, exchange-traded funds, and high-volume digital assets</strong> on risk-adjusted momentum, Wilder RSI/ADX, Anis-Lloyd Hurst, Bollinger Squeeze, and valuation multiples.</p>
             </div>
             <div class="hero-actions">
+              <button type="button" class="btn-outline" id="btn-scr-export-csv">
+                <svg class="icon-14"><use href="#ic-download"></use></svg>
+                <span>Export CSV</span>
+              </button>
               <button type="button" class="btn-primary" id="btn-run-screener">
                 <svg class="icon-15"><use href="#ic-radar"></use></svg>
                 <span>Scan Live Universe</span>
@@ -151,6 +346,22 @@ export function createPageController({ navigateTo }) {
           </div>
 
           <div class="surface-card">
+            <form class="ai-nl-filter-bar" id="scr-nl-form">
+              <span class="route-breadcrumb" style="margin:0;">AI SCREENER</span>
+              <input type="text" id="input-scr-nl" class="text-input" placeholder="Describe any screen in plain English (e.g. 'low volatility tech compounders with ROE > 18% and P/E under 28' or 'oversold dividend stocks')..." maxlength="200" />
+              <button type="submit" class="btn-tonal compact" id="btn-scr-nl-apply">Apply AI Filter</button>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                ${QUICK_QUANT_PRESETS.map(
+                  (p) =>
+                    `<button type="button" class="filter-pill" data-qpreset="${escapeHtml(
+                      p.id
+                    )}" style="font-size:11px;padding:3px 9px;">${escapeHtml(p.label)}</button>`
+                ).join("")}
+              </div>
+            </form>
+
+            <div id="scr-active-rules" hidden style="padding:8px 16px;border-bottom:1px solid var(--border-subtle);display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:var(--bg-elevated);"></div>
+
             <div style="padding:12px 16px;border-bottom:1px solid var(--border-subtle);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
               <span class="field-label" style="margin:0">LIVE UNIVERSE COHORT (STRATIFIED ACROSS 650+ EQUITIES, ETFS, FUNDS &amp; DIGITAL ASSETS)</span>
               <div class="cmd-filter-bar" id="screener-cohort-tabs" style="padding:0;border:none;background:transparent;flex-wrap:wrap;overflow:visible;">
@@ -192,11 +403,24 @@ export function createPageController({ navigateTo }) {
               <table class="quant-table">
                 <thead>
                   <tr>
-                    <th>Rank</th><th>Symbol</th><th>Security &amp; Universe</th>
-                    <th class="num-col">Last Price</th><th class="num-col">1D %</th><th class="num-col">20D %</th><th class="num-col">60D %</th>
-                    <th class="num-col">Fwd P/E</th><th class="num-col">ROE / Yield</th>
-                    <th class="num-col">Ann. Vol</th><th class="num-col">RSI 14</th><th class="num-col">ADX 14</th><th class="num-col">Hurst H</th><th class="num-col">Kaufman ER</th>
-                    <th>Regime</th><th>Signal State</th><th class="num-col">Alpha Score</th><th>Actions</th>
+                    <th>Rank</th>
+                    <th class="sticky-sym-col">Symbol</th>
+                    <th>Security &amp; Universe</th>
+                    <th class="num-col sortable-col" data-scol="last_price" data-label="Last Price">Last Price</th>
+                    <th class="num-col sortable-col" data-scol="return_1d_pct" data-label="1D %">1D %</th>
+                    <th class="num-col sortable-col" data-scol="return_20d_pct" data-label="20D %">20D %</th>
+                    <th class="num-col sortable-col" data-scol="return_60d_pct" data-label="60D %">60D %</th>
+                    <th class="num-col sortable-col" data-scol="forward_pe" data-label="Fwd P/E">Fwd P/E</th>
+                    <th class="num-col sortable-col" data-scol="roe_or_yield" data-label="ROE / Yield">ROE / Yield</th>
+                    <th class="num-col sortable-col" data-scol="annualized_volatility_pct" data-label="Ann. Vol">Ann. Vol</th>
+                    <th class="num-col sortable-col" data-scol="rsi_14" data-label="RSI 14">RSI 14</th>
+                    <th class="num-col sortable-col" data-scol="adx_14" data-label="ADX 14">ADX 14</th>
+                    <th class="num-col sortable-col" data-scol="hurst_exponent" data-label="Hurst H">Hurst H</th>
+                    <th class="num-col sortable-col" data-scol="efficiency_ratio" data-label="Kaufman ER">Kaufman ER</th>
+                    <th>Regime</th>
+                    <th>Signal State</th>
+                    <th class="num-col sortable-col" data-scol="composite_alpha_score" data-label="Alpha Score">Alpha Score ↓</th>
+                    <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody id="screener-tbody"><tr><td colspan="18" class="empty-cell">Scanning cross-asset factor universe...</td></tr></tbody>
@@ -206,6 +430,7 @@ export function createPageController({ navigateTo }) {
         </section>
       `;
 
+      $("btn-scr-export-csv").addEventListener("click", exportFilteredCsv);
       $("btn-run-screener").addEventListener("click", async () => {
         $("btn-run-screener").disabled = true;
         try {
@@ -213,6 +438,79 @@ export function createPageController({ navigateTo }) {
         } finally {
           if ($("btn-run-screener")) $("btn-run-screener").disabled = false;
         }
+      });
+
+      $("scr-nl-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const q = ($("input-scr-nl")?.value || "").trim();
+        if (!q) return;
+        const btn = $("btn-scr-nl-apply");
+        if (btn) btn.disabled = true;
+        try {
+          const parsed = await translateScreenerNaturalLanguage(q);
+          activeAiFilters = { ...(parsed.filters || {}) };
+          activeAiSummary = parsed.summary || q;
+          activeAiMode = parsed.source_mode || "";
+          activePresetId = "";
+          syncPresetButtons();
+          if (activeAiFilters.universe) {
+            state.screenerUniverseFilter = activeAiFilters.universe;
+            outlet
+              .querySelectorAll("#screener-univ-filter .seg-item")
+              .forEach((b) => b.classList.toggle("active", b.dataset.suniv === state.screenerUniverseFilter));
+          }
+          if (activeAiFilters.sort_by) {
+            sortCol = activeAiFilters.sort_by === "roe_pct" || activeAiFilters.sort_by === "dividend_yield_pct"
+              ? "roe_or_yield"
+              : activeAiFilters.sort_by;
+            sortDir = activeAiFilters.sort_dir === "asc" ? "asc" : "desc";
+          }
+          renderReport();
+          showToast(parsed.summary || "Applied AI screener rules");
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      });
+
+      outlet.querySelectorAll("[data-qpreset]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const pid = btn.dataset.qpreset;
+          if (activePresetId === pid) {
+            activePresetId = "";
+            activeAiFilters = {};
+            activeAiSummary = "";
+            activeAiMode = "";
+          } else {
+            const preset = QUICK_QUANT_PRESETS.find((p) => p.id === pid);
+            if (!preset) return;
+            activePresetId = pid;
+            activeAiFilters = { ...preset.filters };
+            activeAiSummary = preset.label;
+            activeAiMode = "quant_parser";
+            if (preset.filters.sort_by) {
+              sortCol =
+                preset.filters.sort_by === "dividend_yield_pct"
+                  ? "roe_or_yield"
+                  : preset.filters.sort_by;
+              sortDir = preset.filters.sort_dir || "desc";
+            }
+          }
+          syncPresetButtons();
+          renderReport();
+        });
+      });
+
+      outlet.querySelectorAll("th.sortable-col[data-scol]").forEach((th) => {
+        th.addEventListener("click", () => {
+          const col = th.dataset.scol;
+          if (sortCol === col) {
+            sortDir = sortDir === "desc" ? "asc" : "desc";
+          } else {
+            sortCol = col;
+            sortDir = col === "forward_pe" || col === "annualized_volatility_pct" ? "asc" : "desc";
+          }
+          renderReport();
+        });
       });
 
       outlet.querySelectorAll("#screener-cohort-tabs .filter-pill").forEach((pill) => {

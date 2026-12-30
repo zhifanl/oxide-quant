@@ -1,10 +1,10 @@
-# OxideQuant v4.7
+# OxideQuant v5.0
 
 <p align="left">
   <img src="./web/assets/logo-128.png" alt="OxideQuant Brand Logo" width="76" height="76" />
 </p>
 
-**100% live, zero-hardcoded Rust + WebAssembly institutional research & quantitative trading platform: 10,127+ live SEC EDGAR & exchange security discovery across 12 market sectors & 5 multi-cap screener cohorts, multi-pane Investor Hub technicals (Volume, RSI, MACD & Support/Resistance breakout guides), 10-category live SEC Form 13F-HR XML holdings & QoQ diff explorer, 10 quantitative factor disciplines, an 8-strategy causal T+1 Pure Quant Lab, and a 24/7 multi-asset Cloudflare SQLite Durable Object paper execution desk backed by Supabase Postgres.**
+**100% live, zero-hardcoded Rust + WebAssembly institutional research & quantitative trading platform: 10,127+ live SEC EDGAR & exchange security discovery across 12 market sectors & 5 multi-cap screener cohorts, grounded \$0 Free-Tier Google Gemini AI Co-Analyst (`generativelanguage.googleapis.com/v1beta/models` live discovery), multi-pane Investor Hub technicals & SEC `10-K/10-Q/8-K/Form 4` filings, 10-category full-book SEC Form 13F-HR XML holdings & QoQ diff explorer, Hierarchical Risk Parity (`HRP`) & Ledoit-Wolf portfolio optimization, an 8-strategy causal T+1 Pure Quant Lab (`16/16` verified mathematical invariants), and a 24/7 multi-asset Cloudflare SQLite Durable Object paper execution desk backed by Supabase Postgres.**
 
 [![Rust Quant CI](https://github.com/zhifanl/oxide-quant/actions/workflows/ci.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/ci.yml)
 [![PR Review Agent](https://github.com/zhifanl/oxide-quant/actions/workflows/pr-review-agent.yml/badge.svg)](https://github.com/zhifanl/oxide-quant/actions/workflows/pr-review-agent.yml)
@@ -85,8 +85,9 @@ Before designing `v4.4`, we audited the leading open-source Rust quantitative tr
   4. **Orthogonal 8-Strategy & 4-Sizing Architecture**:
      - **8 Causal Alpha Models (`strategies.rs`)**: `Adaptive Regime Ensemble`, `Dual EMA + Macro Regime`, `Bollinger + RSI Reversion`, `Donchian ATR Breakout`, `MACD Volatility Squeeze`, `Kaufman Adaptive (KAMA) Trend`, `Rolling VWAP Institutional Reclaim`, and `Fractal Hurst & OU Regime Filter`.
      - **4 Position-Sizing Engines (`backtest.rs` & `broker.rs`)**: `ATR Risk-Parity`, `Target Annualized Volatility`, `Empirical Half-Kelly`, and `Tail-Risk 95% CVaR Parity`.
-     - **7 Multi-Asset Portfolio Solvers (`portfolio.rs`)**: `Markowitz Max-Sharpe (Ledoit-Wolf Shrinkage)`, `Global Minimum-Variance`, `Volatility Risk-Parity`, `95% CVaR Tail-Risk Parity`, `Equal-Weight`, `Momentum-Tilted`, and `Custom Sleeve Weights`.
-  5. **Self-Verifying 12/12 Mathematical Invariant Suite (`validation.rs`)**: Continuously verifies strict causality, `T+1` fill timing, capital accounting conservation, zero-commission friction monotonicity, Almgren-Chriss convex market impact, pessimistic intrabar stop priority, overnight gap-through-stop fills, drawdown circuit-breaker halting, `KAMA` efficiency monotonicity, fractal Hurst regime discrimination ($H_{\text{trend}} > H_{\text{mean-rev}}$), coherent tail risk ($CVaR_{95} \ge VaR_{95} \ge 0$), and Omega gain/loss accounting identity.
+     - **8 Multi-Asset Portfolio Solvers (`portfolio.rs`)**: `Markowitz Max-Sharpe (Analytical Ledoit-Wolf 2004 Shrinkage)`, `Global Minimum-Variance`, `Hierarchical Risk Parity (López de Prado 2016 HRP)`, `Volatility Risk-Parity`, `95% CVaR Tail-Risk Parity`, `Equal-Weight`, `Momentum-Tilted`, and `Custom Target Weights`, complete with a 14-point Efficient Frontier, Marginal Volatility Contribution (`MCTR %`), and crisis/contagion stress scenarios.
+  5. **Self-Verifying 16/16 Mathematical Invariant Suite (`validation.rs`)**: Continuously verifies strict causality, `T+1` fill timing, capital accounting conservation, zero-commission friction monotonicity, Almgren-Chriss convex market impact, pessimistic intrabar stop priority, overnight gap-through-stop fills, drawdown circuit-breaker halting, `KAMA` efficiency monotonicity, fractal Hurst regime discrimination ($H_{\text{trend}} > H_{\text{mean-rev}}$), coherent tail risk ($CVaR_{95} \ge VaR_{95} \ge 0$), Omega gain/loss accounting identity, Anis-Lloyd (1976) finite-sample Hurst random-walk unbiasedness, compound risk-free cash-sweep conservation, Ledoit-Wolf & HRP covariance MCTR % conservation, and 3-bar purged walk-forward zero-trade OOS guards.
+  6. **Grounded \$0 Free-Tier Google Gemini AI Co-Analyst (`cloudflare/geminiAi.mjs`, `web/src/services/aiInsights.js`)**: Dynamically discovers active `generateContent` Gemini models via live `GET /v1beta/models` (zero hardcoded stale model names), verifies every returned numeric citation against the live Rust/SEC JSON telemetry, powers natural-language factor screening, and falls back seamlessly to deterministic quantitative synthesis when unkeyed or cooling down.
 
 ---
 
@@ -108,12 +109,13 @@ oxide-quant/
 ├── cloudflare.config.ts            # Official Cloudflare `cf` v1.4 typed Worker + DO + KV config
 ├── cloudflare/
 │   ├── worker.mjs                  # Edge API router, Turnstile siteverify, CSP/HSTS, Cron handler
-│   ├── brokerDO.mjs                # 24/7 SQLite Durable Object + WebSocket Hibernation paper desk
-│   ├── secEdgar.mjs                # 10-category live SEC 13F XML + QoQ diff + 12-sector discovery
+│   ├── brokerDO.mjs                # 24/7 delta-SQLite Durable Object + WebSocket Hibernation paper desk
+│   ├── geminiAi.mjs                # $0 Free-Tier Gemini /v1beta/models discovery & Edge-cached gateway
+│   ├── secEdgar.mjs                # 10-category full-book SEC 13F XML + QoQ + 10-K/10-Q/8-K/Form 4
 │   ├── marketData.mjs              # 2-tier Edge Cache + Workers KV OHLCV/fundamentals/news layer
 │   └── wasmEngine.mjs              # V8-isolate Rust-WASM loader
 ├── crates/
-│   ├── oxide-core/                 # Pure Rust quant engine (8 strategies, 10 disciplines, 12 checks)
+│   ├── oxide-core/                 # Pure Rust quant engine (8 strategies, HRP, 10 disciplines, 16 checks)
 │   ├── oxide-wasm/                 # WebAssembly bindings for Browser & Cloudflare Workers
 │   └── oxide-server/               # Modular native Tokio + Axum server
 │       └── src/

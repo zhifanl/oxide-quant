@@ -3,8 +3,8 @@ use oxide_core::{
     broker::PaperBroker,
     catalog::default_catalog,
     investor_hub::{
-        build_investor_dossier_with_source, evaluate_portfolio_disciplines, FundamentalSnapshot,
-        NewsArticleInput,
+        build_investor_dossier_with_source, evaluate_portfolio_disciplines_with_context,
+        FundamentalSnapshot, NewsArticleInput, PortfolioFundamentalContext,
     },
     optimizer::{run_walk_forward_optimization, OptimizationObjective},
     portfolio::{
@@ -109,6 +109,14 @@ struct WasmPortfolioDisciplinesInput {
     portfolio_sharpe: f64,
     #[serde(default)]
     diversification_benefit_pct: f64,
+    #[serde(default)]
+    weighted_forward_pe: Option<f64>,
+    #[serde(default)]
+    weighted_roe_pct: Option<f64>,
+    #[serde(default)]
+    weighted_dividend_yield_pct: Option<f64>,
+    #[serde(default)]
+    portfolio_return_pct: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -151,6 +159,10 @@ struct WasmBrokerCloudRestore {
     circuit_breaker_triggered: Option<bool>,
     #[serde(default)]
     max_drawdown_pct: Option<f64>,
+    #[serde(default)]
+    peak_equity: Option<f64>,
+    #[serde(default)]
+    benchmark_base_price: Option<f64>,
 }
 
 fn default_strategy() -> StrategyId {
@@ -277,7 +289,7 @@ pub fn wasm_build_investor_dossier_json(request_json: &str) -> Result<String, Js
     let req: WasmDossierInput = serde_json::from_str(request_json)
         .map_err(|e| JsValue::from_str(&format!("Invalid dossier payload: {e}")))?;
     let src = if req.data_source.is_empty() {
-        "Live Market Feed (WASM)"
+        "Live Market Feed"
     } else {
         req.data_source.as_str()
     };
@@ -295,11 +307,18 @@ pub fn wasm_build_investor_dossier_json(request_json: &str) -> Result<String, Js
 pub fn wasm_evaluate_portfolio_disciplines_json(request_json: &str) -> Result<String, JsValue> {
     let req: WasmPortfolioDisciplinesInput = serde_json::from_str(request_json)
         .map_err(|e| JsValue::from_str(&format!("Invalid portfolio disciplines payload: {e}")))?;
-    let verdicts = evaluate_portfolio_disciplines(
+    let ctx = PortfolioFundamentalContext {
+        weighted_forward_pe: req.weighted_forward_pe,
+        weighted_roe_pct: req.weighted_roe_pct,
+        weighted_dividend_yield_pct: req.weighted_dividend_yield_pct,
+        portfolio_return_pct: req.portfolio_return_pct,
+    };
+    let verdicts = evaluate_portfolio_disciplines_with_context(
         &req.symbols,
         req.portfolio_vol_pct,
         req.portfolio_sharpe,
         req.diversification_benefit_pct,
+        &ctx,
     );
     serde_json::to_string(&verdicts).map_err(|e| JsValue::from_str(&e.to_string()))
 }
@@ -355,6 +374,8 @@ impl WasmPaperBroker {
             data.ticks_processed,
             data.circuit_breaker_triggered,
             data.max_drawdown_pct,
+            data.peak_equity,
+            data.benchmark_base_price,
         );
         Ok(self.snapshot_json())
     }
@@ -362,11 +383,22 @@ impl WasmPaperBroker {
     pub fn configure(&mut self, cfg_json: &str) -> Result<String, JsValue> {
         let cfg: WasmBrokerConfigUpdate = serde_json::from_str(cfg_json)
             .map_err(|e| JsValue::from_str(&format!("Invalid config payload: {e}")))?;
+        let mut rebuild_indicators = false;
         if let Some(params) = cfg.params {
             self.inner.params = params;
+            rebuild_indicators = true;
         }
-        if let Some(risk) = cfg.risk {
+        if let Some(mut risk) = cfg.risk {
+            risk.initial_capital = risk.initial_capital.max(100.0);
             self.inner.risk = risk;
+            rebuild_indicators = true;
+        }
+        if rebuild_indicators && !self.inner.candles.is_empty() {
+            self.inner.indicators = oxide_core::indicators::build_indicators(
+                &self.inner.candles,
+                &self.inner.params,
+                &self.inner.risk,
+            );
         }
         if let Some(speed) = cfg.speed_multiplier {
             self.inner.speed_multiplier = speed.clamp(1, 20);
@@ -379,7 +411,7 @@ impl WasmPaperBroker {
                 self.inner.strategy_id = st;
                 self.inner.push_log(
                     "info",
-                    format!("Switched active WASM strategy to {}", st.display_name()),
+                    format!("Switched active strategy to {}", st.display_name()),
                 );
             }
         }
@@ -390,12 +422,12 @@ impl WasmPaperBroker {
         self.inner.running = running;
         let msg = if running {
             format!(
-                "WASM Paper Broker STARTED ({} on {})",
+                "Paper Broker STARTED ({} on {})",
                 self.inner.strategy_id.display_name(),
                 self.inner.symbol
             )
         } else {
-            "WASM Paper Broker PAUSED".to_string()
+            "Paper Broker PAUSED".to_string()
         };
         self.inner.push_log("info", msg);
         self.snapshot_json()

@@ -22,8 +22,11 @@ export function createTerminalChartsManager({ clearPresetHighlight }) {
   const candleByTs = new Map();
   const prevCloseByTs = new Map();
   const indicatorByTs = new Map();
+  const equityByTs = new Map();
+  const rollingSharpeByTs = new Map();
 
   let syncingRange = false;
+  let syncingCrosshair = false;
   let detachPriceGestures = null;
   let detachEqPinch = null;
 
@@ -55,6 +58,8 @@ export function createTerminalChartsManager({ clearPresetHighlight }) {
     candleByTs.clear();
     prevCloseByTs.clear();
     indicatorByTs.clear();
+    equityByTs.clear();
+    rollingSharpeByTs.clear();
     const candles = res?.candles || [];
     for (let i = 0; i < candles.length; i++) {
       const c = candles[i];
@@ -64,6 +69,25 @@ export function createTerminalChartsManager({ clearPresetHighlight }) {
     for (const ind of res?.indicators || []) {
       indicatorByTs.set(ind.timestamp, ind);
     }
+    for (const eq of res?.equity_curve || []) {
+      equityByTs.set(eq.timestamp, eq);
+    }
+    for (const rm of res?.rolling_metrics || []) {
+      if (rm.rolling_sharpe != null) rollingSharpeByTs.set(rm.timestamp, rm.rolling_sharpe);
+    }
+  }
+
+  function renderEquityInspector(ts) {
+    const eqPt = equityByTs.get(ts);
+    if (!eqPt || !$("hud-equity")) return;
+    const rs = rollingSharpeByTs.get(ts);
+    $("hud-equity").innerHTML = `
+      <span class="insp-item"><span class="insp-k">Date</span><span class="insp-v">${fmtTime(ts)}</span></span>
+      <span class="insp-item"><span class="insp-k">Strategy</span><span class="insp-v">${fmtUsd(eqPt.equity, 2)}</span></span>
+      <span class="insp-item"><span class="insp-k">Benchmark</span><span class="insp-v">${fmtUsd(eqPt.benchmark_equity, 2)}</span></span>
+      <span class="insp-item"><span class="insp-k">Drawdown</span><span class="insp-v negative">-${Math.abs(eqPt.drawdown_pct).toFixed(2)}%</span></span>
+      <span class="insp-item"><span class="insp-k">50B Sharpe</span><span class="insp-v">${rs != null ? rs.toFixed(2) : "—"}</span></span>
+    `;
   }
 
   function renderPriceInspector(ts) {
@@ -268,7 +292,12 @@ export function createTerminalChartsManager({ clearPresetHighlight }) {
 
     const priceEl = $("tv-price-chart");
     priceEl.innerHTML = "";
-    priceChart = LWC.createChart(priceEl, tvThemeOptions(state.chartDragMode === "pan"));
+    priceChart = LWC.createChart(
+      priceEl,
+      tvThemeOptions(state.chartDragMode === "pan", {
+        leftPriceScaleVisible: Boolean(state.chartSubpanes.adxAtr),
+      })
+    );
 
     candleSeries = priceChart.addSeries(
       LWC.CandlestickSeries,
@@ -324,19 +353,53 @@ export function createTerminalChartsManager({ clearPresetHighlight }) {
         ))
       : null;
 
-    rsiSeries = state.chartSubpanes.rsi
-      ? (stretchFactors.push(0.95),
-        priceChart.addSeries(
-          LWC.LineSeries,
-          { color: "#f59e0b", lineWidth: 1.6, priceLineVisible: false },
-          nextPaneIdx++
-        ))
-      : null;
+    if (state.chartSubpanes.rsi) {
+      stretchFactors.push(0.95);
+      rsiSeries = priceChart.addSeries(
+        LWC.LineSeries,
+        { color: "#f59e0b", lineWidth: 1.6, priceLineVisible: false },
+        nextPaneIdx++
+      );
+      rsiSeries.createPriceLine({
+        price: 70,
+        color: "rgba(244, 63, 94, 0.55)",
+        lineWidth: 1,
+        lineStyle: LWC.LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: "OB 70",
+      });
+      rsiSeries.createPriceLine({
+        price: 50,
+        color: "rgba(148, 163, 184, 0.35)",
+        lineWidth: 1,
+        lineStyle: LWC.LineStyle.Dotted,
+        axisLabelVisible: false,
+        title: "",
+      });
+      rsiSeries.createPriceLine({
+        price: 30,
+        color: "rgba(34, 197, 94, 0.55)",
+        lineWidth: 1,
+        lineStyle: LWC.LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: "OS 30",
+      });
+    } else {
+      rsiSeries = null;
+    }
 
     if (state.chartSubpanes.macd) {
       macdHistSeries = priceChart.addSeries(LWC.HistogramSeries, { priceLineVisible: false, lastValueVisible: false }, nextPaneIdx);
       macdLineSeries = priceChart.addSeries(LWC.LineSeries, { color: "#38bdf8", lineWidth: 1.4, priceLineVisible: false, lastValueVisible: false }, nextPaneIdx);
       macdSignalSeries = priceChart.addSeries(LWC.LineSeries, { color: "#fb923c", lineWidth: 1.3, priceLineVisible: false, lastValueVisible: false }, nextPaneIdx);
+      macdLineSeries.createPriceLine({
+        price: 0,
+        color: "rgba(148, 163, 184, 0.35)",
+        lineWidth: 1,
+        lineStyle: LWC.LineStyle.Dotted,
+        axisLabelVisible: false,
+        title: "",
+      });
       nextPaneIdx += 1;
       stretchFactors.push(1.0);
     } else {
@@ -346,8 +409,36 @@ export function createTerminalChartsManager({ clearPresetHighlight }) {
     }
 
     if (state.chartSubpanes.adxAtr) {
-      adxSeries = priceChart.addSeries(LWC.LineSeries, { color: "#a78bfa", lineWidth: 1.6, priceLineVisible: false }, nextPaneIdx);
-      atrSeries = priceChart.addSeries(LWC.LineSeries, { color: "#14b8a6", lineWidth: 1.3, lineStyle: LWC.LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false }, nextPaneIdx);
+      adxSeries = priceChart.addSeries(
+        LWC.LineSeries,
+        {
+          color: "#a78bfa",
+          lineWidth: 1.6,
+          priceLineVisible: false,
+          priceScaleId: "left",
+        },
+        nextPaneIdx
+      );
+      adxSeries.createPriceLine({
+        price: 25,
+        color: "rgba(167, 139, 250, 0.45)",
+        lineWidth: 1,
+        lineStyle: LWC.LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: "TREND 25",
+      });
+      atrSeries = priceChart.addSeries(
+        LWC.LineSeries,
+        {
+          color: "#14b8a6",
+          lineWidth: 1.3,
+          lineStyle: LWC.LineStyle.Dashed,
+          priceLineVisible: false,
+          lastValueVisible: true,
+          priceScaleId: "right",
+        },
+        nextPaneIdx
+      );
       stretchFactors.push(0.95);
     } else {
       adxSeries = null;
@@ -369,11 +460,28 @@ export function createTerminalChartsManager({ clearPresetHighlight }) {
     });
 
     priceChart.subscribeCrosshairMove((param) => {
-      if (!state.backtestResult) return;
-      if (param?.time) renderPriceInspector(Number(param.time));
-      else {
-        const candles = state.backtestResult.candles;
-        if (candles?.length) renderPriceInspector(candles[candles.length - 1].timestamp);
+      if (!state.backtestResult || syncingCrosshair) return;
+      syncingCrosshair = true;
+      try {
+        if (param?.time) {
+          const ts = Number(param.time);
+          renderPriceInspector(ts);
+          renderEquityInspector(ts);
+          const eqPt = equityByTs.get(ts);
+          if (eqPt && equityChart && stratEqSeries && typeof equityChart.setCrosshairPosition === "function") {
+            equityChart.setCrosshairPosition(eqPt.equity, ts, stratEqSeries);
+          }
+        } else {
+          const candles = state.backtestResult.candles;
+          if (candles?.length) {
+            const lastTs = candles[candles.length - 1].timestamp;
+            renderPriceInspector(lastTs);
+            renderEquityInspector(lastTs);
+          }
+          equityChart?.clearCrosshairPosition?.();
+        }
+      } finally {
+        syncingCrosshair = false;
       }
     });
 
@@ -432,19 +540,22 @@ export function createTerminalChartsManager({ clearPresetHighlight }) {
     });
 
     equityChart.subscribeCrosshairMove((param) => {
-      if (!param?.time || !$("hud-equity")) return;
-      const eq = param.seriesData.get(stratEqSeries);
-      const bm = param.seriesData.get(benchEqSeries);
-      const dd = param.seriesData.get(drawdownSeries);
-      const rs = param.seriesData.get(rollingSharpeSeries);
-      if (eq) {
-        $("hud-equity").innerHTML = `
-          <span class="insp-item"><span class="insp-k">Date</span><span class="insp-v">${fmtTime(param.time)}</span></span>
-          <span class="insp-item"><span class="insp-k">Strategy</span><span class="insp-v">${fmtUsd(eq.value, 2)}</span></span>
-          <span class="insp-item"><span class="insp-k">Benchmark</span><span class="insp-v">${bm ? fmtUsd(bm.value, 2) : "—"}</span></span>
-          <span class="insp-item"><span class="insp-k">Drawdown</span><span class="insp-v negative">${dd ? `${dd.value.toFixed(2)}%` : "0.00%"}</span></span>
-          <span class="insp-item"><span class="insp-k">50B Sharpe</span><span class="insp-v">${rs?.value != null ? rs.value.toFixed(2) : "—"}</span></span>
-        `;
+      if (!state.backtestResult || syncingCrosshair) return;
+      syncingCrosshair = true;
+      try {
+        if (param?.time) {
+          const ts = Number(param.time);
+          renderEquityInspector(ts);
+          renderPriceInspector(ts);
+          const bar = candleByTs.get(ts);
+          if (bar && priceChart && candleSeries && typeof priceChart.setCrosshairPosition === "function") {
+            priceChart.setCrosshairPosition(bar.close, ts, candleSeries);
+          }
+        } else {
+          priceChart?.clearCrosshairPosition?.();
+        }
+      } finally {
+        syncingCrosshair = false;
       }
     });
 
@@ -482,7 +593,13 @@ export function createTerminalChartsManager({ clearPresetHighlight }) {
     equityChart.priceScale("right").applyOptions({
       mode: state.equityLogScale ? LWC.PriceScaleMode.Logarithmic : LWC.PriceScaleMode.Normal,
     });
+    equityChart.applyOptions({
+      timeScale: { timeVisible: state.timeframe !== "1d" && state.timeframe !== "1w" },
+    });
     equityChart.timeScale().fitContent();
+    if (res.equity_curve?.length) {
+      renderEquityInspector(res.equity_curve[res.equity_curve.length - 1].timestamp);
+    }
   }
 
   function applyOverlayVisibilities() {
@@ -515,7 +632,11 @@ export function createTerminalChartsManager({ clearPresetHighlight }) {
   }
 
   function applyThemeToCharts() {
-    priceChart?.applyOptions(tvThemeOptions(state.chartDragMode === "pan"));
+    priceChart?.applyOptions(
+      tvThemeOptions(state.chartDragMode === "pan", {
+        leftPriceScaleVisible: Boolean(state.chartSubpanes.adxAtr),
+      })
+    );
     equityChart?.applyOptions(tvThemeOptions(true));
   }
 
