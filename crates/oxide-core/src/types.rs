@@ -516,6 +516,32 @@ pub struct EngineValidationReport {
     pub checks: Vec<ValidationCheckResult>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ValidationBadgeCheck {
+    pub label: String,
+    pub status: String, // pass | warn | fail
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ValidationBadge {
+    pub grade: String,
+    pub score: f64,
+    pub summary: String,
+    pub bars: usize,
+    pub total_trades: usize,
+    pub oos_trades: usize,
+    pub oos_sharpe: f64,
+    pub deflated_sharpe_pct: f64,
+    pub dsr_trials_assumed: usize,
+    pub profitable_neighbors_pct: f64,
+    pub friction_bps: f64,
+    pub synthetic_data: bool,
+    pub checks: Vec<ValidationBadgeCheck>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BacktestResult {
     pub symbol: String,
@@ -527,6 +553,8 @@ pub struct BacktestResult {
     pub strategy_id: StrategyId,
     pub strategy_name: String,
     pub metrics: PerformanceMetrics,
+    #[serde(default)]
+    pub validation_badge: ValidationBadge,
     pub walk_forward: WalkForwardReport,
     pub monte_carlo: MonteCarloReport,
     pub sensitivity: ParameterSensitivityReport,

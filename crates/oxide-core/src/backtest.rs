@@ -1,6 +1,7 @@
 use crate::analytics::{
     compute_monthly_returns, compute_parameter_sensitivity, compute_psr_and_dsr,
-    compute_rolling_metrics, compute_walk_forward, percentile_sorted, run_monte_carlo_bootstrap,
+    compute_rolling_metrics, compute_validation_badge, compute_walk_forward, percentile_sorted,
+    run_monte_carlo_bootstrap,
 };
 use crate::catalog::{infer_sector_for_symbol, lookup_instrument_meta};
 use crate::indicators::{build_indicators, estimate_hurst_exponent, estimate_ou_half_life};
@@ -326,6 +327,15 @@ pub fn run_backtest_with_indicators(
         }
     };
 
+    let validation_badge = compute_validation_badge(
+        data_source,
+        candles.len(),
+        &metrics,
+        &walk_forward,
+        &sensitivity,
+        risk.commission_bps.max(0.0) + risk.spread_bps.max(0.0) + risk.slippage_bps.max(0.0),
+    );
+
     BacktestResult {
         symbol: symbol.to_uppercase(),
         instrument_name,
@@ -336,6 +346,7 @@ pub fn run_backtest_with_indicators(
         strategy_id,
         strategy_name: strategy_id.display_name().to_string(),
         metrics,
+        validation_badge,
         walk_forward,
         monte_carlo,
         sensitivity,

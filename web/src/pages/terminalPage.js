@@ -114,6 +114,17 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           </div>
         </div>
 
+        <div class="surface-card" id="validation-badge-card" hidden>
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Validation Badge <span class="kpi-tag" id="validation-badge-grade">—</span></h2>
+              <span class="card-subtitle" id="validation-badge-summary">Anti-overfit evidence grade for this backtest</span>
+            </div>
+            <button type="button" class="btn-outline xs" id="btn-copy-validation-badge">Copy summary</button>
+          </div>
+          <div id="validation-badge-checks" class="legend-strip"></div>
+        </div>
+
         <div class="kpi-grid" id="panel-lab-kpis">
           <div class="kpi-card"><div class="kpi-label">Net Return &amp; Final Equity</div><div class="kpi-value" id="kpi-return">—</div><div class="kpi-sub" id="kpi-alpha">Benchmark: — | Alpha: —</div></div>
           <div class="kpi-card"><div class="kpi-label">Excess Sharpe <span class="kpi-tag" id="kpi-dsr-badge">DSR —</span></div><div class="kpi-value" id="kpi-sharpe">—</div><div class="kpi-sub" id="kpi-sortino">Sortino: — | Ann. Vol: —</div></div>
@@ -462,6 +473,32 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     $("kpi-trades-fees").textContent = `${m.total_trades} trades | Cost: ${fmtUsd(m.total_fees_usd, 0)} (${m.avg_impact_bps.toFixed(1)} bps)`;
 
     $("lab-price-title").textContent = `${res.symbol} (${res.timeframe.toUpperCase()}) — ${res.strategy_name}`;
+
+    const badge = res.validation_badge;
+    const badgeCard = $("validation-badge-card");
+    if (badgeCard && badge) {
+      badgeCard.hidden = false;
+      $("validation-badge-grade").textContent = `${badge.grade} · ${Number(badge.score || 0).toFixed(0)}/100`;
+      $("validation-badge-summary").textContent = badge.summary || "";
+      $("validation-badge-checks").innerHTML = (badge.checks || [])
+        .map(
+          (c) =>
+            `<span class="kpi-tag" title="${escapeHtml(c.detail || "")}">${escapeHtml(c.label)}: ${escapeHtml(String(c.status || "").toUpperCase())}</span>`
+        )
+        .join(" ");
+      const copyBtn = $("btn-copy-validation-badge");
+      if (copyBtn) {
+        copyBtn.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(
+              `OxideQuant Validation Badge — ${res.symbol} ${res.strategy_name}: ${badge.summary}`
+            );
+            copyBtn.textContent = "Copied";
+            setTimeout(() => (copyBtn.textContent = "Copy summary"), 1600);
+          } catch (_) {}
+        };
+      }
+    }
 
     charts.populateMasterPriceData(res, null);
     charts.populateEquityData(res);
