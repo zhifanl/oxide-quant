@@ -6,7 +6,7 @@ Follow the full engineering contract in [`AGENTS.md`](../AGENTS.md) when authori
 
 1. **Quantitative Causality (`crates/oxide-core/`)**:
    - Reject any signal that fills at the same bar's close (`T+0` look-ahead bias); orders must stage for `T+1` bar open with half-spread + square-root market impact.
-   - Ensure `initial_capital + sum(trades.net_pnl) == final_equity` and all 12 checks in `validation.rs` pass.
+   - Ensure `initial_capital + sum(trades.net_pnl) == final_equity` and all 20 checks in `validation.rs` pass.
    - Ensure price-only datasets (`CSV`, `STRESS-*`, commodity ETPs without earnings ratios) receive neutral `50.0` fundamental scores rather than `0.0` `"INSUFFICIENT DATA"` or inflated defaults.
 
 2. **WebSocket, JWT & Stream Security (`cloudflare/`, `crates/oxide-server/`)**:
@@ -20,4 +20,4 @@ Follow the full engineering contract in [`AGENTS.md`](../AGENTS.md) when authori
 
 4. **Strict `$0.00` Free-Tier Cost Safety**:
    - Reject any configuration introducing paid Cloudflare bindings (`R2`, `Queues`, `Vectorize`, `Hyperdrive`), paid Supabase add-ons, or paid third-party/LLM API tokens.
-   - Preserve the `<= 25` subrequests/invocation budget and the `>= 60s` / `12h` idle Durable Object alarm guardrails.
+   - Preserve the `<= 25` subrequests/invocation budget and the `>= 120s` / `12h` idle Durable Object alarm guardrails.

@@ -290,6 +290,11 @@ pub fn run_relative_comparator(
         let ratio = (aligned_prices[0][i] / aligned_prices[1][i]) / base_ratio * 100.0;
         rs_series.push((aligned_ts[i], (ratio * 100.0).round() / 100.0));
     }
+    if !(n_bars - 1).is_multiple_of(step) {
+        let last_ratio =
+            (aligned_prices[0][n_bars - 1] / aligned_prices[1][n_bars - 1]) / base_ratio * 100.0;
+        rs_series.push((aligned_ts[n_bars - 1], (last_ratio * 100.0).round() / 100.0));
+    }
 
     let z_win = log_spread.len().min(60);
     let tail = &log_spread[log_spread.len() - z_win..];

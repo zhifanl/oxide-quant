@@ -11,13 +11,13 @@ import {
   unlinkOAuthProviderFlow,
   updateAccountPassword,
 } from "../services/cloudSync.js";
+import { buildRouteHref } from "../router.js";
 import {
   APP_BASE,
   ASSET_PREFIX,
   SIZING_LABELS,
   state,
   subscribeStore,
-  SUPABASE_URL,
 } from "../store.js";
 import { $, escapeHtml, fmtPct, fmtUsd, showToast } from "../utils/format.js";
 
@@ -57,7 +57,6 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   let onFocus = null;
   let onVisChange = null;
   let turnstileWidgetId = null;
-  let showOauthGuide = false;
 
   function syncSignedOutOauthButtons() {
     const grid = $("auth-oauth-grid");
@@ -209,7 +208,6 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     const ext = state.authExternalProviders;
     const googleConfigured = ext ? Boolean(ext.google) : true;
     const githubConfigured = ext ? Boolean(ext.github) : true;
-    const oauthCallbackUrl = `${SUPABASE_URL}/auth/v1/callback`;
 
     hubEl.innerHTML = `
       <div class="surface-card profile-hero-card">
@@ -239,7 +237,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             <svg class="icon-14"><use href="#ic-refresh"></use></svg>
             <span>Sync Now</span>
           </button>
-          <a href="/workspace" class="btn-primary compact" data-route="workspace">
+          <a href="${buildRouteHref("workspace")}" class="btn-primary compact" data-route="workspace">
             <svg class="icon-14"><use href="#ic-layers"></use></svg>
             <span>Open Watchlists &amp; Portfolios</span>
           </a>
@@ -250,29 +248,29 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       </div>
 
       <div class="kpi-grid profile-kpi-grid">
-        <a href="/workspace" class="kpi-card profile-kpi-link" data-route="workspace">
+        <a href="${buildRouteHref("workspace")}" class="kpi-card profile-kpi-link" data-route="workspace">
           <div class="kpi-label"><span>Named Watchlists</span><span class="kpi-tag">VIEW</span></div>
           <div class="kpi-value">${state.savedWatchlists.length}</div>
           <div class="kpi-sub">${state.watchlist.length} symbols pinned on top bar</div>
         </a>
-        <a href="/institutions" class="kpi-card profile-kpi-link" data-route="institutions">
+        <a href="${buildRouteHref("institutions")}" class="kpi-card profile-kpi-link" data-route="institutions">
           <div class="kpi-label"><span>Pinned 13F Filers</span><span class="kpi-tag">13F</span></div>
           <div class="kpi-value">${state.trackedInstitutions.length}</div>
           <div class="kpi-sub">Tracked institutional SEC managers</div>
         </a>
-        <a href="/portfolio" class="kpi-card profile-kpi-link" data-route="portfolio">
+        <a href="${buildRouteHref("portfolio")}" class="kpi-card profile-kpi-link" data-route="portfolio">
           <div class="kpi-label"><span>Saved Portfolios</span><span class="kpi-tag">ALLOC</span></div>
           <div class="kpi-value">${state.savedPortfolios.length}</div>
           <div class="kpi-sub">${state.portfolioSymbols.length} active studio constituents</div>
         </a>
-        <a href="/terminal" class="kpi-card profile-kpi-link" data-route="terminal">
+        <a href="${buildRouteHref("terminal")}" class="kpi-card profile-kpi-link" data-route="terminal">
           <div class="kpi-label"><span>Strategy Snapshots</span><span class="kpi-tag">T+1</span></div>
           <div class="kpi-value">${state.savedStrategies.length}</div>
           <div class="kpi-sub">Model: ${escapeHtml(
             SIZING_LABELS[state.risk.position_sizing_mode] || "ATR Parity"
           )}</div>
         </a>
-        <a href="/broker" class="kpi-card profile-kpi-link" data-route="broker">
+        <a href="${buildRouteHref("broker")}" class="kpi-card profile-kpi-link" data-route="broker">
           <div class="kpi-label"><span>Paper Desk Equity</span><span class="kpi-tag">${
             state.liveSnapshot?.running ? "LIVE" : "READY"
           }</span></div>
@@ -502,8 +500,6 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                 </div>
               </div>
 
-              <div id="prof-oauth-setup-drawer" hidden></div>
-
               <form id="prof-password-form" class="mt-12" style="padding-top:12px;border-top:1px solid var(--border-subtle);">
                 <span class="field-label">SET OR UPDATE ACCOUNT PASSWORD</span>
                 <div class="basket-add-row mt-6">
@@ -636,23 +632,6 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         }
       });
     }
-
-    hubEl.querySelectorAll("[data-oauth-setup]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        showOauthGuide = !showOauthGuide;
-        const dr = $("prof-oauth-setup-drawer");
-        if (dr) dr.hidden = !showOauthGuide;
-      });
-    });
-
-    $("btn-copy-oauth-callback")?.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(oauthCallbackUrl);
-        showToast("Copied OAuth Callback URL to clipboard");
-      } catch (_) {
-        showToast(oauthCallbackUrl);
-      }
-    });
 
     $("btn-recheck-oauth-providers")?.addEventListener("click", async () => {
       const btn = $("btn-recheck-oauth-providers");
@@ -886,7 +865,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
                 <div class="auth-guest-footer">
                   <span>No account needed for live market research:</span>
-                  <a href="/investor" class="text-action" data-route="investor">Continue in Guest Mode</a>
+                  <a href="${buildRouteHref("investor")}" class="text-action" data-route="investor">Continue in Guest Mode</a>
                 </div>
               </div>
             </div>

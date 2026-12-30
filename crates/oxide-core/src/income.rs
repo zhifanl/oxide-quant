@@ -77,6 +77,7 @@ pub fn compute_drip_income_projection(req: &DripProjectionRequest) -> DripProjec
         0.0
     };
     let mut shares_nodrip = shares_drip;
+    let mut cash_div_drip = 0.0_f64;
     let mut cash_div_nodrip = 0.0_f64;
     let mut total_contributed = init_cap;
     let mut cumulative_divs = 0.0_f64;
@@ -106,13 +107,15 @@ pub fn compute_drip_income_projection(req: &DripProjectionRequest) -> DripProjec
 
             if req.reinvest_dividends && share_price > 0.0 {
                 shares_drip += q_div_drip / share_price;
+            } else {
+                cash_div_drip += q_div_drip;
             }
             share_price *= q_px_mult;
         }
 
         dps_annual *= 1.0 + div_g;
 
-        let val_drip = shares_drip * share_price;
+        let val_drip = shares_drip * share_price + cash_div_drip;
         let val_nodrip = shares_nodrip * share_price + cash_div_nodrip;
         let yoc = if total_contributed > 0.0 {
             (yr_div_drip / total_contributed) * 100.0

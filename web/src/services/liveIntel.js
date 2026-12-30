@@ -5,7 +5,7 @@ import {
   notifyStore,
   state,
 } from "../store.js";
-import { isCryptoSymbol, normalizeCnbcEquitySymbol } from "../utils/format.js";
+import { isCryptoSymbol, normalizeCnbcEquitySymbol, showToast } from "../utils/format.js";
 
 function buildIntelUrl(queryString) {
   if (state.runtimeMode === "server" || state.isCloudflareEdge) {
@@ -76,7 +76,17 @@ async function discoverBrowserLiveSectorEtfs() {
   return Array.from(discovered.values()).slice(0, 12);
 }
 
+let lastIntel429ToastAt = 0;
 function recordEdgeCacheHeader(resp) {
+  if (resp?.status === 429) {
+    const retrySec = Number(resp.headers?.get?.("Retry-After") || 15);
+    const now = Date.now();
+    if (now - lastIntel429ToastAt > 4000) {
+      lastIntel429ToastAt = now;
+      showToast(`Live data rate limit reached — retrying available in ${Math.max(1, Math.round(retrySec))}s.`);
+    }
+    return;
+  }
   const status = resp?.headers?.get?.("X-Oxide-Edge-Cache");
   if (status) {
     state.lastIntelCacheStatus = status;
@@ -91,12 +101,6 @@ function parseCleanFloat(val) {
   if (!cleaned || cleaned === "--" || cleaned === "N/A" || cleaned === "UNCH") return null;
   const num = Number(cleaned);
   return Number.isFinite(num) ? num : null;
-}
-
-function parseCleanString(val) {
-  if (typeof val !== "string") return null;
-  const s = val.trim();
-  return !s || s === "--" || s === "N/A" ? null : s;
 }
 
 function stripHtml(raw) {
@@ -793,7 +797,7 @@ export async function fetchWatchlistQuotes(symbols, includeSparklines = false) {
 
 export async function fetchAnalystTargets(symbol) {
   const upper = String(symbol || "").trim().toUpperCase();
-  if (!upper || upper.startsWith("STRESS-") || isCryptoSymbol(upper) || upper.includes(".")) {
+  if (!upper || upper.startsWith("STRESS-") || isCryptoSymbol(upper)) {
     return { symbol: upper, available: false, individual_ratings: [], monthly_recommendations: [] };
   }
   const cached = state.analystTargetsCache.get(upper);
@@ -802,10 +806,10 @@ export async function fetchAnalystTargets(symbol) {
     const resp = await fetch(
       buildIntelUrl(`action=analyst_targets&symbol=${encodeURIComponent(upper)}`)
     );
+    recordEdgeCacheHeader(resp);
     if (resp.ok) {
-      recordEdgeCacheHeader(resp);
       const data = await resp.json();
-      if (data && !data.error) {
+      if (data && !data.error && Array.isArray(data.individual_ratings)) {
         state.analystTargetsCache.set(upper, { ts: Date.now(), data });
         return data;
       }
@@ -821,10 +825,10 @@ export async function fetchXbrlFinancials(symbol) {
   if (cached && Date.now() - cached.ts < 15 * 60_000) return cached.data;
   try {
     const resp = await fetch(buildIntelUrl(`action=xbrl_financials&symbol=${encodeURIComponent(upper)}`));
+    recordEdgeCacheHeader(resp);
     if (resp.ok) {
-      recordEdgeCacheHeader(resp);
       const data = await resp.json();
-      if (data && !data.error) {
+      if (data && !data.error && Array.isArray(data.annual)) {
         state.xbrlCache.set(upper, { ts: Date.now(), data });
         return data;
       }
@@ -840,10 +844,10 @@ export async function fetchInsiderFlow(symbol) {
   if (cached && Date.now() - cached.ts < 15 * 60_000) return cached.data;
   try {
     const resp = await fetch(buildIntelUrl(`action=insider_flow&symbol=${encodeURIComponent(upper)}`));
+    recordEdgeCacheHeader(resp);
     if (resp.ok) {
-      recordEdgeCacheHeader(resp);
       const data = await resp.json();
-      if (data && !data.error) {
+      if (data && !data.error && Array.isArray(data.transactions)) {
         state.insiderFlowCache.set(upper, { ts: Date.now(), data });
         return data;
       }
@@ -862,10 +866,10 @@ export async function fetchReverse13fHolders(symbol, companyName = "") {
       companyName ? `&q=${encodeURIComponent(companyName)}` : ""
     }`;
     const resp = await fetch(buildIntelUrl(qs));
+    recordEdgeCacheHeader(resp);
     if (resp.ok) {
-      recordEdgeCacheHeader(resp);
       const data = await resp.json();
-      if (data && !data.error) {
+      if (data && !data.error && Array.isArray(data.holders)) {
         state.reverse13fCache.set(upper, { ts: Date.now(), data });
         return data;
       }

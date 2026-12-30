@@ -27,7 +27,33 @@ pub struct AiInsightRequest {
     #[serde(default)]
     pub model: String,
     #[serde(default)]
+    pub lang: String,
+    #[serde(default)]
     pub context: serde_json::Value,
+}
+
+fn truncate_utf8(input: &str, max_bytes: usize) -> String {
+    if input.len() <= max_bytes {
+        return input.to_string();
+    }
+    let mut end = 0_usize;
+    for (idx, ch) in input.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    input[..end].to_string()
+}
+
+fn normalize_ai_lang(raw: &str) -> &'static str {
+    let low = raw.trim().to_ascii_lowercase();
+    if low == "zh" || low.starts_with("zh-") {
+        "zh"
+    } else {
+        "en"
+    }
 }
 
 fn is_excluded_specialist_model(id: &str) -> bool {
@@ -215,10 +241,9 @@ pub async fn api_ai_insight(
         req.scope.trim().chars().take(32).collect()
     };
     let question: String = req.question.trim().chars().take(320).collect();
-    let mut ctx_str = serde_json::to_string(&req.context).unwrap_or_else(|_| "{}".to_string());
-    if ctx_str.len() > 18_000 {
-        ctx_str.truncate(18_000);
-    }
+    let lang = normalize_ai_lang(&req.lang);
+    let raw_ctx = serde_json::to_string(&req.context).unwrap_or_else(|_| "{}".to_string());
+    let ctx_str = truncate_utf8(&raw_ctx, 18_000);
 
     let mut fnv: u64 = 0xcbf29ce484222325;
     for b in ctx_str.as_bytes() {
@@ -226,7 +251,7 @@ pub async fn api_ai_insight(
         fnv = fnv.wrapping_mul(0x100000001b3);
     }
     let cache_key = format!(
-        "ai:v2:{scope}:{}:{}:{:016x}",
+        "ai:v3:{lang}:{scope}:{}:{}:{:016x}",
         req.model.trim(),
         question,
         fnv
@@ -260,7 +285,12 @@ pub async fn api_ai_insight(
 
     let is_nl = scope == "screener_nl";
     let is_psych = scope == "psychology";
-    let (sys_text, schema) = if is_nl {
+    let lang_directive = if lang == "zh" {
+        " Write all prose fields (headline, executive_summary, key_drivers, risk_watchpoints, action_plan, summary, stance_badge, citation labels) in clear, idiomatic Simplified Chinese (简体中文). Keep ticker symbols, numeric values, ratios, and enum fields (stance_tone) exact."
+    } else {
+        ""
+    };
+    let (base_sys_text, schema) = if is_nl {
         (
             "You translate natural-language stock/ETF/crypto screener queries into structured numeric filter thresholds. Only set fields explicitly implied by the user query. Never use emojis.",
             serde_json::json!({
@@ -325,6 +355,8 @@ pub async fn api_ai_insight(
             }),
         )
     };
+
+    let sys_text = format!("{base_sys_text}{lang_directive}");
 
     let user_prompt = if is_nl {
         format!("Translate this screener query:\nQuery: \"{question}\"\nSample context: {ctx_str}")
@@ -403,4 +435,34 @@ pub async fn api_ai_insight(
     }
 
     (StatusCode::OK, Json(parsed)).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_truncate_utf8_handles_multibyte_chinese_safely() {
+        let zh = "量化交易心理诊断报告与多因子估值分析".repeat(500);
+        assert!(zh.len() > 18_000);
+        let out = truncate_utf8(&zh, 18_000);
+        assert!(out.len() <= 18_000);
+        assert!(out.is_char_boundary(out.len()));
+        assert!(zh.starts_with(&out));
+    }
+
+    #[test]
+    fn test_normalize_ai_lang_and_model_scoring() {
+        assert_eq!(normalize_ai_lang("zh"), "zh");
+        assert_eq!(normalize_ai_lang("zh-CN"), "zh");
+        assert_eq!(normalize_ai_lang("en-US"), "en");
+        assert_eq!(normalize_ai_lang(""), "en");
+
+        assert!(is_excluded_specialist_model("gemini-embedding-001"));
+        assert!(!is_excluded_specialist_model("gemini-2.5-flash"));
+        assert!(score_gemini_model("gemini-2.5-flash") > score_gemini_model("gemini-2.5-pro"));
+        assert!(
+            score_gemini_model("gemini-2.5-flash") > score_gemini_model("gemini-2.5-flash-preview")
+        );
+    }
 }

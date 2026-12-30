@@ -92,7 +92,7 @@ export const INSTITUTION_13F_CATEGORIES = [
 let secRegistryMemo = null;
 const issuerSymMemo = new Map();
 
-function padCik(raw) {
+export function padCik(raw) {
   const digits = String(raw || "").replace(/\D/g, "");
   return digits.padStart(10, "0");
 }
@@ -106,7 +106,7 @@ function parseNum(val) {
   return Number.isFinite(n) ? n : null;
 }
 
-function normalizeCompanyName(raw) {
+export function normalizeCompanyName(raw) {
   return String(raw || "")
     .toUpperCase()
     .replace(/[.,\/#!$%\^&\*;:{}=\-_`~()'"]/g, " ")
@@ -162,7 +162,7 @@ export function classifyEquityOrEtfSector(companyName, isFund, isEtf, exchange) 
   }
   if (isEtf) {
     if (
-      /(TREASURY|BOND|FIXED INCOME|CORPORATEBT|AGGREGATE|TIPS|INFLATION|MUNICIPAL|YIELD|GOLD|SILVER|COMMODIT|OIL|METAL)/.test(
+      /(TREASURY|BOND|FIXED INCOME|CORPORATE BOND|AGGREGATE|TIPS|INFLATION|MUNICIPAL|YIELD|GOLD|SILVER|COMMODIT|OIL|METAL)/.test(
         u
       )
     ) {
@@ -1134,7 +1134,7 @@ function isXmlBoundaryChar(ch) {
   return ch === ">" || ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || ch === "/";
 }
 
-function extractXmlTag(block, tagName, lowerBlock = null) {
+export function extractXmlTag(block, tagName, lowerBlock = null) {
   const hay = lowerBlock || block.toLowerCase();
   const tLow = tagName.toLowerCase();
   const tLen = tLow.length;
@@ -1142,7 +1142,11 @@ function extractXmlTag(block, tagName, lowerBlock = null) {
 
   while (searchFrom < hay.length) {
     const idx = hay.indexOf(tLow, searchFrom);
-    if (idx <= 0) return "";
+    if (idx < 0) return "";
+    if (idx === 0) {
+      searchFrom = tLen;
+      continue;
+    }
     const prev = hay[idx - 1];
     const next = hay[idx + tLen] || "";
     if ((prev === "<" || prev === ":") && isXmlBoundaryChar(next)) {
@@ -1180,16 +1184,17 @@ function extractXmlTag(block, tagName, lowerBlock = null) {
   return "";
 }
 
-function decodeXmlEntities(str) {
+export function decodeXmlEntities(str) {
   return String(str || "")
     .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
     .replace(/&#39;/g, "'");
 }
 
-function parse13fXmlTable(xmlText, valueMultiplier = 1) {
+export function parse13fXmlTable(xmlText, valueMultiplier = 1) {
   const agg = new Map();
   const optAgg = new Map();
   let callCount = 0;
@@ -1199,7 +1204,11 @@ function parse13fXmlTable(xmlText, valueMultiplier = 1) {
   let cursor = 0;
   while (cursor < lowerXml.length) {
     const idx = lowerXml.indexOf("infotable", cursor);
-    if (idx <= 0) break;
+    if (idx < 0) break;
+    if (idx === 0) {
+      cursor = 9;
+      continue;
+    }
     const prev = lowerXml[idx - 1];
     const next = lowerXml[idx + 9] || "";
     if ((prev !== "<" && prev !== ":") || !isXmlBoundaryChar(next)) {
@@ -1230,7 +1239,7 @@ function parse13fXmlTable(xmlText, valueMultiplier = 1) {
         if (slashPos > bodyStart && cIdx - slashPos <= 24) {
           blockEnd = slashPos;
           const gt = xmlText.indexOf(">", cIdx + 9);
-          afterClose = gt > 0 ? gt + 1 : cIdx + 10;
+          afterClose = gt >= 0 ? gt + 1 : xmlText.length;
           break;
         }
       }
@@ -1245,9 +1254,10 @@ function parse13fXmlTable(xmlText, valueMultiplier = 1) {
     const issuer = decodeXmlEntities(extractXmlTag(block, "nameOfIssuer", lowerBlock));
     const cusip = extractXmlTag(block, "cusip", lowerBlock);
     const titleOfClass = decodeXmlEntities(extractXmlTag(block, "titleOfClass", lowerBlock));
-    const rawVal = Number(extractXmlTag(block, "value", lowerBlock) || "0");
-    const val = Number.isFinite(rawVal) ? rawVal * valueMultiplier : 0;
-    const shrs = Number(extractXmlTag(block, "sshPrnamt", lowerBlock) || "0");
+    const rawVal = Number(extractXmlTag(block, "value", lowerBlock).replace(/,/g, "") || "0");
+    const val = Number.isFinite(rawVal) && rawVal >= 0 ? rawVal * valueMultiplier : 0;
+    const rawShrs = Number(extractXmlTag(block, "sshPrnamt", lowerBlock).replace(/,/g, "") || "0");
+    const shrs = Number.isFinite(rawShrs) && rawShrs >= 0 ? rawShrs : 0;
     const putCall = extractXmlTag(block, "putCall", lowerBlock).toUpperCase();
 
     if (putCall.includes("CALL") || putCall.includes("PUT")) {
@@ -1547,7 +1557,9 @@ export async function fetchEdgeInstitution13F(env, rawCik, topLimit = 25) {
   let fpeWeighted = 0;
   let fpeWeight = 0;
   let gmWeighted = 0;
+  let gmWeight = 0;
   let nmWeighted = 0;
+  let nmWeight = 0;
   let betaWeighted = 0;
   let betaWeight = 0;
 
@@ -1572,8 +1584,14 @@ export async function fetchEdgeInstitution13F(env, rawCik, topLimit = 25) {
       fpeWeighted += fpe * w;
       fpeWeight += w;
     }
-    if (gm != null) gmWeighted += gm * w;
-    if (nm != null) nmWeighted += nm * w;
+    if (gm != null) {
+      gmWeighted += gm * w;
+      gmWeight += w;
+    }
+    if (nm != null) {
+      nmWeighted += nm * w;
+      nmWeight += w;
+    }
     if (beta != null) {
       betaWeighted += beta * w;
       betaWeight += w;
@@ -1692,8 +1710,8 @@ export async function fetchEdgeInstitution13F(env, rawCik, topLimit = 25) {
     empirical_factor_profile: {
       weighted_roe_pct: wSum > 0 ? Number((roeWeighted / wSum).toFixed(1)) : null,
       weighted_forward_pe: fpeWeight > 0 ? Number((fpeWeighted / fpeWeight).toFixed(1)) : null,
-      weighted_gross_margin_pct: wSum > 0 ? Number((gmWeighted / wSum).toFixed(1)) : null,
-      weighted_net_margin_pct: wSum > 0 ? Number((nmWeighted / wSum).toFixed(1)) : null,
+      weighted_gross_margin_pct: gmWeight > 0 ? Number((gmWeighted / gmWeight).toFixed(1)) : null,
+      weighted_net_margin_pct: nmWeight > 0 ? Number((nmWeighted / nmWeight).toFixed(1)) : null,
       weighted_beta: betaWeight > 0 ? Number((betaWeighted / betaWeight).toFixed(2)) : null,
     },
     holdings: enrichedHoldings,

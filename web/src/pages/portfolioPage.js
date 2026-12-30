@@ -1,4 +1,5 @@
 import { attachTwoFingerPinchZoom } from "../charts/gestures.js";
+import { buildRouteHref } from "../router.js";
 import { getLwc, tvThemeOptions } from "../charts/theme.js";
 import { mountAiBriefCard } from "../components/aiBriefCard.js";
 import { openCommandModal } from "../components/commandModal.js";
@@ -186,7 +187,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             <p>Track real tax-lot holdings with <strong>cost basis, ST/LT capital gains &amp; Tax-Loss Harvesting</strong>, optimize baskets on the <strong>Ledoit-Wolf Efficient Frontier</strong>, replay <strong>actual 2000/2008/2020/2022 crises</strong>, and model <strong>5–30Y DRIP income</strong>.</p>
           </div>
           <div class="hero-actions">
-            <a href="/coach" class="btn-outline" data-route="coach" title="Import Wealthsimple / broker CSVs and run AI Trading Psychology Audit">
+            <a href="${buildRouteHref("coach")}" class="btn-outline" data-route="coach" title="Import Wealthsimple / broker CSVs and run AI Trading Psychology Audit">
               <svg class="icon-14"><use href="#ic-compass"></use></svg>
               <span>Trade Coach</span>
             </a>
@@ -1284,6 +1285,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         reinvest_dividends: true,
         dividend_tax_rate_pct: tax,
       });
+
+      if (!$("drip-kpi-val")) return;
 
       $("drip-kpi-val").textContent = fmtUsd(rep.final_value_drip_usd, 0);
       $("drip-kpi-bonus").textContent = `DRIP Compounding Bonus: +${fmtUsd(rep.drip_compounding_bonus_usd, 0)}`;

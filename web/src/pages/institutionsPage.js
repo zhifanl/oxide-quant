@@ -893,7 +893,6 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     const council = state.investorDossier?.factor_disciplines || [];
     if (!council.length || !$("masters-selector-cards")) return;
 
-    if ($("masters-active-sym")) $("masters-active-sym").textContent = state.symbol;
     const cardsWrap = $("masters-selector-cards");
     cardsWrap.innerHTML = "";
 

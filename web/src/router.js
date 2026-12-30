@@ -2,7 +2,7 @@ import { APP_BASE, notifyStore, state } from "./store.js";
 import { $ } from "./utils/format.js";
 import { applyLanguageToSubtree } from "./utils/i18n.js";
 
-const ASSET_VER = "?v=6.6.0";
+const ASSET_VER = "?v=6.7.0";
 
 const QUANT_ROUTES = new Set(["terminal", "research", "broker", "audit"]);
 
@@ -163,9 +163,14 @@ export function syncExperienceModeChrome() {
   });
 
   $("brand-home-link")?.setAttribute("href", buildRouteHref("home"));
-  $("nav-link-home")?.setAttribute("href", buildRouteHref("home"));
-  $("nav-link-investor")?.setAttribute("href", buildRouteHref("investor", state.symbol));
-  $("nav-link-terminal")?.setAttribute("href", buildRouteHref("terminal", state.symbol));
+  document.querySelectorAll("a[data-route]").forEach((anchor) => {
+    const r = anchor.dataset.route;
+    if (!r) return;
+    anchor.setAttribute(
+      "href",
+      r === "investor" || r === "terminal" ? buildRouteHref(r, state.symbol) : buildRouteHref(r)
+    );
+  });
 }
 
 export async function setExperienceMode(nextMode, options = {}) {
@@ -188,11 +193,18 @@ export async function navigateTo(rawRoute, options = {}) {
   const { symbol = null, pushHistory = true } = options;
   const gen = ++navGeneration;
 
-  // Close mobile nav menu after selecting any route
+  // Close mobile nav menu & bottom More sheet after selecting any route
   const navEl = $("primary-hub-nav");
   if (navEl?.classList.contains("mobile-open")) {
     navEl.classList.remove("mobile-open");
     $("btn-mobile-nav-toggle")?.setAttribute("aria-expanded", "false");
+  }
+  const moreSheet = $("mobile-more-sheet");
+  if (moreSheet && !moreSheet.hidden) {
+    moreSheet.hidden = true;
+    const moreBg = $("mobile-more-backdrop");
+    if (moreBg) moreBg.hidden = true;
+    $("btn-mobile-more-nav")?.setAttribute("aria-expanded", "false");
   }
 
   let symbolChanged = false;
@@ -223,6 +235,20 @@ export async function navigateTo(rawRoute, options = {}) {
 
   syncExperienceModeChrome();
   document.querySelectorAll(".primary-nav .nav-tab").forEach((el) => {
+    const tabRoute = el.dataset.route === "masters" ? "institutions" : el.dataset.route;
+    el.classList.toggle("active", tabRoute === route);
+  });
+
+  const primaryBottomRoutes = new Set(["home", "investor", "portfolio", "coach"]);
+  document.querySelectorAll("#mobile-bottom-nav .mb-nav-item[data-route]").forEach((el) => {
+    const tabRoute = el.dataset.route === "masters" ? "institutions" : el.dataset.route;
+    el.classList.toggle("active", tabRoute === route);
+  });
+  $("btn-mobile-more-nav")?.classList.toggle(
+    "active",
+    !primaryBottomRoutes.has(route) && route !== "auth"
+  );
+  document.querySelectorAll("#mobile-more-sheet .mobile-sheet-tile[data-route]").forEach((el) => {
     const tabRoute = el.dataset.route === "masters" ? "institutions" : el.dataset.route;
     el.classList.toggle("active", tabRoute === route);
   });
@@ -266,6 +292,16 @@ export async function navigateTo(rawRoute, options = {}) {
     }
     activeController = controller;
     activeRouteKey = route;
+    outlet.querySelectorAll("a[data-route]").forEach((anchor) => {
+      const r = anchor.dataset.route;
+      if (!r) return;
+      anchor.setAttribute(
+        "href",
+        r === "investor" || r === "terminal"
+          ? buildRouteHref(r, anchor.dataset.symbol || state.symbol)
+          : buildRouteHref(r)
+      );
+    });
     applyLanguageToSubtree(outlet);
     window.scrollTo({ top: 0, behavior: "instant" });
   } catch (err) {

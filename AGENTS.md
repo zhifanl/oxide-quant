@@ -11,7 +11,7 @@ OxideQuant compiles a single pure-Rust quantitative core across three execution 
 1. **`crates/oxide-core`** — Pure Rust quantitative engine:
    - Causal `T+1` next-bar-open backtester (`backtest.rs`) supporting both Long-Only and collateralized Long/Short with daily borrow carry, 8 quantitative strategies (`strategies.rs`), 4 position-sizing engines (`ATR Stop Parity`, `Annualized Vol Target`, `Empirical Half-Kelly`, `95% CVaR Parity`), Almgren-Chriss square-root market-impact friction, walk-forward `70/30` OOS optimizer (`optimizer.rs`), 6-method Markowitz & Shrinkage portfolio allocator with Real 2000/2008/2020/2022 Historical Crisis Replay (`portfolio.rs`), 2-stage DCF & Reverse-DCF solver (`valuation.rs`), 1–40Y DRIP/DCA income simulator (`income.rs`), 2–5 ticker rebased comparator (`comparator.rs`), FIFO & Canadian ACB behavioral trading psychology engine (`psychology.rs`), 10-discipline cross-sectional screener (`screener.rs`), 4-pane technical + Support/Resistance dossier builder (`investor_hub.rs`), event-driven paper execution engine with discretionary market orders (`broker.rs`), and 20 self-auditing mathematical invariants (`validation.rs`).
 2. **`crates/oxide-wasm` + `cloudflare/`** — Edge WebAssembly Worker & 24/7 Stateful Paper Broker:
-   - `cloudflare/worker.mjs` serves `web/` static assets and `/api/*` endpoints (`/api/market-pulse`, `/api/watchlist-quotes`, `/api/candles`, `/api/intel`, quant & broker endpoints), verifies `ES256` (ECDSA P-256 via JWKS) and `HS256` session tokens, enforces streaming `2 MB` request bounds (`readBoundedJson`), runs a `*/15 * * * *` cron heartbeat (`<10%` of free KV list budget), and validates Turnstile tokens server-side.
+   - `cloudflare/worker.mjs` + `cloudflare/edgeSecurity.mjs` serve `web/` static assets and `/api/*` endpoints (`/api/market-pulse`, `/api/sector-trends`, `/api/watchlist-quotes`, `/api/candles`, `/api/intel`, quant & broker endpoints), verify `ES256` (ECDSA P-256 via JWKS) and `HS256` session tokens, enforce streaming `2 MB` request bounds (`readBoundedJson`), tiered per-IP rate limits (`120/35/45/15/20`), a `*/15 * * * *` cron heartbeat (`<10%` of free KV list budget), and server-side Turnstile verification.
    - `cloudflare/brokerDO.mjs` runs per-desk 24/7 stateful paper execution with WebSocket hibernation, discretionary manual orders, and `>= 120s` unattended free-tier idle quota throttling.
 3. **`crates/oxide-server`** — Native Tokio/Axum multi-desk server with full API & WebSocket parity.
 4. **`web/`** — Zero-bundler ES-module single-page router (`web/src/router.js` + lazy-loaded route controllers including `homePage.js`, `investorPage.js`, `portfolioPage.js`, `coachPage.js`, `workspacePage.js`) with unified task-based navigation, multi-broker CSV importer (`brokerImporter.js` for Wealthsimple, Questrade, IBKR, Fidelity, Schwab, Robinhood, Webull, Coinbase), toggleable `Quant Lab` tools, responsive mobile layout (`390×844`), and automatic Browser WASM offload for multi-decade backtests / 8-model Arena / 54-grid WFO / Trade Psychology audits.
@@ -25,7 +25,7 @@ Every pull request must pass all four specialist review angles below (enforced a
 
 ### Agent Angle A — Quantitative Causality & Tri-Runtime Parity
 - **Zero Look-Ahead Bias**: Strategy signals computed at bar `t` close must **never** fill at bar `t` close. Entries and signal exits stage into the pending order book and fill at bar `t+1` open plus half-spread and square-root market impact.
-- **Ledger Reconciliation**: `initial_capital + sum(closed_trade_net_pnl) == final_equity` must hold within `1e-5` (verified by `test_end_of_test_close_reconciles_trade_ledger_with_final_equity` and the 18-point `/api/validate` suite). Terminal price charts must filter synthetic `"End-of-test mark-to-market close"` accounting entries out of live sell-arrow markers.
+- **Ledger Reconciliation**: `initial_capital + sum(closed_trade_net_pnl) == final_equity` must hold within `1e-5` (verified by `test_end_of_test_close_reconciles_trade_ledger_with_final_equity` and the 20-point `/api/validate` suite). Terminal price charts must filter synthetic `"End-of-test mark-to-market close"` accounting entries out of live sell-arrow markers.
 - **Missing Fundamentals Neutrality**: When an instrument has valid OHLCV bars (`n >= 35`) without equity earnings ratios (custom CSV imports, `STRESS-*` scenarios, commodity trusts), assign neutral `50.0` valuation/profitability grades rather than optimistic defaults or zeroing out the dossier; reserve `"INSUFFICIENT DATA" (0.0)` strictly for missing/short price series.
 - **Tri-Runtime Market Data Parity**: Intraday bar transformations (such as session-safe `4h` aggregation from `60M` equity bars that never merges across UTC trading days or Friday-to-Monday weekends) must remain identical across `web/src/services/liveIntel.js`, `cloudflare/marketData.mjs`, and `crates/oxide-server/src/market_provider.rs`.
 
@@ -39,7 +39,7 @@ Every pull request must pass all four specialist review angles below (enforced a
 - **Zero UI Infrastructure / Vendor Jargon Leaks**: End users must **never** see internal infrastructure, database schema, or vendor strings in rendered HTML, breadcrumbs, card subtitles, badges, modals, error banners, or toasts (for example: no `"SUPABASE POSTGRES + AUTH"`, `"Synced to public.user_*"`, `"Row-Level Security"`, `"SQLite DO"`, `"Cloudflare Durable Object"`, `"Cloudflare Turnstile"`, `"Workers KV"`, or `"[Tokio Actor]"` in `web/`). Keep architecture and vendor documentation in `README.md`, `AGENTS.md`, and `docs/DEPLOYMENT.md`.
 - **Zero Hardcoded Financial Picks**: Never hardcode stock tickers, mutual fund sponsor mixes, institutional 13F filers, or celebrity investor names in engine or UI recommendations. All universes and filings are discovered dynamically from live SEC EDGAR, CNBC, Binance Vision, and Coinbase public feeds.
 - **Zero Emojis**: Do not place Unicode emojis anywhere in Rust, HTML, CSS, or JavaScript. Use crisp `1.5px–1.7px` geometric `<symbol>` vector icons in `web/index.html`.
-- **Version Cache-Busting Parity**: Whenever frontend modules or WASM exports change, keep the version string synchronized across `Cargo.toml`, `package.json`, `cloudflare/worker.mjs`, `web/index.html`, `web/src/router.js`, and `web/src/services/engine.js`.
+- **Version Cache-Busting Parity**: Whenever frontend modules or WASM exports change, keep the version string synchronized across `Cargo.toml`, `package.json`, `cloudflare/worker.mjs`, `web/index.html`, `web/src/router.js`, `web/src/services/engine.js`, and `web/src/workers/wasmWorker.js`.
 
 ### Agent Angle D — Strict `$0.00` Out-of-Pocket Free-Tier Guardrails
 - **Zero Paid Services or Add-Ons**: Every cloud component must run 100% within free plans (`Cloudflare Workers Free`, `Supabase Free`, `GitHub Free` on public repos, and keyless public market data feeds). Never add paid bindings (`R2`, `Queues`, `Vectorize`, `Hyperdrive`, paid AI/LLM API keys, or paid GitHub runners).
@@ -55,15 +55,17 @@ Every pull request must pass all four specialist review angles below (enforced a
 Run all commands below from the repository root before pushing or approving any change:
 
 ```bash
-# 1. Rust formatting, strict Clippy lints, and full unit/invariant test suite
+# 1. Rust formatting, strict Clippy lints (native + wasm32), and full unit/invariant test suite
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p oxide-wasm --target wasm32-unknown-unknown -- -D warnings
 cargo test --workspace
 
 # 2. Build WebAssembly package and stage dist/
 bash ./scripts/build-wasm.sh
 
-# 3. Check JS/MJS syntax and run the 8-check Automated PR Review Agent
+# 3. Run Node unit test suites, check JS/MJS syntax, and run the 10-check Automated PR Review Agent
+npm test
 npm run check:syntax
 npm run review:agent
 ```

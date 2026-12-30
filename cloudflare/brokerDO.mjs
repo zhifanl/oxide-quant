@@ -2,7 +2,6 @@ import { DurableObject } from "cloudflare:workers";
 import {
   fetchCachedIntel,
   fetchLiveSpotQuote,
-  isCryptoSymbol,
   loadEdgeMarketCandles,
 } from "./marketData.mjs";
 import { getWasm } from "./wasmEngine.mjs";
@@ -490,6 +489,16 @@ export class AutonomousBrokerDO extends DurableObject {
           })
         )
       );
+      if (payload.feed_mode || payload.speed_multiplier != null) {
+        rawSnap = JSON.parse(
+          broker.configure(
+            JSON.stringify({
+              feed_mode: payload.feed_mode,
+              speed_multiplier: payload.speed_multiplier,
+            })
+          )
+        );
+      }
       this.broker = broker;
     } else if (action === "configure") {
       rawSnap = JSON.parse(

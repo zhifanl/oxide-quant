@@ -12,8 +12,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-const SEC_USER_AGENT: &str =
-    "OxideQuantLiveResearch/4.4 (live-edgar-institutional-engine@oxidequant.org)";
+const SEC_USER_AGENT: &str = concat!(
+    "OxideQuantLiveResearch/",
+    env!("CARGO_PKG_VERSION"),
+    " (live-edgar-institutional-engine@oxidequant.org)"
+);
+const EDGE_INTEL_FALLBACK_URL: &str = "https://oxide-quant.zhifanli2000.workers.dev/api/intel";
 
 #[derive(Debug, Default, Deserialize)]
 pub struct IntelQuery {
@@ -243,6 +247,7 @@ fn decode_xml_entities(raw: &str) -> String {
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
+        .replace("&apos;", "'")
         .replace("&#39;", "'")
 }
 
@@ -342,7 +347,10 @@ fn parse_13f_xml_positions(xml: &str, value_multiplier: f64) -> Parsed13fBook {
     let hay = lower.as_bytes();
     let mut cursor = 0_usize;
 
-    while let Some(rel_open) = lower[cursor..].find("infotable") {
+    while cursor < lower.len() {
+        let Some(rel_open) = lower[cursor..].find("infotable") else {
+            break;
+        };
         let abs_pos = cursor + rel_open;
         let prev_ok = abs_pos > 0 && (hay[abs_pos - 1] == b'<' || hay[abs_pos - 1] == b':');
         let next_ok = hay
@@ -384,7 +392,7 @@ fn parse_13f_xml_positions(xml: &str, value_multiplier: f64) -> Parsed13fBook {
                         next_cursor = xml[(c_idx + 9)..]
                             .find('>')
                             .map(|g| c_idx + 9 + g + 1)
-                            .unwrap_or(c_idx + 10);
+                            .unwrap_or(xml.len());
                         break;
                     }
                 }
@@ -400,13 +408,24 @@ fn parse_13f_xml_positions(xml: &str, value_multiplier: f64) -> Parsed13fBook {
         let issuer = extract_xml_tag(block, "nameOfIssuer");
         let cusip = extract_xml_tag(block, "cusip");
         let title_of_class = extract_xml_tag(block, "titleOfClass");
-        let raw_val: f64 = extract_xml_tag(block, "value").parse().unwrap_or(0.0);
-        let val = if raw_val.is_finite() {
+        let raw_val: f64 = extract_xml_tag(block, "value")
+            .replace(',', "")
+            .parse()
+            .unwrap_or(0.0);
+        let val = if raw_val.is_finite() && raw_val >= 0.0 {
             raw_val * value_multiplier
         } else {
             0.0
         };
-        let shrs: f64 = extract_xml_tag(block, "sshPrnamt").parse().unwrap_or(0.0);
+        let raw_shrs: f64 = extract_xml_tag(block, "sshPrnamt")
+            .replace(',', "")
+            .parse()
+            .unwrap_or(0.0);
+        let shrs = if raw_shrs.is_finite() && raw_shrs >= 0.0 {
+            raw_shrs
+        } else {
+            0.0
+        };
         let put_call = extract_xml_tag(block, "putCall").to_uppercase();
 
         if put_call.contains("CALL") || put_call.contains("PUT") {
@@ -1497,11 +1516,66 @@ async fn fetch_company_filings_native(
     }))
 }
 
+async fn proxy_edge_intel_action(
+    client: &reqwest::Client,
+    action: &str,
+    params: &IntelQuery,
+) -> Result<serde_json::Value, String> {
+    let mut query_pairs: Vec<(&str, String)> = vec![("action", action.to_string())];
+    if let Some(ref sym) = params.symbol {
+        if !sym.trim().is_empty() {
+            query_pairs.push(("symbol", sym.trim().to_string()));
+        }
+    }
+    if let Some(ref cik) = params.cik {
+        if !cik.trim().is_empty() {
+            query_pairs.push(("cik", cik.trim().to_string()));
+        }
+    }
+    if let Some(ref q) = params.q {
+        if !q.trim().is_empty() {
+            query_pairs.push(("q", q.trim().to_string()));
+        }
+    }
+    if let Some(ref cat) = params.category {
+        if !cat.trim().is_empty() {
+            query_pairs.push(("category", cat.trim().to_string()));
+        }
+    }
+    if let Some(page) = params.page {
+        query_pairs.push(("page", page.to_string()));
+    }
+    if let Some(days) = params.days {
+        query_pairs.push(("days", days.to_string()));
+    }
+    if let Some(limit) = params.limit {
+        query_pairs.push(("limit", limit.to_string()));
+    }
+
+    let resp = client
+        .get(EDGE_INTEL_FALLBACK_URL)
+        .query(&query_pairs)
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await
+        .map_err(|e| format!("Edge intel proxy unavailable for '{action}': {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Edge intel proxy returned HTTP {} for '{action}'",
+            resp.status().as_u16()
+        ));
+    }
+    resp.json::<serde_json::Value>()
+        .await
+        .map_err(|e| format!("Edge intel proxy invalid JSON for '{action}': {e}"))
+}
+
 pub async fn api_intel(
     State(state): State<AppState>,
     Query(params): Query<IntelQuery>,
 ) -> Response {
-    let action = params.action.as_deref().unwrap_or("universe");
+    let action = params.action.as_deref().unwrap_or("universe").trim();
     let q = params.q.as_deref().unwrap_or("").trim();
     let cik = params.cik.as_deref().unwrap_or("").trim();
     let symbol = params.symbol.as_deref().unwrap_or("").trim();
@@ -1511,6 +1585,7 @@ pub async fn api_intel(
     let limit = params.limit.unwrap_or(25);
 
     let (cache_key, ttl_secs) = match action {
+        "universe" => ("universe:v2".to_string(), 600_u64),
         "institution_13f" => (format!("13f:v3:{}:{limit}", pad_cik(cik)), 3600_u64),
         "company_filings" => {
             let target = if !symbol.is_empty() {
@@ -1531,7 +1606,29 @@ pub async fn api_intel(
             900,
         ),
         "search" => (format!("search:v2:{}", q.to_lowercase()), 600),
-        _ => ("universe:v2".to_string(), 600),
+        "xbrl_financials" | "analyst_targets" | "insider_flow" | "reverse_13f" => {
+            let target = if !symbol.is_empty() {
+                symbol
+            } else if !cik.is_empty() {
+                cik
+            } else {
+                q
+            };
+            (
+                format!("edge:{action}:v1:{}:{limit}", target.to_uppercase()),
+                1800,
+            )
+        }
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "unsupported_intel_action",
+                    "action": action,
+                })),
+            )
+                .into_response();
+        }
     };
 
     if let Some(cached) = state.intel_cache.get(&cache_key).await {
@@ -1547,6 +1644,23 @@ pub async fn api_intel(
     state.telemetry.cache_misses.fetch_add(1, Ordering::Relaxed);
 
     let result_json = match action {
+        "universe" => {
+            let uni = fetch_live_universe(&state.http_client).await;
+            serde_json::to_value(&uni).map_err(|e| e.to_string())
+        }
+        "discover_institutions" if category.eq_ignore_ascii_case("superstar_funds") => {
+            match proxy_edge_intel_action(&state.http_client, action, &params).await {
+                Ok(v) => Ok(v),
+                Err(_) => Ok(discover_institutions_native(
+                    &state.http_client,
+                    q,
+                    "all_recent",
+                    page,
+                    days,
+                )
+                .await),
+            }
+        }
         "discover_institutions" => {
             Ok(discover_institutions_native(&state.http_client, q, category, page, days).await)
         }
@@ -1572,10 +1686,10 @@ pub async fn api_intel(
                 .collect();
             Ok(serde_json::json!({ "results": matches }))
         }
-        _ => {
-            let uni = fetch_live_universe(&state.http_client).await;
-            serde_json::to_value(&uni).map_err(|e| e.to_string())
+        "xbrl_financials" | "analyst_targets" | "insider_flow" | "reverse_13f" => {
+            proxy_edge_intel_action(&state.http_client, action, &params).await
         }
+        _ => Err(format!("Unsupported intel action: {action}")),
     };
 
     match result_json {
@@ -1653,5 +1767,39 @@ mod tests {
         assert_eq!(book.options.len(), 1);
         assert_eq!(book.options[0].option_type, "CALL");
         assert_eq!(book.options[0].value, 45_000_000.0);
+    }
+
+    #[test]
+    fn test_parse_13f_xml_handles_truncated_close_tag_commas_and_apos() {
+        // Truncated closing `</infoTable ` (missing `>`) must parse cleanly without slicing past xml.len()
+        let truncated_space = r#"
+          <informationTable>
+            <infoTable>
+              <nameOfIssuer>MCDONALD&apos;S CORP</nameOfIssuer>
+              <titleOfClass>COM</titleOfClass>
+              <cusip>580135101</cusip>
+              <value>1,250,000</value>
+              <shrsOrPrnAmt><sshPrnamt>50,000</sshPrnamt></shrsOrPrnAmt>
+            </infoTable "#;
+        let book = parse_13f_xml_positions(truncated_space, 1.0);
+        assert_eq!(book.positions.len(), 1);
+        assert_eq!(book.positions[0].issuer, "MCDONALD'S CORP");
+        assert_eq!(book.positions[0].value, 1_250_000.0);
+        assert_eq!(book.positions[0].shares, 50_000.0);
+
+        // Truncated right at EOF without trailing whitespace must also never panic
+        let truncated_eof =
+            "<informationTable><infoTable><nameOfIssuer>EOF</nameOfIssuer></infoTable";
+        let _ = parse_13f_xml_positions(truncated_eof, 1.0);
+    }
+
+    #[test]
+    fn test_pad_cik_and_decode_xml_entities() {
+        assert_eq!(pad_cik("1067983"), "0001067983");
+        assert_eq!(pad_cik("CIK 0000320193"), "0000320193");
+        assert_eq!(
+            decode_xml_entities("S&amp;P &apos;500&apos; &lt;Index&gt; &quot;ETF&quot;"),
+            "S&P '500' <Index> \"ETF\""
+        );
     }
 }

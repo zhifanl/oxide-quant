@@ -1320,6 +1320,7 @@ function decodeXmlEntities(str: string): string {
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
     .replace(/&#39;/g, "'");
 }
 
@@ -1331,7 +1332,11 @@ function extractXmlTag(block: string, tagName: string, lowerBlock?: string): str
 
   while (searchFrom < hay.length) {
     const idx = hay.indexOf(tLow, searchFrom);
-    if (idx <= 0) return "";
+    if (idx < 0) return "";
+    if (idx === 0) {
+      searchFrom = tLen;
+      continue;
+    }
     const prev = hay[idx - 1];
     const next = hay[idx + tLen] || "";
     if ((prev === "<" || prev === ":") && isXmlBoundaryChar(next)) {
@@ -1391,7 +1396,11 @@ function parse13fXmlTable(xmlText: string, valueMultiplier = 1) {
   let cursor = 0;
   while (cursor < lowerXml.length) {
     const idx = lowerXml.indexOf("infotable", cursor);
-    if (idx <= 0) break;
+    if (idx < 0) break;
+    if (idx === 0) {
+      cursor = 9;
+      continue;
+    }
     const prev = lowerXml[idx - 1];
     const next = lowerXml[idx + 9] || "";
     if ((prev !== "<" && prev !== ":") || !isXmlBoundaryChar(next)) {
@@ -1422,7 +1431,7 @@ function parse13fXmlTable(xmlText: string, valueMultiplier = 1) {
         if (slashPos > bodyStart && cIdx - slashPos <= 24) {
           blockEnd = slashPos;
           const gt = xmlText.indexOf(">", cIdx + 9);
-          afterClose = gt > 0 ? gt + 1 : cIdx + 10;
+          afterClose = gt >= 0 ? gt + 1 : xmlText.length;
           break;
         }
       }
@@ -1437,9 +1446,10 @@ function parse13fXmlTable(xmlText: string, valueMultiplier = 1) {
     const issuer = decodeXmlEntities(extractXmlTag(block, "nameOfIssuer", lowerBlock));
     const cusip = extractXmlTag(block, "cusip", lowerBlock);
     const titleOfClass = decodeXmlEntities(extractXmlTag(block, "titleOfClass", lowerBlock));
-    const rawVal = Number(extractXmlTag(block, "value", lowerBlock) || "0");
-    const val = Number.isFinite(rawVal) ? rawVal * valueMultiplier : 0;
-    const shrs = Number(extractXmlTag(block, "sshPrnamt", lowerBlock) || "0");
+    const rawVal = Number(extractXmlTag(block, "value", lowerBlock).replace(/,/g, "") || "0");
+    const val = Number.isFinite(rawVal) && rawVal >= 0 ? rawVal * valueMultiplier : 0;
+    const rawShrs = Number(extractXmlTag(block, "sshPrnamt", lowerBlock).replace(/,/g, "") || "0");
+    const shrs = Number.isFinite(rawShrs) && rawShrs >= 0 ? rawShrs : 0;
     const putCall = extractXmlTag(block, "putCall", lowerBlock).toUpperCase();
 
     if (putCall.includes("CALL") || putCall.includes("PUT")) {
@@ -1718,7 +1728,9 @@ async function fetchLiveInstitution13F(
   let fpeWeighted = 0;
   let fpeWeight = 0;
   let gmWeighted = 0;
+  let gmWeight = 0;
   let nmWeighted = 0;
+  let nmWeight = 0;
   let betaWeighted = 0;
   let betaWeight = 0;
 
@@ -1743,8 +1755,14 @@ async function fetchLiveInstitution13F(
       fpeWeighted += fpe * w;
       fpeWeight += w;
     }
-    if (gm != null) gmWeighted += gm * w;
-    if (nm != null) nmWeighted += nm * w;
+    if (gm != null) {
+      gmWeighted += gm * w;
+      gmWeight += w;
+    }
+    if (nm != null) {
+      nmWeighted += nm * w;
+      nmWeight += w;
+    }
     if (beta != null) {
       betaWeighted += beta * w;
       betaWeight += w;
@@ -1862,8 +1880,8 @@ async function fetchLiveInstitution13F(
     empirical_factor_profile: {
       weighted_roe_pct: wSum > 0 ? Number((roeWeighted / wSum).toFixed(1)) : null,
       weighted_forward_pe: fpeWeight > 0 ? Number((fpeWeighted / fpeWeight).toFixed(1)) : null,
-      weighted_gross_margin_pct: wSum > 0 ? Number((gmWeighted / wSum).toFixed(1)) : null,
-      weighted_net_margin_pct: wSum > 0 ? Number((nmWeighted / wSum).toFixed(1)) : null,
+      weighted_gross_margin_pct: gmWeight > 0 ? Number((gmWeighted / gmWeight).toFixed(1)) : null,
+      weighted_net_margin_pct: nmWeight > 0 ? Number((nmWeighted / nmWeight).toFixed(1)) : null,
       weighted_beta: betaWeight > 0 ? Number((betaWeighted / betaWeight).toFixed(2)) : null,
     },
     holdings: enrichedHoldings,

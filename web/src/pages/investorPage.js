@@ -1,3 +1,4 @@
+import { buildRouteHref } from "../router.js";
 import { attachRubberBandDragZoom, attachTwoFingerPinchZoom } from "../charts/gestures.js";
 import {
   computeHistoricalValuationBands,
@@ -780,7 +781,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                 <h2 class="card-title">10 Quantitative Factor Disciplines on <span id="inv-guru-sym">—</span></h2>
                 <span class="card-subtitle">Evaluated across 10 pure mathematical factor frameworks</span>
               </div>
-              <a href="/institutions" class="btn-tonal compact" data-route="institutions">Open Live SEC 13F &amp; Factor Hub</a>
+              <a href="${buildRouteHref("institutions")}" class="btn-tonal compact" data-route="institutions">Open Live SEC 13F &amp; Factor Hub</a>
             </div>
             <div class="guru-mini-grid" id="inv-guru-mini-grid"></div>
           </div>
@@ -1995,6 +1996,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         target_margin_of_safety_pct: mos,
       });
       activeDcfReport = rep;
+      if (!$("dcf-kpi-fair")) return;
 
       $("dcf-kpi-fair").textContent = fmtPrice(rep.fair_value_per_share);
       $("dcf-kpi-fair").className = `kpi-value ${rep.upside_downside_pct >= 0 ? "positive" : "negative"}`;

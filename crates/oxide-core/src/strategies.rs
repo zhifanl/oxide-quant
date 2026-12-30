@@ -97,7 +97,7 @@ pub fn evaluate_signal(
     risk: &ExecutionRiskConfig,
     open_pos: Option<&OpenPosition>,
 ) -> SignalAction {
-    if idx < 3 || idx >= candles.len() {
+    if idx < 3 || idx >= candles.len() || idx >= indicators.len() {
         return SignalAction::Hold;
     }
     if indicators[idx].atr.is_none() {

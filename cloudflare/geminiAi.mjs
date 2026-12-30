@@ -35,8 +35,13 @@ function parseGeminiVersionScore(modelId) {
 export async function discoverLiveGeminiModels(apiKey) {
   const cleanKey = String(apiKey || "").trim();
   if (!cleanKey) return [];
+  const keySig = `${cleanKey.slice(0, 8)}:${cleanKey.slice(-4)}:${cleanKey.length}`;
 
-  if (cachedModelsBox && Date.now() - cachedModelsBox.ts < MODEL_CACHE_TTL_MS) {
+  if (
+    cachedModelsBox &&
+    cachedModelsBox.keySig === keySig &&
+    Date.now() - cachedModelsBox.ts < MODEL_CACHE_TTL_MS
+  ) {
     return cachedModelsBox.models;
   }
 
@@ -74,7 +79,7 @@ export async function discoverLiveGeminiModels(apiKey) {
   discovered.sort((a, b) => b.score - a.score);
   const cleanModels = discovered.slice(0, 12).map(({ score: _s, ...rest }) => rest);
   if (cleanModels.length > 0) {
-    cachedModelsBox = { ts: Date.now(), models: cleanModels };
+    cachedModelsBox = { keySig, ts: Date.now(), models: cleanModels };
   }
   return cleanModels;
 }

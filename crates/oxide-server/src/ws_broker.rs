@@ -20,6 +20,7 @@ use std::sync::Arc;
 #[derive(Debug, Default, Deserialize)]
 pub struct DeskQuery {
     pub desk: Option<String>,
+    pub symbol: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -193,7 +194,10 @@ pub async fn api_live_status(
     headers: HeaderMap,
 ) -> Json<EnrichedBotSnapshot> {
     let desk_id = extract_desk_id(&query, &headers, None);
-    let desk = state.desks.get_or_create(Some(&desk_id)).await;
+    let desk = state
+        .desks
+        .get_or_create_with_symbol(Some(&desk_id), query.symbol.as_deref())
+        .await;
     Json(desk.enriched_snapshot().await)
 }
 
@@ -204,7 +208,11 @@ pub async fn api_live_control(
     Json(req): Json<LiveControlRequest>,
 ) -> Json<EnrichedBotSnapshot> {
     let desk_id = extract_desk_id(&query, &headers, req.desk_id.as_deref());
-    let desk = state.desks.get_or_create(Some(&desk_id)).await;
+    let init_sym = req.symbol.as_deref().or(query.symbol.as_deref());
+    let desk = state
+        .desks
+        .get_or_create_with_symbol(Some(&desk_id), init_sym)
+        .await;
     Json(apply_desk_control(&state, &desk, req).await)
 }
 
@@ -215,10 +223,11 @@ pub async fn api_live_ws(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let desk_id = extract_desk_id(&query, &headers, None);
+    let init_symbol = query.symbol.clone();
     ws.protocols(["oxide-auth"])
         .max_message_size(64 * 1024)
         .max_frame_size(64 * 1024)
-        .on_upgrade(move |socket| handle_desk_socket(socket, state, desk_id))
+        .on_upgrade(move |socket| handle_desk_socket(socket, state, desk_id, init_symbol))
 }
 
 struct WsConnectionGuard {
@@ -247,8 +256,16 @@ impl Drop for WsConnectionGuard {
     }
 }
 
-async fn handle_desk_socket(mut socket: WebSocket, state: AppState, desk_id: String) {
-    let desk = state.desks.get_or_create(Some(&desk_id)).await;
+async fn handle_desk_socket(
+    mut socket: WebSocket,
+    state: AppState,
+    desk_id: String,
+    initial_symbol: Option<String>,
+) {
+    let desk = state
+        .desks
+        .get_or_create_with_symbol(Some(&desk_id), initial_symbol.as_deref())
+        .await;
     let _ws_guard = WsConnectionGuard::new(Arc::clone(&desk), state.clone());
 
     let mut rx = desk.tx.subscribe();

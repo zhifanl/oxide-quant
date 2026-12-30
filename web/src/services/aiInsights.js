@@ -8,8 +8,8 @@
  * - Verifies every returned numeric citation against the live Rust/SEC JSON telemetry.
  */
 import { ASSET_PREFIX, notifyStore, state } from "../store.js";
-import { fmtCompactUsd, fmtPct, fmtPrice } from "../utils/format.js";
-import { translatePhrase } from "../utils/i18n.js";
+import { fmtCompactUsd, fmtPct, fmtPrice, showToast } from "../utils/format.js";
+import { getLang, translatePhrase } from "../utils/i18n.js";
 
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 const AI_KEY_STORAGE = "oxide_free_ai_key_v1";
@@ -996,33 +996,38 @@ export async function generateGroundedAiInsight({
     }
   }
 
-  // Path B: Server-side Edge-cached Gemini gateway
-  try {
-    const resp = await fetch(`${ASSET_PREFIX}api/ai/insight`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        scope,
-        lang,
-        question,
-        model: modelPref === "auto" ? "" : modelPref,
-        context,
-      }),
-    });
-    if (resp.ok) {
-      const parsed = await resp.json();
-      const citations = groundAndVerifyCitations(parsed, facts, contextStr);
-      const out = {
-        ...parsed,
-        source_mode: "gemini_live",
-        citations,
-        verified_citations_count: citations.length,
-        total_citations_count: citations.length,
-      };
-      insightMemo.set(memoKey, out);
-      return out;
-    }
-  } catch (_) {}
+  // Path B: Server-side Edge-cached Gemini gateway (only when backed by live server/edge)
+  if (state.runtimeMode === "server") {
+    try {
+      const resp = await fetch(`${ASSET_PREFIX}api/ai/insight`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          scope,
+          lang,
+          question,
+          model: modelPref === "auto" ? "" : modelPref,
+          context,
+        }),
+      });
+      if (resp.status === 429) {
+        const retrySec = Number(resp.headers.get("Retry-After") || 30);
+        showToast(`AI Co-Analyst rate limit reached — cooling down (${retrySec}s). Showing live quant synthesis.`);
+      } else if (resp.ok) {
+        const parsed = await resp.json();
+        const citations = groundAndVerifyCitations(parsed, facts, contextStr);
+        const out = {
+          ...parsed,
+          source_mode: "gemini_live",
+          citations,
+          verified_citations_count: citations.length,
+          total_citations_count: citations.length,
+        };
+        insightMemo.set(memoKey, out);
+        return out;
+      }
+    } catch (_) {}
+  }
 
   const det = synthesizeDeterministicBrief(scope, rawData, question, facts);
   insightMemo.set(memoKey, det);
@@ -1190,6 +1195,7 @@ export async function translateScreenerNaturalLanguage(rawQuery) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           scope: "screener_nl",
+          lang: getLang(),
           question: q,
           context: {},
         }),

@@ -148,12 +148,14 @@ export function parseCsvMatrix(rawText) {
   return rows;
 }
 
-function cleanNum(raw) {
+export function cleanNum(raw) {
   if (raw == null) return NaN;
   const s = String(raw).trim();
   if (!s || s === "--" || s === "N/A") return NaN;
-  const negParen = s.startsWith("(") && s.endsWith(")");
-  const stripped = s.replace(/[$,\s()CADUSD]/gi, "");
+  const noCurrency = s.replace(/\b(?:CAD|USD|EUR|GBP|CHF|JPY|AUD|HKD)\b/gi, "").trim();
+  const negParen = noCurrency.startsWith("(") && noCurrency.endsWith(")");
+  const stripped = noCurrency.replace(/[$,\s()]/g, "");
+  if (!stripped) return NaN;
   const n = Number(stripped);
   if (!Number.isFinite(n)) return NaN;
   return negParen ? -Math.abs(n) : n;
@@ -231,15 +233,23 @@ function normalizeSymbol(rawSym, broker = "", currency = "USD", exchangeHint = "
   return sym.replace(/[^A-Z0-9.\-]/g, "").slice(0, 20);
 }
 
-function mapActionToSide(rawAction, rawDescription = "") {
-  const txt = `${rawAction || ""} ${rawDescription || ""}`.toUpperCase();
+function classifySideText(txt) {
+  if (!txt) return "";
   if (/\b(DRIP|REINVEST|DIVIDEND REINVEST)\b/.test(txt)) return "drip";
   if (/\b(DIV|DIVIDEND|CDIV|DIST|DISTRIBUTION)\b/.test(txt) && !/\b(BUY|SELL|BOUGHT|SOLD)\b/.test(txt)) {
     return "dividend";
   }
-  if (/\b(SELL|SOLD|SLD|SELL TO CLOSE|YOU SOLD)\b/.test(txt)) return "sell";
-  if (/\b(BUY|BOUGHT|BOT|BUY TO OPEN|YOU BOUGHT|CONVERT|PURCHASE)\b/.test(txt)) return "buy";
+  if (/\b(SELL|SOLD|SLD|STC|STO|SELL TO CLOSE|SELL TO OPEN|YOU SOLD)\b/.test(txt)) return "sell";
+  if (/\b(BUY|BOUGHT|BOT|BTO|BTC|BUY TO OPEN|BUY TO CLOSE|YOU BOUGHT|CONVERT|PURCHASE)\b/.test(txt)) {
+    return "buy";
+  }
   return "";
+}
+
+export function mapActionToSide(rawAction, rawDescription = "") {
+  const fromAction = classifySideText(String(rawAction || "").toUpperCase());
+  if (fromAction) return fromAction;
+  return classifySideText(String(rawDescription || "").toUpperCase());
 }
 
 function extractWealthsimpleFromDescription(desc) {
@@ -255,7 +265,7 @@ function extractWealthsimpleFromDescription(desc) {
   };
 }
 
-function findHeaderRow(matrix) {
+export function findHeaderRow(matrix) {
   // Check for IBKR multi-section Activity Statement first
   const isIbkrMulti = matrix.some(
     (r) =>
@@ -270,34 +280,39 @@ function findHeaderRow(matrix) {
     const joined = lower.join("|");
     if (lower.length < 4) continue;
 
-    // Wealthsimple
+    // Specific high-signal broker signatures first
+    if (joined.includes("fees & comm")) {
+      return { format: "Charles Schwab", headerIndex: idx };
+    }
+    if (
+      (joined.includes("spot price at transaction") || joined.includes("price at transaction")) &&
+      (joined.includes("quantity transacted") || joined.includes("asset"))
+    ) {
+      return { format: "Coinbase", headerIndex: idx };
+    }
+    if (joined.includes("run date") && (joined.includes("commission") || joined.includes("action"))) {
+      return { format: "Fidelity", headerIndex: idx };
+    }
+    if (joined.includes("trans code") && joined.includes("instrument")) {
+      return { format: "Robinhood", headerIndex: idx };
+    }
+    if (joined.includes("account #") && joined.includes("net amount")) {
+      return { format: "Questrade", headerIndex: idx };
+    }
+    if (joined.includes("filled time") && joined.includes("avg price")) {
+      return { format: "Webull", headerIndex: idx };
+    }
+    if (joined.includes("ibcommission") || joined.includes("tradeprice")) {
+      return { format: "Interactive Brokers", headerIndex: idx };
+    }
+
+    // Wealthsimple & standard transaction tables
     if (
       (joined.includes("transaction") || joined.includes("type")) &&
       (joined.includes("account") || joined.includes("description") || joined.includes("symbol")) &&
       (joined.includes("date") || joined.includes("transaction_date")) &&
       (joined.includes("amount") || joined.includes("quantity") || joined.includes("balance"))
     ) {
-      if (joined.includes("run date") && joined.includes("commission")) {
-        return { format: "Fidelity", headerIndex: idx };
-      }
-      if (joined.includes("fees & comm") || (joined.includes("action") && joined.includes("fees & comm"))) {
-        return { format: "Charles Schwab", headerIndex: idx };
-      }
-      if (joined.includes("trans code") && joined.includes("instrument")) {
-        return { format: "Robinhood", headerIndex: idx };
-      }
-      if (joined.includes("account #") && joined.includes("net amount")) {
-        return { format: "Questrade", headerIndex: idx };
-      }
-      if (joined.includes("spot price at transaction") && joined.includes("quantity transacted")) {
-        return { format: "Coinbase", headerIndex: idx };
-      }
-      if (joined.includes("filled time") && joined.includes("avg price")) {
-        return { format: "Webull", headerIndex: idx };
-      }
-      if (joined.includes("ibcommission") || joined.includes("tradeprice")) {
-        return { format: "Interactive Brokers", headerIndex: idx };
-      }
       if (
         joined.includes("transaction_date") ||
         (joined.includes("transaction") && joined.includes("description") && joined.includes("balance")) ||
@@ -308,22 +323,6 @@ function findHeaderRow(matrix) {
       return { format: "Generic CSV", headerIndex: idx };
     }
 
-    // Specific broker signatures with fewer shared words
-    if (joined.includes("spot price at transaction") && joined.includes("asset")) {
-      return { format: "Coinbase", headerIndex: idx };
-    }
-    if (joined.includes("filled time") && joined.includes("avg price") && joined.includes("symbol")) {
-      return { format: "Webull", headerIndex: idx };
-    }
-    if (joined.includes("activity date") && joined.includes("instrument") && joined.includes("trans code")) {
-      return { format: "Robinhood", headerIndex: idx };
-    }
-    if (joined.includes("run date") && joined.includes("action") && joined.includes("symbol")) {
-      return { format: "Fidelity", headerIndex: idx };
-    }
-    if (joined.includes("tradeprice") && joined.includes("symbol")) {
-      return { format: "Interactive Brokers", headerIndex: idx };
-    }
     if (
       (joined.includes("symbol") || joined.includes("ticker")) &&
       (joined.includes("date") || joined.includes("time")) &&
@@ -472,16 +471,28 @@ export async function parseBrokerageCsv(rawCsvText, options = {}) {
     );
     const iDesc = colIndex("description", "notes", "name", "memo");
     const iQty = colIndex("quantity transacted", "quantity", "shares", "filled", "qty", "units");
-    const iPrice = colIndex(
-      "spot price at transaction",
-      "avg price",
-      "unit_price",
-      "unit price",
-      "tradeprice",
-      "t. price",
-      "price ($)",
-      "price"
-    );
+    const iPrice = (() => {
+      const priceAliases = [
+        "spot price at transaction",
+        "price at transaction",
+        "avg price",
+        "unit_price",
+        "unit price",
+        "tradeprice",
+        "t. price",
+        "price ($)",
+        "price",
+      ];
+      for (const a of priceAliases) {
+        const exact = header.indexOf(a);
+        if (exact >= 0) return exact;
+      }
+      for (const a of priceAliases) {
+        const partial = header.findIndex((h) => h.includes(a) && !h.includes("currency"));
+        if (partial >= 0) return partial;
+      }
+      return -1;
+    })();
     const iAmount = colIndex(
       "net amount",
       "total (inclusive of fees",
@@ -500,7 +511,7 @@ export async function parseBrokerageCsv(rawCsvText, options = {}) {
       "fee"
     );
     const iAcct = colIndex("account", "account #", "account type", "account_label");
-    const iCurr = colIndex("currency", "currencyprimary", "spot price currency");
+    const iCurr = colIndex("currency", "currencyprimary", "spot price currency", "price currency");
     const iExch = colIndex("exchange", "market");
     const iStatus = colIndex("status");
 
@@ -630,7 +641,10 @@ export async function parseBrokerageCsv(rawCsvText, options = {}) {
 
   return {
     detectedBroker: broker,
-    totalParsedRows: matrix.length - 1,
+    totalParsedRows:
+      detected.headerIndex >= 0
+        ? Math.max(0, matrix.length - detected.headerIndex - 1)
+        : rawFills.length + skippedRows,
     skippedRows,
     fills: normalizedFills,
   };

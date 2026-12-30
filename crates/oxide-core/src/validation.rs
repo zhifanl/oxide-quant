@@ -16,7 +16,7 @@ use crate::types::{
 };
 use crate::valuation::{compute_dcf_and_reverse_dcf, DcfRequest};
 
-/// Run all 16 industry-standard quantitative engine validation audits:
+/// Run all 20 industry-standard quantitative engine validation audits:
 /// 1. Strict Causality / Zero Look-Ahead Invariant (truncation vs future shock mutation)
 /// 2. T+1 Next-Bar Open Execution Timing Audit (`entry_time > signal_time` on 100% of trades)
 /// 3. Double-Entry Capital Conservation Invariant (`equity == initial + sum(net_pnl) + unrealized`)
@@ -33,6 +33,10 @@ use crate::valuation::{compute_dcf_and_reverse_dcf, DcfRequest};
 /// 14. Compound Treasury Cash-Sweep Conservation (`initial + sum(net_pnl) + cash_interest == final_equity` at `Rf = 3.5%`)
 /// 15. Ledoit-Wolf Shrunk Covariance, HRP & MCTR Risk-Budget Simplex Conservation
 /// 16. Purged Walk-Forward Zero-OOS-Trade Cash-Sweep Guard (`0` OOS trades -> `LOW_SAMPLE`, never `CONSISTENT`)
+/// 17. Reverse-DCF Implied CAGR Round-Trip & WACC Monotonicity
+/// 18. Long/Short Direction Mode Capital Conservation
+/// 19. FIFO & Canadian ACB Lot Cost-Basis Conservation
+/// 20. Behavioral Trading Psychology Bias Monotonicity
 pub fn run_engine_validation_suite() -> EngineValidationReport {
     let checks = vec![
         check_strict_causality(),

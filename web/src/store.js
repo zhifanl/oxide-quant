@@ -3,9 +3,23 @@ export const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_TKJzWZz4-zj-gJlORJLEcA_n
 export const LIVE_INTEL_URL = `${SUPABASE_URL}/functions/v1/live-intel`;
 export const CLOUDFLARE_EDGE_API_BASE = "https://oxide-quant.zhifanli2000.workers.dev";
 
+const HAS_WINDOW = typeof window !== "undefined";
+const HAS_STORAGE = typeof localStorage !== "undefined";
+
+function safeGetStorage(key, fallback = null) {
+  if (!HAS_STORAGE) return fallback;
+  try {
+    const val = localStorage.getItem(key);
+    return val != null ? val : fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
 export const IS_GH_PAGES =
-  window.location.pathname === "/oxide-quant" ||
-  window.location.pathname.startsWith("/oxide-quant/");
+  HAS_WINDOW &&
+  (window.location.pathname === "/oxide-quant" ||
+    window.location.pathname.startsWith("/oxide-quant/"));
 export const APP_BASE = IS_GH_PAGES ? "/oxide-quant" : "";
 export const ASSET_PREFIX = IS_GH_PAGES ? "/oxide-quant/" : "/";
 
@@ -65,6 +79,7 @@ export const ALLOC_LABELS = {
 };
 
 export function loadJsonStorage(key, fallback) {
+  if (!HAS_STORAGE) return fallback;
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return fallback;
@@ -76,19 +91,22 @@ export function loadJsonStorage(key, fallback) {
 }
 
 export function saveJsonStorage(key, value) {
+  if (!HAS_STORAGE) return;
   try {
     localStorage.setItem(key, JSON.stringify(value));
   } catch (_) {}
 }
 
 // Purge legacy hardcoded v3 keys if present
-try {
-  localStorage.removeItem("oxide_watchlist_v3");
-  localStorage.removeItem("oxide_named_watchlists_v3");
-} catch (_) {}
+if (HAS_STORAGE) {
+  try {
+    localStorage.removeItem("oxide_watchlist_v3");
+    localStorage.removeItem("oxide_named_watchlists_v3");
+  } catch (_) {}
+}
 
 const savedWatchlist = loadJsonStorage("oxide_watchlist_v4_live", []);
-const savedExpMode = localStorage.getItem("oxide_exp_mode_v4");
+const savedExpMode = safeGetStorage("oxide_exp_mode_v4");
 const savedPrefs = loadJsonStorage("oxide_prefs_v3", null);
 const rawSavedWatchlists = loadJsonStorage("oxide_named_watchlists_v4_live", []);
 const cleanSavedWatchlists = Array.isArray(rawSavedWatchlists)
@@ -98,6 +116,7 @@ const cleanSavedWatchlists = Array.isArray(rawSavedWatchlists)
 const EPHEMERAL_GUEST_DESK_ID = `desk_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
 
 function getOrCreateDeskId() {
+  if (!HAS_STORAGE) return EPHEMERAL_GUEST_DESK_ID;
   try {
     const existing = localStorage.getItem("oxide_broker_desk_v1");
     if (existing && /^desk_[a-zA-Z0-9_-]{16,64}$/.test(existing)) return existing;
@@ -114,8 +133,11 @@ export const state = {
   isCloudflareEdge: false,
   edgeColo: null,
   edgeCapabilities: null,
+  edgeRateLimits: null,
+  edgeCostGuard: null,
   turnstileSitekey: null,
   lastIntelCacheStatus: null,
+  lang: safeGetStorage("oxide_lang_v6", "en") === "zh" ? "zh" : "en",
 
   brokerDeskId: getOrCreateDeskId(),
   brokerWs: null,
@@ -147,20 +169,19 @@ export const state = {
   insiderFlowCache: new Map(),
   reverse13fCache: new Map(),
   quantLabExpanded:
-    localStorage.getItem("oxide_quant_lab_open_v6") === "1" || savedExpMode === "quant",
+    safeGetStorage("oxide_quant_lab_open_v6") === "1" || savedExpMode === "quant",
   investorActiveSubtab: "overview",
   portfolioActiveSubtab: "optimizer",
   portfolioBuilderExpanded: false,
   portfolioLots: loadJsonStorage("oxide_portfolio_lots_v6", []),
   syncedTrades: loadJsonStorage("oxide_synced_trades_v61", []),
   psychologyReport: null,
-  psychologyLotMethod: localStorage.getItem("oxide_psych_lot_method_v61") || "acb",
+  psychologyLotMethod: safeGetStorage("oxide_psych_lot_method_v61", "acb"),
   coachActiveSubtab: "overview",
   priceAlerts: loadJsonStorage("oxide_price_alerts_v6", []),
   investmentJournal: loadJsonStorage("oxide_investment_journal_v6", []),
   savedValuations: loadJsonStorage("oxide_saved_valuations_v6", []),
   triggeredAlerts: [],
-  alertWebhookUrl: localStorage.getItem("oxide_alert_webhook_v6") || "",
   tradeDirectionMode: savedPrefs?.trade_direction_mode || "long_only",
 
   // Live market universe & SEC 13F state
@@ -178,7 +199,6 @@ export const state = {
   trackedInstitutions: loadJsonStorage("oxide_tracked_13f_v4", []),
   selectedInstitutionCik: "",
   active13fReport: null,
-  loading13f: false,
 
   // Watchlist composer state
   stagedWatchlistSymbols: [],
@@ -209,7 +229,7 @@ export const state = {
   // Routing & Layout
   activeRoute: "home",
   railCollapsed: false,
-  theme: localStorage.getItem("oxide_theme_v3") || "dark",
+  theme: safeGetStorage("oxide_theme_v3", "dark"),
   colorblindSafe: Boolean(savedPrefs?.colorblind_safe),
   equityLogScale: false,
 
@@ -223,7 +243,7 @@ export const state = {
   seed: null,
   customCandles: null,
   customSource: null,
-  twelveDataKey: localStorage.getItem("oxide_td_api_key") || "",
+  twelveDataKey: safeGetStorage("oxide_td_api_key", ""),
   strategyId: savedPrefs?.default_strategy || "regime_ensemble",
   params: {
     fast_ema_period: 20,

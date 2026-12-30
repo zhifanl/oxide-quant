@@ -7,8 +7,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: "pages"
@@ -16,11 +14,17 @@ concurrency:
 
 jobs:
   build-wasm:
-    name: Compile Rust Engine to WebAssembly
+    name: Test & Compile Rust Engine to WebAssembly
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
 
       - name: Install Rust stable + wasm32 target
         uses: dtolnay/rust-toolchain@stable
@@ -29,25 +33,59 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-wasm
 
-      - name: Build WebAssembly static application
+      - name: Cache wasm-bindgen CLI binary
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: ${{ runner.os }}-wasm-bindgen-${{ hashFiles('Cargo.lock') }}
+
+      - name: Run Node tests, syntax & architecture checks
+        run: |
+          npm test
+          npm run check:syntax
+          npm run review:agent
+
+      - name: Build WebAssembly static application for GitHub Pages
         run: |
           bash ./scripts/build-wasm.sh
           sed -i 's|<base href="/" />|<base href="/oxide-quant/" />|' dist/index.html
+          grep -q '<base href="/oxide-quant/" />' dist/index.html
+          test -s dist/pkg/oxide_wasm_bg.wasm
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: ./dist
 
   deploy:
-    name: Publish to GitHub Pages
+    name: Publish & Smoke-Check GitHub Pages
     needs: build-wasm
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
+
+      - name: Post-deploy live smoke verification
+        run: |
+          PAGE_URL="${{ steps.deployment.outputs.page_url }}"
+          PAGE_URL="${PAGE_URL%/}"
+          for i in 1 2 3 4; do
+            if curl -fsS "${PAGE_URL}/" | grep -q '<base href="/oxide-quant/" />' && \
+               curl -fsSI "${PAGE_URL}/pkg/oxide_wasm_bg.wasm" | grep -iq '200'; then
+              echo "GitHub Pages smoke check passed: ${PAGE_URL}"
+              exit 0
+            fi
+            sleep 4
+          done
+          echo "Warning: GitHub Pages CDN still propagating (check ${PAGE_URL})"

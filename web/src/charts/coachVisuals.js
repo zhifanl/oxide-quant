@@ -1,4 +1,4 @@
-import { escapeHtml, fmtPct, fmtUsd, negHex, posHex } from "../utils/format.js";
+import { escapeHtml, fmtUsd, negHex, posHex } from "../utils/format.js";
 
 /**
  * Draws a high-DPI cumulative realized P&L curve across closed trades chronologically,

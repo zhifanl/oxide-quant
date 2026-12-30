@@ -685,7 +685,6 @@ const ZH_EXACT = new Map([
   ["Sector Peer Comparison —", "同行业对比 —"],
   ["10 Quantitative Factor Disciplines on", "10 大量化因子框架评分 —"],
   ["Recent Institutional 13F Filers Reporting", "近期 13F 报告中持有该标的的机构 —"],
-  ["Live SEC EDGAR Filings (", "SEC EDGAR 实时官方公告 ("],
   ["52W Low:", "52周低点:"],
   ["52W High:", "52周高点:"],
   ["Models are discovered dynamically from Google AI Studio", "模型实时发现自 Google AI Studio"],
@@ -736,7 +735,7 @@ const ZH_EXACT = new Map([
   ["Isolate which holding horizons, weekdays, tax accounts, and emotional states make or lose money", "精准拆解不同持仓周期、星期、账户类型与情绪状态下的真实盈利能力"],
   ["Hold Horizon", "持仓周期"],
   ["Day of Week", "星期分布"],
-  ["Account", "账户类型"],
+  ["By Account", "按账户"],
   ["Emotion Tag", "情绪标签"],
   ["By Symbol", "按标的"],
   ["By Broker", "按券商"],
@@ -1004,7 +1003,6 @@ const ZH_EXACT = new Map([
   ["Parallel Local Quant Worker", "本地并行量化引擎"],
   ["Scanning live securities...", "正在扫描实时标的..."],
   ["Overview", "总览"],
-  ["Valuation", "估值"],
   ["Technicals", "技术面"],
   ["All Columns", "全部列"],
   ["All Signals", "全部信号"],
@@ -1039,17 +1037,16 @@ const ZH_EXACT = new Map([
   ["LIVE SEC 13F-HR FILERS & PINNED INSTITUTIONS", "实时 SEC 13F-HR 机构与已收藏名单"],
   ["LIVE SEC EDGAR FILING", "SEC EDGAR 官方实时持仓报告"],
   ["Search any of 8,500+ SEC 13F managers, city, or 10-digit CIK...", "搜索全美 8,500+ 家 SEC 13F 机构名称、城市或 10 位 CIK 代码..."],
-  ["Reset", "重置"],
   ["Discovering live SEC EDGAR Form 13F-HR filers across institutional categories...", "正在从 SEC EDGAR 实时发现最新 13F-HR 机构名单..."],
   ["Select or search any institution above to parse its live Form 13F-HR XML", "点击或搜索上方任意机构，即时解析其最新 Form 13F-HR 官方持仓"],
   ["All QoQ", "全部变动"],
   ["New Buys", "新建仓"],
-  ["Added", "加仓"],
-  ["Trimmed", "减仓"],
-  ["Unchanged", "持股不变"],
+  ["Added", "增持"],
+  ["Trimmed", "减持"],
+  ["Unchanged", "持平"],
   ["NEW BUY", "新建仓"],
-  ["UNCHANGED", "未变动"],
-  ["100% SOLD OUT", "全部清仓"],
+  ["UNCHANGED", "持平"],
+  ["100% SOLD OUT", "已清仓"],
   ["Institutional Asset Manager", "大型资管机构"],
   ["13F-HR/A Amendment", "13F-HR/A 修订报告"],
   ["Hedge Fund / Alternative", "对冲基金 / 另类投资"],
@@ -1116,14 +1113,41 @@ const ZH_EXACT = new Map([
   ["QoQ New Buys", "季度新建仓"],
   ["Sold Out Exits", "季度已清仓"],
   ["Options Overlay", "期权持仓"],
-  ["All QoQ", "全部变动"],
-  ["New Buys", "新建仓"],
-  ["Added", "增持"],
-  ["Trimmed", "减持"],
-  ["Unchanged", "持平"],
-  ["NEW BUY", "新建仓"],
-  ["UNCHANGED", "持平"],
-  ["100% SOLD OUT", "已清仓"],
+
+  // Account, Workspace Guardrails, Saved Valuations & Alerts
+  ["Manage Alerts", "管理预警"],
+  ["Dismiss", "忽略"],
+  ["Pulse", "脉搏"],
+  ["Coach", "教练"],
+  ["More", "更多"],
+  ["All Research & Quant Hubs", "全部投研与量化模块"],
+  ["Runtime & Service Guardrails", "运行状态与免费额度护栏"],
+  ["Live API rate-limit tiers, edge cache budget, and $0.00 cost-cap status", "实时接口限流档位、缓存配额与零费用护栏状态"],
+  ["Read Tier", "读取限流"],
+  ["Compute Tier", "量化计算限流"],
+  ["Broker Tier", "模拟交易限流"],
+  ["AI Insights Tier", "AI 洞察限流"],
+  ["Free-Tier Hard Cap", "零费用硬上限"],
+  ["Active ($0.00 Target)", "已启用 ($0.00 目标)"],
+  ["Delete valuation", "删除估值快照"],
+  ["Connected Sign-In Methods & Security", "已绑定登录方式与账户安全"],
+  ["Manage linked 1-click social accounts, password login, and active sessions", "管理一键快捷登录账号、密码登录与活跃设备会话"],
+  ["Sign Out This Browser", "退出当前浏览器"],
+  ["Sign Out All Devices", "退出所有设备"],
+  ["Update Password", "更新密码"],
+  ["Re-check Status", "重新检查状态"],
+  ["Sync Now", "立即同步"],
+  ["Save Profile", "保存个人资料"],
+  ["Investor Profile & Risk Mandate", "投资者资料与风控偏好"],
+  ["Open Watchlists & Portfolios", "打开自选股与组合"],
+  ["Continue in Guest Mode", "以访客模式继续"],
+  ["Display Name", "显示名称"],
+  ["Default Startup Symbol", "默认启动标的"],
+  ["Default Capital (USD)", "默认初始资金 (USD)"],
+  ["Default Startup Hub Mode", "默认启动视图模式"],
+  ["Update Watchlist", "更新自选列表"],
+  ["Cancel Edit", "取消编辑"],
+  ["+ Top Matches", "+ 添加匹配结果"],
 
   ["DISCOVER / 12-SECTOR LIVE MARKET IDEAS", "市场发现 / 12 大板块实时机会雷达"],
   ["Live Multi-Asset & Cross-Sector Opportunity Radar", "多资产与跨行业实时投资机会雷达"],
@@ -1367,8 +1391,6 @@ const ZH_PATTERNS = [
   [/^(\d+) Upcoming$/, "$1 项近期日程"],
   [/^ALERT TRIGGERED \((\d+)\)$/, "已触发预警 ($1)"],
   [/^Inspect ([A-Z0-9.\-]+)$/, "查看 $1"],
-  [/^Manage Alerts$/, "管理预警"],
-  [/^Dismiss$/, "忽略"],
   [/^(\d+) trd$/, "$1 笔"],
   [/^WR (\d+)% · Top (.+)$/, "胜率 $1% · 领涨 $2"],
   // Sortable table headers with trailing arrows
@@ -1417,6 +1439,14 @@ export function translatePhrase(raw) {
 
   if (ZH_EXACT.has(core)) {
     return `${lead}${ZH_EXACT.get(core)}${trail}`;
+  }
+  // Support ALL-CAPS or mixed-case sortable headers ending in ↑ / ↓
+  if (/(↑|↓)$/.test(core)) {
+    const base = core.slice(0, -2).trim();
+    const arrow = core.slice(-1);
+    if (ZH_EXACT.has(base)) {
+      return `${lead}${ZH_EXACT.get(base)} ${arrow}${trail}`;
+    }
   }
   // Fast skip for pure tickers / numeric telemetry / symbols without lowercase prose
   if (!/[a-z]/.test(core) && !/^(HEALTHY|HIGH LEAK|WATCH|ALERT TRIGGERED|WR )/.test(core)) {

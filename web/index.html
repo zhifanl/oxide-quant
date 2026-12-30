@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=6.6.0" />
+  <link rel="stylesheet" href="./styles.css?v=6.7.0" />
   <script src="./vendor/lightweight-charts.standalone.production.js"></script>
   <script src="./vendor/supabase.min.js"></script>
 </head>
@@ -70,7 +70,7 @@
     <!-- Top Application Navigation (Unified One-Stop Hub + Toggleable Quant Lab) -->
     <header class="topbar">
       <div class="topbar-left">
-        <a href="/" class="brand" id="brand-home-link">
+        <a href="./" class="brand" id="brand-home-link">
           <div class="brand-mark">
             <img src="./assets/logo-128.png" srcset="./assets/logo-64.png 1x, ./assets/logo-128.png 2x" alt="OxideQuant Logo" class="brand-logo-img" width="34" height="34" />
           </div>
@@ -97,26 +97,26 @@
 
       <!-- Unified Task-Based Multi-Page Router Navigation (Never Hides Core Hubs) -->
       <nav class="primary-nav" id="primary-hub-nav" aria-label="Workspace Navigation">
-        <a href="/" class="nav-tab active" data-route="home" id="nav-link-home">Market Pulse</a>
-        <a href="/investor" class="nav-tab" data-route="investor" id="nav-link-investor">Research</a>
-        <a href="/portfolio" class="nav-tab" data-route="portfolio" id="nav-link-portfolio">Portfolio</a>
-        <a href="/coach" class="nav-tab" data-route="coach" id="nav-link-coach">Trade Coach</a>
-        <a href="/screener" class="nav-tab" data-route="screener" id="nav-link-screener">Screener</a>
-        <a href="/institutions" class="nav-tab" data-route="institutions" id="nav-link-masters">13F &amp; Factors</a>
-        <a href="/ideas" class="nav-tab" data-route="ideas" id="nav-link-ideas">Ideas</a>
-        <a href="/workspace" class="nav-tab" data-route="workspace" id="nav-link-workspace">
+        <a href="./" class="nav-tab active" data-route="home" id="nav-link-home">Market Pulse</a>
+        <a href="./investor" class="nav-tab" data-route="investor" id="nav-link-investor">Research</a>
+        <a href="./portfolio" class="nav-tab" data-route="portfolio" id="nav-link-portfolio">Portfolio</a>
+        <a href="./coach" class="nav-tab" data-route="coach" id="nav-link-coach">Trade Coach</a>
+        <a href="./screener" class="nav-tab" data-route="screener" id="nav-link-screener">Screener</a>
+        <a href="./institutions" class="nav-tab" data-route="institutions" id="nav-link-masters">13F &amp; Factors</a>
+        <a href="./ideas" class="nav-tab" data-route="ideas" id="nav-link-ideas">Ideas</a>
+        <a href="./workspace" class="nav-tab" data-route="workspace" id="nav-link-workspace">
           Workspace
           <span class="status-chip" id="nav-sync-pill">LOCAL</span>
         </a>
 
         <span class="nav-divider" id="nav-quant-divider" hidden></span>
-        <a href="/terminal" class="nav-tab" data-route="terminal" data-quant-tab="1" id="nav-link-terminal" hidden>Terminal</a>
-        <a href="/research" class="nav-tab" data-route="research" data-quant-tab="1" id="nav-link-research" hidden>Walk-Forward</a>
-        <a href="/broker" class="nav-tab" data-route="broker" data-quant-tab="1" id="nav-link-broker" hidden>
+        <a href="./terminal" class="nav-tab" data-route="terminal" data-quant-tab="1" id="nav-link-terminal" hidden>Terminal</a>
+        <a href="./research" class="nav-tab" data-route="research" data-quant-tab="1" id="nav-link-research" hidden>Walk-Forward</a>
+        <a href="./broker" class="nav-tab" data-route="broker" data-quant-tab="1" id="nav-link-broker" hidden>
           Paper Broker
           <span class="status-chip" id="nav-live-pill">IDLE</span>
         </a>
-        <a href="/audit" class="nav-tab" data-route="audit" data-quant-tab="1" id="nav-link-audit" hidden>
+        <a href="./audit" class="nav-tab" data-route="audit" data-quant-tab="1" id="nav-link-audit" hidden>
           Audit
           <span class="status-chip pass" id="nav-audit-pill">20/20</span>
         </a>
@@ -152,7 +152,7 @@
           <span>Docs</span>
         </button>
 
-        <a href="/auth" class="btn-tonal compact" id="btn-header-auth" data-route="auth">
+        <a href="./auth" class="btn-tonal compact" id="btn-header-auth" data-route="auth">
           <svg class="icon-14"><use href="#ic-user"></use></svg>
           <span id="header-auth-label">Sign In</span>
         </a>
@@ -186,6 +186,80 @@
         </div>
       </main>
     </div>
+
+    <!-- Mobile More Navigation Sheet (Anchored above bottom tab bar on mobile viewports) -->
+    <div class="mobile-sheet-backdrop" id="mobile-more-backdrop" hidden></div>
+    <div class="mobile-more-sheet" id="mobile-more-sheet" role="dialog" aria-label="More navigation hubs" hidden>
+      <div class="mobile-sheet-header">
+        <span class="mobile-sheet-title">All Research &amp; Quant Hubs</span>
+        <button type="button" class="icon-btn xs" id="btn-close-mobile-sheet" aria-label="Close navigation menu">
+          <svg class="icon-15"><use href="#ic-close"></use></svg>
+        </button>
+      </div>
+      <div class="mobile-sheet-grid">
+        <a href="./institutions" class="mobile-sheet-tile" data-route="institutions">
+          <svg class="icon-18"><use href="#ic-award"></use></svg>
+          <span>13F &amp; Factors</span>
+        </a>
+        <a href="./screener" class="mobile-sheet-tile" data-route="screener">
+          <svg class="icon-18"><use href="#ic-sliders"></use></svg>
+          <span>Screener</span>
+        </a>
+        <a href="./ideas" class="mobile-sheet-tile" data-route="ideas">
+          <svg class="icon-18"><use href="#ic-radar"></use></svg>
+          <span>Ideas</span>
+        </a>
+        <a href="./workspace" class="mobile-sheet-tile" data-route="workspace">
+          <svg class="icon-18"><use href="#ic-layers"></use></svg>
+          <span>Workspace</span>
+        </a>
+      </div>
+      <div class="mobile-sheet-quant-row">
+        <span class="mobile-sheet-sub">Pure Quant Lab</span>
+        <div class="mobile-sheet-grid mobile-sheet-grid-quant">
+          <a href="./terminal" class="mobile-sheet-tile compact" data-route="terminal">
+            <svg class="icon-16"><use href="#ic-terminal"></use></svg>
+            <span>Terminal</span>
+          </a>
+          <a href="./research" class="mobile-sheet-tile compact" data-route="research">
+            <svg class="icon-16"><use href="#ic-panels"></use></svg>
+            <span>Walk-Forward</span>
+          </a>
+          <a href="./broker" class="mobile-sheet-tile compact" data-route="broker">
+            <svg class="icon-16"><use href="#ic-play"></use></svg>
+            <span>Paper Broker</span>
+          </a>
+          <a href="./audit" class="mobile-sheet-tile compact" data-route="audit">
+            <svg class="icon-16"><use href="#ic-shield"></use></svg>
+            <span>Audit</span>
+          </a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Persistent Frosted-Glass Mobile Bottom Navigation Bar (Visible <= 768px) -->
+    <nav class="mobile-bottom-nav" id="mobile-bottom-nav" aria-label="Mobile Primary Navigation">
+      <a href="./" class="mb-nav-item active" data-route="home">
+        <svg class="icon-18"><use href="#ic-radar"></use></svg>
+        <span>Pulse</span>
+      </a>
+      <a href="./investor" class="mb-nav-item" data-route="investor">
+        <svg class="icon-18"><use href="#ic-search"></use></svg>
+        <span>Research</span>
+      </a>
+      <a href="./portfolio" class="mb-nav-item" data-route="portfolio">
+        <svg class="icon-18"><use href="#ic-pie"></use></svg>
+        <span>Portfolio</span>
+      </a>
+      <a href="./coach" class="mb-nav-item" data-route="coach">
+        <svg class="icon-18"><use href="#ic-compass"></use></svg>
+        <span>Coach</span>
+      </a>
+      <button type="button" class="mb-nav-item" id="btn-mobile-more-nav" aria-expanded="false" aria-controls="mobile-more-sheet">
+        <svg class="icon-18"><use href="#ic-layers"></use></svg>
+        <span>More</span>
+      </button>
+    </nav>
   </div>
 
   <!-- Invitation-Only Frosted Glass Access Gate -->
@@ -301,8 +375,8 @@
         <div class="modal-brand-head">
           <img src="./assets/logo-128.png" alt="OxideQuant Logo" class="modal-logo-img" width="42" height="42" />
           <div>
-            <h2>OxideQuant v6.4 — One-Stop Market Pulse, 20Y XBRL &amp; Valuation Bands, Wall St Targets, AI Trade Coach &amp; Quant Lab</h2>
-            <p class="card-subtitle">Morning Macro &amp; Yield Curve Pulse, 11-Sector Heatmap, 20-Year SEC XBRL Bar Charts &amp; P/E·P/S·P/FCF Valuation Bands, Wall Street Analyst Targets &amp; Quarterly Consensus EPS, Multi-Broker AI Trade Coach (Wealthsimple/IBKR/Questrade), Browser-WASM Web Worker Offload, and Bilingual EN/中文 UI.</p>
+            <h2>OxideQuant v6.7 — One-Stop Market Pulse, 20Y XBRL &amp; Valuation Bands, Wall St Targets, AI Trade Coach &amp; Quant Lab</h2>
+            <p class="card-subtitle">Morning Macro &amp; Yield Curve Pulse, 32-Sector Multi-Horizon Heatmap (1D–YTD), 48+ Superstar SEC 13F Funds, 20-Year XBRL Bar Charts &amp; P/E·P/S·P/FCF Valuation Bands, Wall Street Analyst Targets, Multi-Broker AI Trade Coach (Wealthsimple/IBKR/Questrade), Browser-WASM Web Worker Offload, and Bilingual EN/中文 UI.</p>
           </div>
         </div>
         <button type="button" class="icon-btn" id="btn-close-guide" aria-label="Close modal">
@@ -325,7 +399,7 @@
       <div class="guide-grid">
         <div class="guide-box">
           <h3>Modular ES-Module Architecture</h3>
-          <p>Each URL route (<code>/investor/:symbol</code>, <code>/institutions</code>, <code>/ideas</code>, <code>/screener</code>, <code>/portfolio</code>, <code>/terminal/:symbol</code>, <code>/research</code>, <code>/broker</code>, <code>/workspace</code>, <code>/audit</code>, <code>/auth</code>) lazy-loads and mounts its own dedicated page module into <code>#route-outlet</code> and cleanly unmounts charts and listeners on route transitions.</p>
+          <p>Each URL route (<code>/</code>, <code>/investor/:symbol</code>, <code>/portfolio</code>, <code>/coach</code>, <code>/screener</code>, <code>/institutions</code>, <code>/ideas</code>, <code>/workspace</code>, <code>/terminal/:symbol</code>, <code>/research</code>, <code>/broker</code>, <code>/audit</code>, <code>/auth</code>) lazy-loads and mounts its own dedicated page module into <code>#route-outlet</code> and cleanly unmounts charts and listeners on route transitions.</p>
         </div>
         <div class="guide-box">
           <h3>Live SEC EDGAR Form 13F-HR Holdings</h3>
@@ -343,6 +417,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=6.6.0"></script>
+  <script type="module" src="./src/main.js?v=6.7.0"></script>
 </body>
 </html>

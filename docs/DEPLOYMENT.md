@@ -10,10 +10,10 @@ This document is the version-controlled source of truth for **every function, Wo
 
 | Component | Cloud Identifier / Binding | Source Files in Repository | Purpose & Runtime Contract |
 | :--- | :--- | :--- | :--- |
-| **Edge Worker & API Router** | Worker `oxide-quant` (Account `b5f013e6fb597dfcb5d3c62cddde0073`, Subdomain `zhifanli2000`) | [`cloudflare.config.ts`](../cloudflare.config.ts), [`cloudflare/worker.mjs`](../cloudflare/worker.mjs), [`cloudflare/wasmEngine.mjs`](../cloudflare/wasmEngine.mjs) | Instantiates `oxide_wasm_bg.wasm` inside Cloudflare V8 isolates (`compatibility_date: "2026-12-29"`, `nodejs_compat`), serving `/api/health`, `/api/catalog`, `/api/validate`, `/api/intel`, `/api/investor/dossier`, `/api/backtest`, `/api/compare`, `/api/optimize`, `/api/screener`, `/api/portfolio`, `/api/disciplines/portfolio`, `/api/turnstile/verify`, and `/api/live/*`. |
+| **Edge Worker & API Router** | Worker `oxide-quant` (Account `b5f013e6fb597dfcb5d3c62cddde0073`, Subdomain `zhifanli2000`) | [`cloudflare.config.ts`](../cloudflare.config.ts), [`cloudflare/worker.mjs`](../cloudflare/worker.mjs), [`cloudflare/edgeSecurity.mjs`](../cloudflare/edgeSecurity.mjs), [`cloudflare/wasmEngine.mjs`](../cloudflare/wasmEngine.mjs) | Instantiates `oxide_wasm_bg.wasm` inside Cloudflare V8 isolates (`compatibility_date: "2026-12-29"`, `nodejs_compat`), serving `/api/health`, `/api/catalog`, `/api/validate`, `/api/market-pulse`, `/api/sector-trends`, `/api/intel`, `/api/investor/dossier`, `/api/backtest`, `/api/compare`, `/api/optimize`, `/api/screener`, `/api/portfolio`, `/api/disciplines/portfolio`, `/api/turnstile/verify`, `/api/invite/*`, and `/api/live/*` with tiered rate limits. |
 | **Workers Static Assets** | Binding `env.ASSETS` (`./dist`) | [`scripts/build-wasm.sh`](../scripts/build-wasm.sh), [`web/`](../web/) | Serves the modular ES-router SPA and browser WebAssembly bundle from 330+ edge PoPs with `not_found_handling = "single-page-application"`, `run_worker_first = ["/api/*"]`, and strict CSP/HSTS headers ([`web/_headers`](../web/_headers)). |
-| **24/7 SQLite Durable Object** | Binding `env.BROKER_DO` -> class `AutonomousBrokerDO` (`new_sqlite_classes` migration `v1`) | [`cloudflare/brokerDO.mjs`](../cloudflare/brokerDO.mjs), [`crates/oxide-core/src/broker.rs`](../crates/oxide-core/src/broker.rs) | Per-desk stateful forward paper broker (`desk_meta`, `desk_candles`, `desk_ledger`, `desk_trades` SQLite tables) with `setAlarm()` autonomous ticks and **WebSocket Hibernation** (`/api/live/ws?desk=<id>&symbol=<sym>`). |
-| **Cron Trigger Watchdog** | Schedule `*/5 * * * *` | [`cloudflare.config.ts`](../cloudflare.config.ts), [`cloudflare/worker.mjs`](../cloudflare/worker.mjs) (`scheduled()`) | Sweeps active running desk keys (`active_desk:v2:*`) every 5 minutes and calls `stub.ensureHeartbeat(deskId)` so autonomous 24/7 desks never stall across isolate upgrades. |
+| **24/7 SQLite Durable Object** | Binding `env.BROKER_DO` -> class `AutonomousBrokerDO` (`new_sqlite_classes` migration `v1`) | [`cloudflare/brokerDO.mjs`](../cloudflare/brokerDO.mjs), [`crates/oxide-core/src/broker.rs`](../crates/oxide-core/src/broker.rs) | Per-desk stateful forward paper broker (`desk_meta`, `desk_candles`, `desk_ledger`, `desk_trades` SQLite tables) with `setAlarm()` autonomous ticks (`>= 120s` unattended throttle, `12h` idle auto-pause) and **WebSocket Hibernation** (`/api/live/ws?desk=<id>&symbol=<sym>`). |
+| **Cron Trigger Watchdog** | Schedule `*/15 * * * *` | [`cloudflare.config.ts`](../cloudflare.config.ts), [`cloudflare/worker.mjs`](../cloudflare/worker.mjs) (`scheduled()`) | Sweeps active running desk keys (`active_desk:v2:*`) every 15 minutes (`<10%` of free daily KV list quota) and calls `stub.ensureHeartbeat(deskId)` so autonomous 24/7 desks never stall across isolate upgrades. |
 | **Workers KV Cache** | Binding `env.OXIDE_INTEL_KV` (Namespace ID `6f917098cb2a421f89d5d1b22f5d0425`) | [`cloudflare/marketData.mjs`](../cloudflare/marketData.mjs), [`cloudflare/secEdgar.mjs`](../cloudflare/secEdgar.mjs) | 2-tier cache (`caches.default` + KV) for SEC EDGAR rate-limit discipline: `universe:v6` (15m TTL), `13f:v2:<cik>:<limit>` (24h TTL), `13f_disc:v2:*` (30m TTL), `sec_tickers_compact:v2` (1h TTL), and `active_desk:v2:<deskId>`. |
 | **Cloudflare Turnstile Verification** | `env.TURNSTILE_SITEKEY` (plain text), `env.TURNSTILE_HOSTNAMES` (plain text), `env.TURNSTILE_SECRET` (`secret_text` binding — **never committed**) | [`cloudflare/worker.mjs`](../cloudflare/worker.mjs), [`crates/oxide-server/src/main.rs`](../crates/oxide-server/src/main.rs), [`web/src/pages/authPage.js`](../web/src/pages/authPage.js) | Server-side `POST /api/turnstile/verify` validating `challenges.cloudflare.com/turnstile/v0/siteverify` (`success === true`, `action === "auth_submit"`, and `hostname` in `TURNSTILE_HOSTNAMES`). `keep_bindings: ["secret_text"]` preserves `TURNSTILE_SECRET` across deployments. |
 
@@ -51,7 +51,7 @@ This document is the version-controlled source of truth for **every function, Wo
   2. In **Authentication -> User Signups** (or General Auth Settings), toggle **Allow manual linking** ON so signed-in users can link Google/GitHub from the `/auth` Profile Hub via `supabase.auth.linkIdentity()`.
   3. Under **Authentication -> Sign In / Providers -> GitHub** (create a free GitHub OAuth App at `https://github.com/settings/applications/new` with Homepage `https://oxide-quant.zhifanli2000.workers.dev` and Authorization callback URL `https://ocelzaeagahhwmreothi.supabase.co/auth/v1/callback`) and **Providers -> Google** (create a free Web OAuth Client at `https://console.cloud.google.com/apis/credentials` with Authorized JavaScript origin `https://oxide-quant.zhifanli2000.workers.dev` and Authorized redirect URI `https://ocelzaeagahhwmreothi.supabase.co/auth/v1/callback`), paste the Client ID + Secret and toggle **Enable**. Both `/auth` sign-in and Profile Hub `Connect` buttons activate live via `/auth/v1/settings` discovery without redeploying.
 - **`$0.00` Free-Tier Cost Protection**:
-  - **Cloudflare `Workers Free`**: 0 paid bindings (no R2, Queues, or Vectorize); Static Assets are unlimited; unattended Durable Object alarms throttle automatically to `>= 60s` when `0` WebSockets are open and auto-pause after `12 hours` idle; PR previews namespace desks as `preview_<branch>_*` and skip KV writes.
+  - **Cloudflare `Workers Free`**: 0 paid bindings (no R2, Queues, or Vectorize); Static Assets are unlimited; tiered per-IP rate limiting + `35/hr` KV write budget guard + live email billing alert policies (`>= $1` spend & Workers issues); unattended Durable Object alarms throttle automatically to `>= 120s` when `0` WebSockets are open and auto-pause after `12 hours` idle; PR previews namespace desks as `preview_<branch>_*` and skip KV writes.
   - **Supabase `Free` Plan**: Org `tvfnfvvuodswngsizarx` runs strictly on `tier_free` with hard free caps and zero overage billing.
   - **GitHub Free (Public Repo)**: Unlimited free GitHub Actions minutes on standard runners, free GitHub Pages, and `$0` deterministic PR auditing via [`.github/workflows/pr-review-agent.yml`](../.github/workflows/pr-review-agent.yml) ([`AGENTS.md`](../AGENTS.md)).
 - `ALLOWED_ORIGINS` (optional comma-separated list): Extends the default CORS origin allowlist (`localhost`, `127.0.0.1`, `https://oxide-quant.zhifanli2000.workers.dev`, `https://zhifanl.github.io`, `*.zhifanli2000.workers.dev`) in `cloudflare/worker.mjs`.
@@ -76,7 +76,7 @@ This document is the version-controlled source of truth for **every function, Wo
 2. Export a scoped Cloudflare API Token (`Workers Scripts: Edit`, `Workers KV Storage: Edit`, `Account Settings: Read`) and deploy:
    ```bash
    export CLOUDFLARE_API_TOKEN="<your-scoped-cloudflare-token>"
-   # Production deploy (updates static assets, Worker modules, DO bindings, and */5 * * * * Cron)
+   # Production deploy (updates static assets, Worker modules, DO bindings, and */15 * * * * Cron)
    npm run deploy:cloudflare
 
    # Or deploy an isolated branch preview URL:
@@ -84,12 +84,12 @@ This document is the version-controlled source of truth for **every function, Wo
    ```
 3. *(One-Time Secret Setup)* Set or rotate the private Turnstile secret key without ever writing it to git:
    ```bash
-   npx cf workers secret put TURNSTILE_SECRET --name oxide-quant
+   npx wrangler secret put TURNSTILE_SECRET --name oxide-quant
    ```
 
 #### Option 2 — Automated Git CI/CD (Two Pre-Configured Paths)
 - **Cloudflare Native Workers Builds**: Connect `zhifanl/oxide-quant` under **Cloudflare Dashboard -> Workers & Pages -> `oxide-quant` -> Settings -> Build** (`Build command: npm run build:wasm`, `Deploy command: npm run deploy:cloudflare`, `Non-production branch command: npm run preview:cloudflare`).
-- **GitHub Actions** ([`.github/workflows/deploy-cloudflare.yml`](../.github/workflows/deploy-cloudflare.yml)): Add `CLOUDFLARE_API_TOKEN` under **GitHub Repository -> Settings -> Secrets and variables -> Actions**. Every push to `main` deploys production and runs a live `/api/health` + `12/12` `/api/validate` smoke check; every PR publishes a Preview URL.
+- **GitHub Actions** ([`.github/workflows/deploy-cloudflare.yml`](../.github/workflows/deploy-cloudflare.yml)): Add `CLOUDFLARE_API_TOKEN` under **GitHub Repository -> Settings -> Secrets and variables -> Actions**. Every push to `main` deploys production and runs a live `/api/health` + `20/20` `/api/validate` + `/api/market-pulse` smoke check.
 
 ---
 
@@ -125,7 +125,7 @@ Run these three read-only checks after any production deployment to confirm all 
 # 1. Cloudflare Edge Worker, KV, SQLite DO & Turnstile capability check
 curl -fsSL https://oxide-quant.zhifanli2000.workers.dev/api/health
 
-# 2. 12/12 Quantitative Invariant Suite inside Cloudflare V8 Rust-WASM
+# 2. 20/20 Quantitative Invariant Suite inside Cloudflare V8 Rust-WASM
 curl -fsSL https://oxide-quant.zhifanli2000.workers.dev/api/validate
 
 # 3. Supabase live-intel multi-cap universe & 4-cohort check

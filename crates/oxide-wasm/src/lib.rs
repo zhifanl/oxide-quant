@@ -210,10 +210,9 @@ pub fn wasm_generate_stress_candles_json(
     serde_json::to_string(&candles).unwrap_or_else(|_| "[]".to_string())
 }
 
-#[wasm_bindgen]
-pub fn wasm_run_backtest_json(request_json: &str) -> Result<String, JsValue> {
-    let req: WasmBacktestInput = serde_json::from_str(request_json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid backtest payload: {e}")))?;
+fn core_run_backtest_json(request_json: &str) -> Result<String, String> {
+    let req: WasmBacktestInput =
+        serde_json::from_str(request_json).map_err(|e| format!("Invalid backtest payload: {e}"))?;
 
     let result = run_backtest(
         &req.symbol,
@@ -224,13 +223,12 @@ pub fn wasm_run_backtest_json(request_json: &str) -> Result<String, JsValue> {
         &req.params,
         &req.risk,
     );
-    serde_json::to_string(&result).map_err(|e| JsValue::from_str(&e.to_string()))
+    serde_json::to_string(&result).map_err(|e| e.to_string())
 }
 
-#[wasm_bindgen]
-pub fn wasm_compare_strategies_json(request_json: &str) -> Result<String, JsValue> {
-    let req: WasmCompareInput = serde_json::from_str(request_json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid compare payload: {e}")))?;
+fn core_compare_strategies_json(request_json: &str) -> Result<String, String> {
+    let req: WasmCompareInput =
+        serde_json::from_str(request_json).map_err(|e| format!("Invalid compare payload: {e}"))?;
 
     let result = compare_all_strategies(
         &req.symbol,
@@ -240,13 +238,12 @@ pub fn wasm_compare_strategies_json(request_json: &str) -> Result<String, JsValu
         &req.params,
         &req.risk,
     );
-    serde_json::to_string(&result).map_err(|e| JsValue::from_str(&e.to_string()))
+    serde_json::to_string(&result).map_err(|e| e.to_string())
 }
 
-#[wasm_bindgen]
-pub fn wasm_optimize_strategy_json(request_json: &str) -> Result<String, JsValue> {
-    let req: WasmOptimizeInput = serde_json::from_str(request_json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid optimize payload: {e}")))?;
+fn core_optimize_strategy_json(request_json: &str) -> Result<String, String> {
+    let req: WasmOptimizeInput =
+        serde_json::from_str(request_json).map_err(|e| format!("Invalid optimize payload: {e}"))?;
 
     let report = run_walk_forward_optimization(
         &req.symbol,
@@ -257,13 +254,12 @@ pub fn wasm_optimize_strategy_json(request_json: &str) -> Result<String, JsValue
         req.objective,
         3,
     );
-    serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    serde_json::to_string(&report).map_err(|e| e.to_string())
 }
 
-#[wasm_bindgen]
-pub fn wasm_run_portfolio_json(request_json: &str) -> Result<String, JsValue> {
+fn core_run_portfolio_json(request_json: &str) -> Result<String, String> {
     let req: WasmPortfolioInput = serde_json::from_str(request_json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid portfolio payload: {e}")))?;
+        .map_err(|e| format!("Invalid portfolio payload: {e}"))?;
 
     let report = run_multi_asset_portfolio_with_options(
         &req.assets,
@@ -273,25 +269,22 @@ pub fn wasm_run_portfolio_json(request_json: &str) -> Result<String, JsValue> {
         req.strategy_id,
         &req.params,
         &req.risk,
-    )
-    .map_err(|e| JsValue::from_str(&e))?;
+    )?;
 
-    serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    serde_json::to_string(&report).map_err(|e| e.to_string())
 }
 
-#[wasm_bindgen]
-pub fn wasm_run_screener_json(request_json: &str) -> Result<String, JsValue> {
-    let req: WasmScreenerInput = serde_json::from_str(request_json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid screener payload: {e}")))?;
+fn core_run_screener_json(request_json: &str) -> Result<String, String> {
+    let req: WasmScreenerInput =
+        serde_json::from_str(request_json).map_err(|e| format!("Invalid screener payload: {e}"))?;
 
     let report = run_multi_factor_screener(&req.assets, req.strategy_id, &req.params, &req.risk);
-    serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    serde_json::to_string(&report).map_err(|e| e.to_string())
 }
 
-#[wasm_bindgen]
-pub fn wasm_build_investor_dossier_json(request_json: &str) -> Result<String, JsValue> {
-    let req: WasmDossierInput = serde_json::from_str(request_json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid dossier payload: {e}")))?;
+fn core_build_investor_dossier_json(request_json: &str) -> Result<String, String> {
+    let req: WasmDossierInput =
+        serde_json::from_str(request_json).map_err(|e| format!("Invalid dossier payload: {e}"))?;
     let src = if req.data_source.is_empty() {
         "Live Market Feed"
     } else {
@@ -304,13 +297,12 @@ pub fn wasm_build_investor_dossier_json(request_json: &str) -> Result<String, Js
         &req.fundamentals,
         &req.news,
     );
-    serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    serde_json::to_string(&report).map_err(|e| e.to_string())
 }
 
-#[wasm_bindgen]
-pub fn wasm_evaluate_portfolio_disciplines_json(request_json: &str) -> Result<String, JsValue> {
+fn core_evaluate_portfolio_disciplines_json(request_json: &str) -> Result<String, String> {
     let req: WasmPortfolioDisciplinesInput = serde_json::from_str(request_json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid portfolio disciplines payload: {e}")))?;
+        .map_err(|e| format!("Invalid portfolio disciplines payload: {e}"))?;
     let ctx = PortfolioFundamentalContext {
         weighted_forward_pe: req.weighted_forward_pe,
         weighted_roe_pct: req.weighted_roe_pct,
@@ -324,39 +316,90 @@ pub fn wasm_evaluate_portfolio_disciplines_json(request_json: &str) -> Result<St
         req.diversification_benefit_pct,
         &ctx,
     );
-    serde_json::to_string(&verdicts).map_err(|e| JsValue::from_str(&e.to_string()))
+    serde_json::to_string(&verdicts).map_err(|e| e.to_string())
+}
+
+fn core_compute_dcf_json(request_json: &str) -> Result<String, String> {
+    let req: DcfRequest =
+        serde_json::from_str(request_json).map_err(|e| format!("Invalid DCF payload: {e}"))?;
+    let report = compute_dcf_and_reverse_dcf(&req);
+    serde_json::to_string(&report).map_err(|e| e.to_string())
+}
+
+fn core_analyze_trading_psychology_json(request_json: &str) -> Result<String, String> {
+    let req: PsychologyAnalysisRequest = serde_json::from_str(request_json)
+        .map_err(|e| format!("Invalid psychology payload: {e}"))?;
+    let report = analyze_trading_psychology(&req);
+    serde_json::to_string(&report).map_err(|e| e.to_string())
+}
+
+fn core_compute_drip_json(request_json: &str) -> Result<String, String> {
+    let req: DripProjectionRequest =
+        serde_json::from_str(request_json).map_err(|e| format!("Invalid DRIP payload: {e}"))?;
+    let report = compute_drip_income_projection(&req);
+    serde_json::to_string(&report).map_err(|e| e.to_string())
+}
+
+fn core_run_comparator_json(request_json: &str) -> Result<String, String> {
+    let req: RelativeComparatorRequest = serde_json::from_str(request_json)
+        .map_err(|e| format!("Invalid comparator payload: {e}"))?;
+    let report = run_relative_comparator(&req)?;
+    serde_json::to_string(&report).map_err(|e| e.to_string())
+}
+
+#[wasm_bindgen]
+pub fn wasm_run_backtest_json(request_json: &str) -> Result<String, JsValue> {
+    core_run_backtest_json(request_json).map_err(|e| JsValue::from_str(&e))
+}
+
+#[wasm_bindgen]
+pub fn wasm_compare_strategies_json(request_json: &str) -> Result<String, JsValue> {
+    core_compare_strategies_json(request_json).map_err(|e| JsValue::from_str(&e))
+}
+
+#[wasm_bindgen]
+pub fn wasm_optimize_strategy_json(request_json: &str) -> Result<String, JsValue> {
+    core_optimize_strategy_json(request_json).map_err(|e| JsValue::from_str(&e))
+}
+
+#[wasm_bindgen]
+pub fn wasm_run_portfolio_json(request_json: &str) -> Result<String, JsValue> {
+    core_run_portfolio_json(request_json).map_err(|e| JsValue::from_str(&e))
+}
+
+#[wasm_bindgen]
+pub fn wasm_run_screener_json(request_json: &str) -> Result<String, JsValue> {
+    core_run_screener_json(request_json).map_err(|e| JsValue::from_str(&e))
+}
+
+#[wasm_bindgen]
+pub fn wasm_build_investor_dossier_json(request_json: &str) -> Result<String, JsValue> {
+    core_build_investor_dossier_json(request_json).map_err(|e| JsValue::from_str(&e))
+}
+
+#[wasm_bindgen]
+pub fn wasm_evaluate_portfolio_disciplines_json(request_json: &str) -> Result<String, JsValue> {
+    core_evaluate_portfolio_disciplines_json(request_json).map_err(|e| JsValue::from_str(&e))
 }
 
 #[wasm_bindgen]
 pub fn wasm_compute_dcf_json(request_json: &str) -> Result<String, JsValue> {
-    let req: DcfRequest = serde_json::from_str(request_json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid DCF payload: {e}")))?;
-    let report = compute_dcf_and_reverse_dcf(&req);
-    serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    core_compute_dcf_json(request_json).map_err(|e| JsValue::from_str(&e))
 }
 
 #[wasm_bindgen]
 pub fn wasm_analyze_trading_psychology_json(request_json: &str) -> Result<String, JsValue> {
-    let req: PsychologyAnalysisRequest = serde_json::from_str(request_json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid psychology payload: {e}")))?;
-    let report = analyze_trading_psychology(&req);
-    serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    core_analyze_trading_psychology_json(request_json).map_err(|e| JsValue::from_str(&e))
 }
 
 #[wasm_bindgen]
 pub fn wasm_compute_drip_json(request_json: &str) -> Result<String, JsValue> {
-    let req: DripProjectionRequest = serde_json::from_str(request_json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid DRIP payload: {e}")))?;
-    let report = compute_drip_income_projection(&req);
-    serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    core_compute_drip_json(request_json).map_err(|e| JsValue::from_str(&e))
 }
 
 #[wasm_bindgen]
 pub fn wasm_run_comparator_json(request_json: &str) -> Result<String, JsValue> {
-    let req: RelativeComparatorRequest = serde_json::from_str(request_json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid comparator payload: {e}")))?;
-    let report = run_relative_comparator(&req).map_err(|e| JsValue::from_str(&e))?;
-    serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    core_run_comparator_json(request_json).map_err(|e| JsValue::from_str(&e))
 }
 
 #[wasm_bindgen]
@@ -364,12 +407,10 @@ pub struct WasmPaperBroker {
     inner: PaperBroker,
 }
 
-#[wasm_bindgen]
 impl WasmPaperBroker {
-    #[wasm_bindgen(constructor)]
-    pub fn new(init_json: &str) -> Result<WasmPaperBroker, JsValue> {
-        let init: WasmBrokerInit = serde_json::from_str(init_json)
-            .map_err(|e| JsValue::from_str(&format!("Invalid broker init: {e}")))?;
+    fn from_init_json(init_json: &str) -> Result<WasmPaperBroker, String> {
+        let init: WasmBrokerInit =
+            serde_json::from_str(init_json).map_err(|e| format!("Invalid broker init: {e}"))?;
         let seed = init
             .seed
             .unwrap_or_else(|| default_seed_for(&init.symbol, &init.timeframe));
@@ -388,20 +429,24 @@ impl WasmPaperBroker {
         })
     }
 
-    pub fn reload_market(&mut self, init_json: &str) -> Result<String, JsValue> {
-        let init: WasmBrokerInit = serde_json::from_str(init_json)
-            .map_err(|e| JsValue::from_str(&format!("Invalid reload payload: {e}")))?;
+    fn reload_market_inner(&mut self, init_json: &str) -> Result<String, String> {
+        let init: WasmBrokerInit =
+            serde_json::from_str(init_json).map_err(|e| format!("Invalid reload payload: {e}"))?;
+        let seed = init
+            .seed
+            .unwrap_or_else(|| default_seed_for(&init.symbol, &init.timeframe));
         self.inner.strategy_id = init.strategy_id;
         self.inner.params = init.params;
         self.inner.risk = init.risk;
+        self.inner.set_seed(seed);
         self.inner
             .reload_market(init.symbol, init.timeframe, init.data_source, init.candles);
         Ok(self.snapshot_json())
     }
 
-    pub fn restore_cloud_state(&mut self, payload_json: &str) -> Result<String, JsValue> {
+    fn restore_cloud_state_inner(&mut self, payload_json: &str) -> Result<String, String> {
         let data: WasmBrokerCloudRestore = serde_json::from_str(payload_json)
-            .map_err(|e| JsValue::from_str(&format!("Invalid cloud state payload: {e}")))?;
+            .map_err(|e| format!("Invalid cloud state payload: {e}"))?;
         self.inner
             .restore_cloud_account(data.cash, data.open_position, data.trades);
         self.inner.restore_hibernation_metadata(
@@ -416,9 +461,9 @@ impl WasmPaperBroker {
         Ok(self.snapshot_json())
     }
 
-    pub fn configure(&mut self, cfg_json: &str) -> Result<String, JsValue> {
-        let cfg: WasmBrokerConfigUpdate = serde_json::from_str(cfg_json)
-            .map_err(|e| JsValue::from_str(&format!("Invalid config payload: {e}")))?;
+    fn configure_inner(&mut self, cfg_json: &str) -> Result<String, String> {
+        let cfg: WasmBrokerConfigUpdate =
+            serde_json::from_str(cfg_json).map_err(|e| format!("Invalid config payload: {e}"))?;
         let mut rebuild_indicators = false;
         if let Some(params) = cfg.params {
             self.inner.params = params;
@@ -453,6 +498,29 @@ impl WasmPaperBroker {
         }
         Ok(self.snapshot_json())
     }
+}
+
+#[wasm_bindgen]
+impl WasmPaperBroker {
+    #[wasm_bindgen(constructor)]
+    pub fn new(init_json: &str) -> Result<WasmPaperBroker, JsValue> {
+        Self::from_init_json(init_json).map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn reload_market(&mut self, init_json: &str) -> Result<String, JsValue> {
+        self.reload_market_inner(init_json)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn restore_cloud_state(&mut self, payload_json: &str) -> Result<String, JsValue> {
+        self.restore_cloud_state_inner(payload_json)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn configure(&mut self, cfg_json: &str) -> Result<String, JsValue> {
+        self.configure_inner(cfg_json)
+            .map_err(|e| JsValue::from_str(&e))
+    }
 
     pub fn set_running(&mut self, running: bool) -> String {
         self.inner.running = running;
@@ -475,8 +543,25 @@ impl WasmPaperBroker {
     }
 
     pub fn ingest_spot_tick(&mut self, price: f64, now_unix_secs: f64) -> String {
-        self.inner
-            .ingest_live_spot_tick(price, now_unix_secs as i64);
+        if !price.is_finite() || price <= 0.0 {
+            return self.snapshot_json();
+        }
+        let fallback_ts = self
+            .inner
+            .candles
+            .last()
+            .map(|c| c.timestamp + 60)
+            .unwrap_or(1_765_000_000);
+        let ts = if now_unix_secs.is_finite() && now_unix_secs > 0.0 {
+            if now_unix_secs > 1e11 {
+                (now_unix_secs / 1000.0) as i64
+            } else {
+                now_unix_secs as i64
+            }
+        } else {
+            fallback_ts
+        };
+        self.inner.ingest_live_spot_tick(price, ts);
         self.snapshot_json()
     }
 
@@ -495,5 +580,144 @@ impl WasmPaperBroker {
 
     pub fn snapshot_json(&self) -> String {
         serde_json::to_string(&self.inner.snapshot()).unwrap_or_else(|_| "{}".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_wasm_catalog_validation_and_stress_json_exports() {
+        let cat: serde_json::Value = serde_json::from_str(&wasm_catalog_json()).unwrap();
+        assert_eq!(cat["strategies"].as_array().unwrap().len(), 8);
+        assert_eq!(cat["instruments"].as_array().unwrap().len(), 0);
+
+        let val: serde_json::Value =
+            serde_json::from_str(&wasm_run_validation_suite_json()).unwrap();
+        assert_eq!(val["all_passed"], serde_json::json!(true));
+        assert_eq!(val["total_checks"], serde_json::json!(20));
+
+        let stress: Vec<Candle> = serde_json::from_str(&wasm_generate_stress_candles_json(
+            "STRESS-REGIME",
+            "1d",
+            220,
+            42.0,
+            1_765_000_000.0,
+        ))
+        .unwrap();
+        assert_eq!(stress.len(), 220);
+    }
+
+    #[test]
+    fn test_wasm_core_json_endpoints_and_error_paths() {
+        let candles =
+            generate_stress_scenario_candles("STRESS-REGIME", "1d", 240, 42, 1_765_000_000);
+
+        let bt_payload = serde_json::json!({
+            "symbol": "STRESS-REGIME",
+            "timeframe": "1d",
+            "data_source": "Test",
+            "candles": candles,
+            "strategy_id": "regime_ensemble",
+        })
+        .to_string();
+        let bt_out: serde_json::Value =
+            serde_json::from_str(&core_run_backtest_json(&bt_payload).unwrap()).unwrap();
+        assert_eq!(bt_out["symbol"], "STRESS-REGIME");
+
+        let cmp_out: serde_json::Value =
+            serde_json::from_str(&core_compare_strategies_json(&bt_payload).unwrap()).unwrap();
+        assert_eq!(cmp_out["entries"].as_array().unwrap().len(), 8);
+
+        let opt_out: serde_json::Value =
+            serde_json::from_str(&core_optimize_strategy_json(&bt_payload).unwrap()).unwrap();
+        assert!(opt_out["combinations_evaluated"].as_u64().unwrap() > 0);
+
+        let dcf_payload = serde_json::json!({
+            "symbol": "AAPL",
+            "current_price": 200.0,
+            "fcf_ttm": 100_000_000_000.0,
+            "cash_and_equivalents": 50_000_000_000.0,
+            "total_debt": 90_000_000_000.0,
+            "diluted_shares": 15_000_000_000.0,
+            "wacc_pct": 9.0,
+            "fcf_growth_pct": 10.0,
+            "terminal_growth_pct": 2.75,
+            "target_margin_of_safety_pct": 20.0
+        })
+        .to_string();
+        let dcf_out: serde_json::Value =
+            serde_json::from_str(&core_compute_dcf_json(&dcf_payload).unwrap()).unwrap();
+        assert!(dcf_out["fair_value_per_share"].as_f64().unwrap() > 0.0);
+
+        let drip_payload = serde_json::json!({
+            "initial_investment_usd": 25000.0,
+            "monthly_contribution_usd": 250.0,
+            "starting_yield_pct": 3.5,
+            "dividend_growth_pct": 6.0,
+            "price_growth_pct": 5.0,
+            "years": 10,
+            "reinvest_dividends": true,
+            "dividend_tax_rate_pct": 15.0
+        })
+        .to_string();
+        let drip_out: serde_json::Value =
+            serde_json::from_str(&core_compute_drip_json(&drip_payload).unwrap()).unwrap();
+        assert!(drip_out["final_value_drip_usd"].as_f64().unwrap() > 25000.0);
+
+        // Malformed JSON payloads return clean Err strings
+        assert!(core_run_backtest_json("{bad json").is_err());
+        assert!(core_compute_dcf_json("{}").is_err());
+        assert!(core_run_portfolio_json("{}").is_err());
+        assert!(core_run_comparator_json("{}").is_err());
+    }
+
+    #[test]
+    fn test_wasm_paper_broker_lifecycle_seed_and_tick_guards() {
+        let candles =
+            generate_stress_scenario_candles("STRESS-REGIME", "1h", 140, 42, 1_765_000_000);
+        let init_json = serde_json::json!({
+            "symbol": "TEST-USD",
+            "timeframe": "1h",
+            "data_source": "UnitTest",
+            "candles": candles,
+            "seed": 777
+        })
+        .to_string();
+        let mut broker = WasmPaperBroker::from_init_json(&init_json).unwrap();
+        broker.set_running(true);
+        let snap1: serde_json::Value = serde_json::from_str(&broker.step_simulated(false)).unwrap();
+        assert_eq!(snap1["running"], true);
+
+        // Millisecond timestamp and NaN price guards
+        let before_px = snap1["last_price"].as_f64().unwrap();
+        let nan_snap: serde_json::Value =
+            serde_json::from_str(&broker.ingest_spot_tick(f64::NAN, 1_765_500_000.0)).unwrap();
+        assert_eq!(nan_snap["last_price"].as_f64().unwrap(), before_px);
+
+        let ms_snap: serde_json::Value =
+            serde_json::from_str(&broker.ingest_spot_tick(before_px * 1.01, 1_765_500_000_000.0))
+                .unwrap();
+        assert!((ms_snap["last_price"].as_f64().unwrap() - before_px * 1.01).abs() < 1e-6);
+
+        // Reload honors seed and resets session cleanly
+        let reloaded: serde_json::Value =
+            serde_json::from_str(&broker.reload_market_inner(&init_json).unwrap()).unwrap();
+        assert_eq!(reloaded["ticks_processed"], 0);
+
+        // Configure and manual order + flatten
+        let cfg_snap: serde_json::Value = serde_json::from_str(
+            &broker
+                .configure_inner(r#"{"speed_multiplier":10,"strategy_id":"ema_regime"}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cfg_snap["speed_multiplier"], 10);
+        let bought: serde_json::Value =
+            serde_json::from_str(&broker.place_manual_order("buy", 1000.0)).unwrap();
+        assert!(bought["open_position"].is_object());
+        let flat: serde_json::Value = serde_json::from_str(&broker.flatten()).unwrap();
+        assert!(flat["open_position"].is_null());
     }
 }

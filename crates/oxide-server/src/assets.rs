@@ -129,6 +129,25 @@ pub async fn serve_src_module(Path(path): Path<String>) -> Response {
     (StatusCode::NOT_FOUND, "Module not found").into_response()
 }
 
+pub async fn serve_pkg_asset(Path(path): Path<String>) -> Response {
+    let clean = path.trim_start_matches('/');
+    if clean.is_empty() || clean.contains("..") || clean.contains('\\') || clean.contains('/') {
+        return (StatusCode::NOT_FOUND, "WASM asset not found").into_response();
+    }
+    let content_type = if clean.ends_with(".wasm") {
+        "application/wasm"
+    } else if clean.ends_with(".js") {
+        "application/javascript; charset=utf-8"
+    } else {
+        return (StatusCode::NOT_FOUND, "Unsupported pkg asset").into_response();
+    };
+    let disk_path = format!("dist/pkg/{clean}");
+    match tokio::fs::read(&disk_path).await {
+        Ok(bytes) => ([(header::CONTENT_TYPE, content_type)], bytes).into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "WASM pkg not built locally").into_response(),
+    }
+}
+
 pub async fn serve_lwc_js() -> Response {
     let js = tokio::fs::read_to_string("web/vendor/lightweight-charts.standalone.production.js")
         .await
@@ -215,4 +234,21 @@ pub async fn serve_hero_pulse_art_jpg() -> Response {
 
 pub async fn serve_coach_visual_jpg() -> Response {
     serve_jpeg_asset("web/assets/coach-visual.jpg", COACH_VISUAL_JPG_EMBED).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_serve_src_and_pkg_reject_path_traversal() {
+        let r1 = serve_src_module(Path("../styles.css".to_string())).await;
+        assert_eq!(r1.status(), StatusCode::NOT_FOUND);
+        let r2 = serve_src_module(Path("router.js.bak".to_string())).await;
+        assert_eq!(r2.status(), StatusCode::NOT_FOUND);
+        let r3 = serve_pkg_asset(Path("../secret.txt".to_string())).await;
+        assert_eq!(r3.status(), StatusCode::NOT_FOUND);
+        let r4 = serve_src_module(Path("router.js".to_string())).await;
+        assert_eq!(r4.status(), StatusCode::OK);
+    }
 }

@@ -9,11 +9,11 @@ mod ws_broker;
 use assets::{
     serve_apple_icon_png, serve_coach_visual_jpg, serve_css, serve_favicon_png,
     serve_hero_banner_jpg, serve_hero_pulse_art_jpg, serve_index, serve_logo_128_png,
-    serve_logo_512_png, serve_logo_64_png, serve_lwc_js, serve_manifest_json, serve_src_module,
-    serve_supabase_js,
+    serve_logo_512_png, serve_logo_64_png, serve_lwc_js, serve_manifest_json, serve_pkg_asset,
+    serve_src_module, serve_supabase_js,
 };
 use axum::{
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::{HeaderValue, Method, StatusCode},
     middleware as axum_mw,
     response::{IntoResponse, Response},
@@ -291,7 +291,10 @@ async fn resolve_symbol_or_live_default(client: &reqwest::Client, requested: &st
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
     let http_client = reqwest::Client::builder()
-        .user_agent("OxideQuant-Rust-Engine/4.4")
+        .user_agent(concat!(
+            "OxideQuant-Rust-Engine/",
+            env!("CARGO_PKG_VERSION")
+        ))
         .pool_max_idle_per_host(12)
         .timeout(Duration::from_secs(15))
         .build()
@@ -329,7 +332,46 @@ async fn main() {
         telemetry: Arc::new(ServerTelemetry::new()),
     };
 
-    let app = Router::new()
+    let app = build_app_router(app_state);
+
+    let env_port = std::env::var("PORT")
+        .ok()
+        .and_then(|p| p.parse::<u16>().ok());
+    let port = env_port.unwrap_or(3030);
+    let bind_ip = if std::env::var("HOST").as_deref() == Ok("0.0.0.0") || env_port.is_some() {
+        [0, 0, 0, 0]
+    } else {
+        [127, 0, 0, 1]
+    };
+    let addr = SocketAddr::from((bind_ip, port));
+
+    tracing::info!(
+        "OxideQuant v{} Modular Rust Server listening on http://{}",
+        env!("CARGO_PKG_VERSION"),
+        addr
+    );
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .expect("Failed to bind TCP listener");
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .expect("Server error");
+}
+
+async fn api_not_found(Path(path): Path<String>) -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(serde_json::json!({
+            "error": "api_route_not_found",
+            "path": format!("/api/{path}"),
+        })),
+    )
+        .into_response()
+}
+
+pub fn build_app_router(app_state: AppState) -> Router {
+    Router::new()
         // Multi-Page SPA Routes
         .route("/", get(serve_index))
         .route("/investor", get(serve_index))
@@ -347,9 +389,10 @@ async fn main() {
         .route("/workspace", get(serve_index))
         .route("/audit", get(serve_index))
         .route("/auth", get(serve_index))
-        // Static Assets, Modular ES Sources & Vendored Bundles
+        // Static Assets, Modular ES Sources, Local WASM Pkg & Vendored Bundles
         .route("/styles.css", get(serve_css))
         .route("/src/*path", get(serve_src_module))
+        .route("/pkg/*path", get(serve_pkg_asset))
         .route("/favicon.png", get(serve_favicon_png))
         .route("/favicon.ico", get(serve_favicon_png))
         .route("/apple-touch-icon.png", get(serve_apple_icon_png))
@@ -394,6 +437,7 @@ async fn main() {
         .route("/api/live/ws", get(api_live_ws))
         .route("/api/live/status", get(api_live_status))
         .route("/api/live/control", post(api_live_control))
+        .route("/api/*path", axum::routing::any(api_not_found))
         .fallback(get(serve_index))
         .layer(axum_mw::from_fn_with_state(
             app_state.clone(),
@@ -418,34 +462,10 @@ async fn main() {
                         || s.starts_with("http://127.0.0.1:")
                         || s == "https://oxide-quant.zhifanli2000.workers.dev"
                         || s == "https://zhifanl.github.io"
-                        || s.ends_with(".zhifanli2000.workers.dev")
+                        || (s.starts_with("https://") && s.ends_with(".zhifanli2000.workers.dev"))
                 })),
         )
-        .with_state(app_state);
-
-    let env_port = std::env::var("PORT")
-        .ok()
-        .and_then(|p| p.parse::<u16>().ok());
-    let port = env_port.unwrap_or(3030);
-    let bind_ip = if std::env::var("HOST").as_deref() == Ok("0.0.0.0") || env_port.is_some() {
-        [0, 0, 0, 0]
-    } else {
-        [127, 0, 0, 1]
-    };
-    let addr = SocketAddr::from((bind_ip, port));
-
-    tracing::info!(
-        "OxideQuant v{} Modular Rust Server listening on http://{}",
-        env!("CARGO_PKG_VERSION"),
-        addr
-    );
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .expect("Failed to bind TCP listener");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .expect("Server error");
+        .with_state(app_state)
 }
 
 async fn shutdown_signal() {
@@ -1174,4 +1194,114 @@ async fn api_psychology_analyze(
         )
     });
     Json(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn spawn_test_server() -> String {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let app_state = AppState {
+            desks: DeskRegistry::new_for_test(client.clone()),
+            http_client: client,
+            intel_cache: Arc::new(TtlJsonCache::new()),
+            telemetry: Arc::new(ServerTelemetry::new()),
+        };
+        let app = build_app_router(app_state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn test_http_health_validate_404_json_intel_guard_and_cors() {
+        let base = spawn_test_server().await;
+        let client = reqwest::Client::new();
+
+        // 1. /api/health returns JSON + security headers + Edge CSP allowlist
+        let health_resp = client
+            .get(format!("{base}/api/health"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(health_resp.status(), StatusCode::OK);
+        let csp = health_resp
+            .headers()
+            .get("Content-Security-Policy")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("https://oxide-quant.zhifanli2000.workers.dev"));
+        assert_eq!(
+            health_resp.headers().get("X-Frame-Options").unwrap(),
+            "DENY"
+        );
+        let health: serde_json::Value = health_resp.json().await.unwrap();
+        assert_eq!(health["status"], "ok");
+
+        // 2. /api/validate passes all 20 invariants
+        let val: serde_json::Value = client
+            .get(format!("{base}/api/validate"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(val["all_passed"], true);
+        assert_eq!(val["total_checks"], 20);
+
+        // 3. Unknown /api/* returns JSON 404 (never falls through to index.html)
+        let nf = client
+            .get(format!("{base}/api/does-not-exist"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(nf.status(), StatusCode::NOT_FOUND);
+        let nf_body: serde_json::Value = nf.json().await.unwrap();
+        assert_eq!(nf_body["error"], "api_route_not_found");
+
+        // 4. Unknown /api/intel action returns 400 JSON (never falls through to universe)
+        let bad_intel = client
+            .get(format!("{base}/api/intel?action=nonexistent_action"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_intel.status(), StatusCode::BAD_REQUEST);
+        let bad_body: serde_json::Value = bad_intel.json().await.unwrap();
+        assert_eq!(bad_body["error"], "unsupported_intel_action");
+
+        // 5. CORS enforces https:// on workers.dev preview wildcard
+        let good_cors = client
+            .get(format!("{base}/api/health"))
+            .header("Origin", "https://pr-42.zhifanli2000.workers.dev")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            good_cors
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some("https://pr-42.zhifanli2000.workers.dev")
+        );
+
+        let bad_cors = client
+            .get(format!("{base}/api/health"))
+            .header("Origin", "http://evil.zhifanli2000.workers.dev")
+            .send()
+            .await
+            .unwrap();
+        assert!(bad_cors
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none());
+    }
 }

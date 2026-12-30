@@ -735,7 +735,7 @@ pub fn compute_donchian_lagged(
 pub fn compute_adx(candles: &[Candle], period: usize) -> Vec<Option<f64>> {
     let n = candles.len();
     let mut out = vec![None; n];
-    if period == 0 || n <= period * 2 {
+    if period == 0 || n < period * 2 {
         return out;
     }
 
@@ -778,8 +778,8 @@ pub fn compute_adx(candles: &[Candle], period: usize) -> Vec<Option<f64>> {
         dx[i] = calc_dx(smooth_tr, smooth_plus, smooth_minus);
     }
 
-    let first_adx_idx = period * 2;
-    let mut adx = dx[(period + 1)..=first_adx_idx].iter().sum::<f64>() / period as f64;
+    let first_adx_idx = period * 2 - 1;
+    let mut adx = dx[period..=first_adx_idx].iter().sum::<f64>() / period as f64;
     out[first_adx_idx] = Some(adx);
 
     for (i, &dx_val) in dx.iter().enumerate().skip(first_adx_idx + 1) {
@@ -932,8 +932,10 @@ pub fn build_indicators_from_base(
     };
     let vwap_ref = custom_vwap.as_deref().unwrap_or(&base.rolling_vwap);
 
+    let n = candles.len().min(base.closes.len());
     candles
         .iter()
+        .take(n)
         .enumerate()
         .map(|(i, c)| {
             let is_trending = base.adx[i]

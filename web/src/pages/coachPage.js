@@ -17,7 +17,6 @@ import { state, subscribeStore } from "../store.js";
 import {
   $,
   escapeHtml,
-  fmtCompactUsd,
   fmtPct,
   fmtPrice,
   fmtUsd,
@@ -254,7 +253,7 @@ export function createPageController({ navigateTo }) {
                 <div class="seg-control compact" id="coach-edge-seg-tabs">
                   <button type="button" class="seg-item active" data-eseg="horizon">Hold Horizon</button>
                   <button type="button" class="seg-item" data-eseg="dow">Day of Week</button>
-                  <button type="button" class="seg-item" data-eseg="account">Account</button>
+                  <button type="button" class="seg-item" data-eseg="account">By Account</button>
                   <button type="button" class="seg-item" data-eseg="emotion">Emotion Tag</button>
                   <button type="button" class="seg-item" data-eseg="symbol">By Symbol</button>
                   <button type="button" class="seg-item" data-eseg="broker">By Broker</button>

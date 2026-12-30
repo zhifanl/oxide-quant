@@ -12,22 +12,22 @@ permissions:
 
 concurrency:
   group: "cloudflare-${{ github.ref }}"
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   deploy-cloudflare:
-    name: Build Rust-WASM, Verify Modules & Deploy to Cloudflare Edge
+    name: Test, Build Rust-WASM & Deploy to Cloudflare Edge
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: "b5f013e6fb597dfcb5d3c62cddde0073"
       TURNSTILE_SITEKEY: ${{ vars.TURNSTILE_SITEKEY }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
@@ -38,33 +38,41 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-wasm
 
-      - name: Build Rust-WASM static bundle & check all ES modules
-        env:
-          CLOUDFLARE_API_TOKEN: ""
+      - name: Cache wasm-bindgen CLI binary
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: ${{ runner.os }}-wasm-bindgen-${{ hashFiles('Cargo.lock') }}
+
+      - name: Run Node tests, syntax checks & PR Review Agent
         run: |
-          bash ./scripts/build-wasm.sh
+          npm test
           npm run check:syntax
+          npm run review:agent
 
-      - name: Deploy Production Worker or PR Preview to Cloudflare
-        if: ${{ env.CLOUDFLARE_API_TOKEN != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') }}
+      - name: Build Rust-WASM static bundle
+        run: bash ./scripts/build-wasm.sh
+
+      - name: Deploy Production Worker to Cloudflare (main branch only)
+        if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.CLOUDFLARE_API_TOKEN != '' }}
         env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
-          GITHUB_HEAD_REF: ${{ github.head_ref }}
           GITHUB_SHA: ${{ github.sha }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            node ./scripts/deploy-cloudflare.mjs --preview
-          else
-            node ./scripts/deploy-cloudflare.mjs
-          fi
+        run: node ./scripts/deploy-cloudflare.mjs
 
-      - name: Report Cloudflare Git Integration Note (when token secret is unset)
-        if: ${{ env.CLOUDFLARE_API_TOKEN == '' }}
+      - name: Publish Cloudflare Verification Note
+        if: ${{ github.event_name == 'pull_request' || secrets.CLOUDFLARE_API_TOKEN == '' }}
         run: |
           {
-            echo "### Cloudflare Edge Build & Syntax Verification Passed"
-            echo "WASM bundle (\`./dist\`) and all Worker/Frontend ES modules verified cleanly."
-            echo ""
-            echo "To enable automatic Cloudflare Edge pushes from GitHub Actions, add \`CLOUDFLARE_API_TOKEN\` under **Repository Settings -> Secrets and variables -> Actions**, or connect \`zhifanl/oxide-quant\` directly in **Cloudflare Dashboard -> Workers & Pages -> oxide-quant -> Settings -> Build** using the pre-provisioned \`OxideQuant Workers Builds CI\` build token."
+            echo "### Cloudflare Edge Build, Unit Tests & Syntax Verification Passed"
+            echo "- WASM bundle (\`./dist\`), Node tests, and all Worker/Frontend ES modules verified cleanly."
+            if [ "${{ github.event_name }}" = "pull_request" ]; then
+              echo "- Pull request builds verify artifacts without exposing production Cloudflare credentials."
+            else
+              echo "- To enable automatic Cloudflare Edge pushes from GitHub Actions, add \`CLOUDFLARE_API_TOKEN\` under **Repository Settings -> Secrets and variables -> Actions**, or use Cloudflare Dashboard Workers Builds."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"

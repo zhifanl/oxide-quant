@@ -1,4 +1,4 @@
-name: Rust Quant CI
+name: OxideQuant Full CI
 
 on:
   push:
@@ -10,22 +10,23 @@ permissions:
   contents: read
 
 concurrency:
-  group: "rust-ci-${{ github.ref }}"
+  group: "oxide-ci-${{ github.ref }}"
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  quality-and-tests:
-    name: Format, Clippy, 16-Point Invariant Tests & WASM Parity
+  rust-and-wasm-ci:
+    name: Rust Fmt, Clippy (Native + WASM), 20-Point Tests & WASM Bundle
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
@@ -37,21 +38,59 @@ jobs:
 
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-ci
+
+      - name: Cache wasm-bindgen CLI binary
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: ${{ runner.os }}-wasm-bindgen-${{ hashFiles('Cargo.lock') }}
 
       - name: Check Rust formatting (rustfmt)
         run: cargo fmt --all -- --check
 
-      - name: Lint workspace (clippy -D warnings)
+      - name: Lint native workspace (clippy -D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run unit & 16-point quantitative invariant tests
-        run: cargo test --workspace
+      - name: Lint WebAssembly crate (wasm32 clippy -D warnings)
+        run: cargo clippy -p oxide-wasm --target wasm32-unknown-unknown -- -D warnings
 
-      - name: Verify all Frontend & Cloudflare Worker ES modules
+      - name: Run full Rust unit, HTTP & 20-point quantitative invariant tests
+        run: cargo test --workspace --locked
+
+      - name: Run headless CLI 8-strategy benchmark & 20-point audit (deterministic)
+        run: cargo run -p oxide-server --locked -- --cli --symbol STRESS-REGIME --timeframe 1d --limit 400
+
+      - name: Build & validate WebAssembly bundle + ES module stamps
+        run: bash ./scripts/build-wasm.sh
+
+  js-edge-and-deno-ci:
+    name: Node Tests, JS/MJS Syntax, PR Review Agent & Deno Type-Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Setup Deno 2
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Run Node unit test suites (CSV importer, i18n, SEC 13F XML, Edge Security)
+        run: npm test
+
+      - name: Verify all Frontend, Worker, Script & Test ES modules
         run: npm run check:syntax
 
-      - name: Run headless CLI 8-strategy benchmark & 16-point audit on live market data
-        run: cargo run -p oxide-server -- --cli --timeframe 1d --limit 400
+      - name: Run Automated PR Review & Architecture Invariant Agent
+        run: npm run review:agent
 
-      - name: Verify WebAssembly bundle build
-        run: bash ./scripts/build-wasm.sh
+      - name: Type-check Supabase Deno Edge Function
+        run: deno check --config supabase/functions/live-intel/deno.json supabase/functions/live-intel/index.ts

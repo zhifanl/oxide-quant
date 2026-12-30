@@ -1,0 +1,118 @@
+name: Daily Live Production Health Canary
+
+on:
+  schedule:
+    # Runs once daily at 13:17 UTC (prior to U.S. market open) at $0.00 cost
+    - cron: "17 13 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "health-canary"
+  cancel-in-progress: true
+
+jobs:
+  canary:
+    name: Verify Live Cloudflare Edge, GitHub Pages & Supabase Feeds
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Probe Cloudflare Edge, GitHub Pages WASM & Supabase Live Intel
+        run: |
+          node --input-type=module -e '
+          import fs from "node:fs";
+
+          const checks = [];
+          async function check(name, fn) {
+            try {
+              const detail = await fn();
+              checks.push({ name, ok: true, detail });
+            } catch (err) {
+              checks.push({ name, ok: false, detail: err instanceof Error ? err.message : String(err) });
+            }
+          }
+
+          const CF = "https://oxide-quant.zhifanli2000.workers.dev";
+          const GH = "https://zhifanl.github.io/oxide-quant";
+          const SB = "https://ocelzaeagahhwmreothi.supabase.co/functions/v1/live-intel";
+
+          await check("Cloudflare /api/health & $0 cost guard", async () => {
+            const r = await fetch(`${CF}/api/health`, { signal: AbortSignal.timeout(12000) });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            const j = await r.json();
+            if (j.status !== "ok") throw new Error("status != ok");
+            if (j.cost_guard?.target_spend_usd !== 0) throw new Error("cost_guard missing target_spend_usd=0");
+            return `v${j.version} (${j.edge_colo}) · rate limits ${j.rate_limits?.read_per_min}/${j.rate_limits?.compute_per_min}/${j.rate_limits?.ai_per_min}`;
+          });
+
+          await check("Cloudflare /api/validate (20/20 invariants)", async () => {
+            const r = await fetch(`${CF}/api/validate`, { signal: AbortSignal.timeout(12000) });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            const j = await r.json();
+            if (!j.all_passed || j.total_checks < 20) throw new Error(`${j.passed_count}/${j.total_checks}`);
+            return `${j.passed_count}/${j.total_checks} passed`;
+          });
+
+          await check("Cloudflare /api/market-pulse (32-sector heatmap)", async () => {
+            const r = await fetch(`${CF}/api/market-pulse`, { signal: AbortSignal.timeout(15000) });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            const j = await r.json();
+            if (!Array.isArray(j.sectors) || j.sectors.length < 20) throw new Error(`sectors=${j.sectors?.length}`);
+            return `${j.sectors.length} sectors · ${j.benchmarks?.length || 0} macro benchmarks`;
+          });
+
+          await check("Cloudflare /api/intel superstar_funds 13F", async () => {
+            const r = await fetch(`${CF}/api/intel?action=discover_institutions&category=superstar_funds`, { signal: AbortSignal.timeout(15000) });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            const j = await r.json();
+            if (!Array.isArray(j.institutions) || j.institutions.length < 20) throw new Error(`filers=${j.institutions?.length}`);
+            return `${j.institutions.length} superstar 13F funds live`;
+          });
+
+          await check("Cloudflare /api/invite/status gate active", async () => {
+            const r = await fetch(`${CF}/api/invite/status`, { signal: AbortSignal.timeout(10000) });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            const j = await r.json();
+            if (j.required !== true || j.unlocked !== false) throw new Error(JSON.stringify(j));
+            return "required=true, unlocked=false (unauthenticated)";
+          });
+
+          await check("GitHub Pages WASM Mirror", async () => {
+            const [htmlR, wasmR] = await Promise.all([
+              fetch(`${GH}/`, { signal: AbortSignal.timeout(12000) }),
+              fetch(`${GH}/pkg/oxide_wasm_bg.wasm`, { method: "HEAD", signal: AbortSignal.timeout(12000) }),
+            ]);
+            if (!htmlR.ok || !wasmR.ok) throw new Error(`HTML=${htmlR.status} WASM=${wasmR.status}`);
+            const html = await htmlR.text();
+            if (!html.includes("<base href=\"/oxide-quant/\" />")) throw new Error("missing GH Pages base href");
+            return `HTML 200 + WASM ${wasmR.headers.get("content-length") || "?"} bytes`;
+          });
+
+          await check("Supabase live-intel SEC Universe", async () => {
+            const r = await fetch(`${SB}?action=universe`, { signal: AbortSignal.timeout(15000) });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            const j = await r.json();
+            if ((j.total_sec_equities_indexed || 0) < 5000) throw new Error(`indexed=${j.total_sec_equities_indexed}`);
+            return `${j.total_sec_equities_indexed} SEC equities · ${j.instruments?.length || 0} stratified`;
+          });
+
+          const md = [
+            "### OxideQuant Daily Live Health Canary",
+            "",
+            "| Status | Endpoint | Detail |",
+            "| :--- | :--- | :--- |",
+            ...checks.map((c) => `| **${c.ok ? "PASS" : "FAIL"}** | ${c.name} | ${c.detail} |`),
+          ].join("\n");
+          console.log(md);
+          if (process.env.GITHUB_STEP_SUMMARY) {
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md + "\n");
+          }
+          if (checks.some((c) => !c.ok)) process.exit(1);
+          '

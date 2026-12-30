@@ -211,13 +211,31 @@ impl DeskRegistry {
     }
 
     pub async fn get_or_create(&self, raw_id: Option<&str>) -> Arc<DeskHandle> {
+        self.get_or_create_with_symbol(raw_id, None).await
+    }
+
+    pub async fn get_or_create_with_symbol(
+        &self,
+        raw_id: Option<&str>,
+        initial_symbol: Option<&str>,
+    ) -> Arc<DeskHandle> {
         let desk_id = sanitize_desk_id(raw_id);
         if let Some(existing) = self.desks.read().await.get(&desk_id).cloned() {
             return existing;
         }
 
-        let init_ds =
-            load_market_candles(&self.client, &self.default_symbol, "1h", 200, None, None).await;
+        let clean_sym = initial_symbol
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 16
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '^' | '='))
+            })
+            .map(|s| s.to_ascii_uppercase())
+            .unwrap_or_else(|| self.default_symbol.clone());
+
+        let init_ds = load_market_candles(&self.client, &clean_sym, "1h", 200, None, None).await;
         let broker = PaperBroker::new(
             init_ds.symbol,
             init_ds.timeframe,
@@ -226,7 +244,7 @@ impl DeskRegistry {
             StrategyId::RegimeEnsemble,
             StrategyParameters::default(),
             ExecutionRiskConfig::default(),
-            default_seed_for(&self.default_symbol, "1h"),
+            default_seed_for(&clean_sym, "1h"),
         );
 
         let (tx, _) = broadcast::channel(64);
@@ -338,5 +356,63 @@ impl DeskRegistry {
                 }
             }
         });
+    }
+
+    #[cfg(test)]
+    pub fn new_for_test(client: reqwest::Client) -> Arc<Self> {
+        Arc::new(Self {
+            desks: RwLock::new(HashMap::new()),
+            default_symbol: "STRESS-REGIME".to_string(),
+            client,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sanitize_desk_id_strips_unsafe_chars_and_bounds_length() {
+        assert_eq!(sanitize_desk_id(None), "default");
+        assert_eq!(sanitize_desk_id(Some("   ")), "default");
+        assert_eq!(sanitize_desk_id(Some("../etc/passwd")), "etcpasswd");
+        assert_eq!(sanitize_desk_id(Some("desk_abc-123")), "desk_abc-123");
+        let long_id = "a".repeat(120);
+        assert_eq!(sanitize_desk_id(Some(&long_id)).len(), 64);
+    }
+
+    #[tokio::test]
+    async fn test_ttl_json_cache_hit_expiry_and_capacity_cap() {
+        let cache = TtlJsonCache::new();
+        cache
+            .put(
+                "k1".into(),
+                serde_json::json!({"ok": 1}),
+                Duration::from_secs(60),
+            )
+            .await;
+        assert_eq!(cache.get("k1").await, Some(serde_json::json!({"ok": 1})));
+
+        cache
+            .put(
+                "expired".into(),
+                serde_json::json!(true),
+                Duration::from_nanos(1),
+            )
+            .await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(cache.get("expired").await, None);
+
+        for i in 0..540 {
+            cache
+                .put(
+                    format!("bulk_{i}"),
+                    serde_json::json!(i),
+                    Duration::from_secs(60),
+                )
+                .await;
+        }
+        assert!(cache.len().await <= 512);
     }
 }

@@ -1,4 +1,5 @@
 import { openCommandModal } from "../components/commandModal.js";
+import { buildRouteHref } from "../router.js";
 import { addSymbolToPortfolio } from "../components/shell.js";
 import {
   fetchDiscoveredInstitutions,
@@ -274,7 +275,7 @@ export function createPageController({ navigateTo }) {
                   <h2 class="card-title">Superstar Funds &amp; Live SEC 13F</h2>
                   <span class="card-subtitle">Latest Form 13F-HR disclosures from legendary investors &amp; flagship funds</span>
                 </div>
-                <a href="/institutions" class="btn-outline xs" data-route="institutions">Explore All 13F</a>
+                <a href="${buildRouteHref("institutions")}" class="btn-outline xs" data-route="institutions">Explore All 13F</a>
               </div>
               <div style="padding:10px 14px;display:flex;flex-direction:column;gap:6px;" id="home-13f-pulse">
                 <div class="empty-cell">Discovering latest SEC 13F-HR filings...</div>

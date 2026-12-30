@@ -153,6 +153,9 @@ function walkFiles(relDir, filterFn) {
 // 4. RFC 6455 WebSocket Subprotocol & ES256 JWKS + Bounded Body Security Contract
 {
   const workerSrc = fs.readFileSync(path.join(ROOT, "cloudflare/worker.mjs"), "utf8");
+  const edgeSecPath = path.join(ROOT, "cloudflare/edgeSecurity.mjs");
+  const edgeSecSrc = fs.existsSync(edgeSecPath) ? fs.readFileSync(edgeSecPath, "utf8") : "";
+  const combinedEdgeSec = `${workerSrc}\n${edgeSecSrc}`;
   const doSrc = fs.readFileSync(path.join(ROOT, "cloudflare/brokerDO.mjs"), "utf8");
   const axumWsSrc = fs.readFileSync(
     path.join(ROOT, "crates/oxide-server/src/ws_broker.rs"),
@@ -160,14 +163,20 @@ function walkFiles(relDir, filterFn) {
   );
 
   const issues = [];
-  if (!workerSrc.includes('header?.alg === "ES256"') || !workerSrc.includes(".well-known/jwks.json")) {
-    issues.push("cloudflare/worker.mjs missing ES256 JWKS verification");
+  if (
+    !combinedEdgeSec.includes('header?.alg === "ES256"') ||
+    !combinedEdgeSec.includes(".well-known/jwks.json")
+  ) {
+    issues.push("cloudflare edge security missing ES256 JWKS verification");
   }
   if (!workerSrc.includes("readBoundedJson(")) {
     issues.push("cloudflare/worker.mjs missing streaming readBoundedJson body limit");
   }
   if (/\brequest\.json\(\)/.test(workerSrc)) {
     issues.push("cloudflare/worker.mjs still calls unbounded request.json()");
+  }
+  if (!combinedEdgeSec.includes("X-Oxide-AI-Key")) {
+    issues.push("cloudflare edge CORS missing X-Oxide-AI-Key allow header");
   }
   if (!doSrc.includes('offeredProtocols.includes("oxide-auth")')) {
     issues.push("cloudflare/brokerDO.mjs missing conditional RFC 6455 Sec-WebSocket-Protocol check");
@@ -182,7 +191,7 @@ function walkFiles(relDir, filterFn) {
     "RFC 6455 WebSocket negotiation, ES256 JWKS verification & 2 MB stream bounds",
     issues.length === 0,
     issues.length === 0
-      ? "Verified conditional oxide-auth subprotocol, ES256 JWKS + HS256 auth, and readBoundedJson"
+      ? "Verified conditional oxide-auth subprotocol, ES256 JWKS + HS256 auth, X-Oxide-AI-Key CORS, and readBoundedJson"
       : issues.join("; ")
   );
 }
@@ -271,26 +280,28 @@ function walkFiles(relDir, filterFn) {
     "Strict $0.00 free-tier bindings, tiered rate limits, KV budget guard & idle DO caps",
     issues.length === 0,
     issues.length === 0
-      ? "0 paid bindings/keys; tiered CF+SB rate limits + 35/hr KV write guard + 60s/12h DO auto-pause active"
+      ? "0 paid bindings/keys; tiered CF+SB rate limits + 35/hr KV write guard + 120s/12h DO auto-pause active"
       : issues.join("; ")
   );
 }
 
 // 7. Secret Hygiene Audit
 {
+  const isTextAsset = (f) => !/\.(wasm|png|jpe?g|webp|ico|gif|pdf|lock)$/i.test(f);
   const allTracked = [
-    ...walkFiles("web"),
-    ...walkFiles("cloudflare"),
-    ...walkFiles("crates"),
-    ...walkFiles("scripts"),
-    ...walkFiles("supabase"),
-    ...walkFiles(".github"),
+    ...walkFiles("web", isTextAsset),
+    ...walkFiles("cloudflare", isTextAsset),
+    ...walkFiles("crates", isTextAsset),
+    ...walkFiles("scripts", isTextAsset),
+    ...walkFiles("tests", isTextAsset),
+    ...walkFiles("supabase", isTextAsset),
+    ...walkFiles(".github", isTextAsset),
     "cloudflare.config.ts",
     "package.json",
   ].filter((f) => fs.existsSync(path.join(ROOT, f)) && f !== "scripts/pr-review-agent.mjs");
 
   const secretRe =
-    /(sb_secret_[A-Za-z0-9_-]{16,}|sbp_[A-Za-z0-9]{20,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|0x4[A-Za-z0-9_-]{28,36})/;
+    /(sb_secret_[A-Za-z0-9_-]{16,}|sbp_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AIza[0-9A-Za-z_-]{35}|AKIA[0-9A-Z]{16}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|0x4[A-Za-z0-9_-]{28,36})/;
   // Public Turnstile sitekey is intentionally public (`0x4AAAAAAHHAeBSFVwymEVYQ`, 24 chars); secrets are 35 chars (`0x4...`)
   const leaks = [];
   for (const rel of allTracked) {
@@ -307,7 +318,7 @@ function walkFiles(relDir, filterFn) {
     "Zero private keys, service_role secrets, PATs, or Turnstile secrets in repo",
     leaks.length === 0,
     leaks.length === 0
-      ? `Scanned ${allTracked.length} repository files — only public sitekey & publishable key present`
+      ? `Scanned ${allTracked.length} repository text files — only public sitekey & publishable key present`
       : `Potential secret leak in: ${leaks.join(", ")}`
   );
 }
@@ -320,6 +331,7 @@ function walkFiles(relDir, filterFn) {
   const indexHtml = fs.readFileSync(path.join(ROOT, "web/index.html"), "utf8");
   const routerJs = fs.readFileSync(path.join(ROOT, "web/src/router.js"), "utf8");
   const engineJs = fs.readFileSync(path.join(ROOT, "web/src/services/engine.js"), "utf8");
+  const wasmWorkerJs = fs.readFileSync(path.join(ROOT, "web/src/workers/wasmWorker.js"), "utf8");
 
   const issues = [];
   if (!cargoToml.includes(`version = "${pkgVer}"`)) issues.push(`Cargo.toml != ${pkgVer}`);
@@ -329,16 +341,23 @@ function walkFiles(relDir, filterFn) {
   }
   if (!routerJs.includes(`"?v=${pkgVer}"`)) issues.push(`router.js ASSET_VER != ${pkgVer}`);
   if (!engineJs.includes(`oxide_wasm.js?v=${pkgVer}`)) issues.push(`engine.js wasm URL != ${pkgVer}`);
+  if (!engineJs.includes(`wasmWorker.js?v=${pkgVer}`)) {
+    issues.push(`engine.js worker URL != ${pkgVer}`);
+  }
+  if (!wasmWorkerJs.includes(`oxide_wasm.js?v=${pkgVer}`)) {
+    issues.push(`wasmWorker.js wasm URL != ${pkgVer}`);
+  }
 
   const jsFiles = [
     ...walkFiles("cloudflare", (f) => /\.(m?js)$/.test(f)),
     ...walkFiles("scripts", (f) => /\.(m?js)$/.test(f)),
+    ...walkFiles("tests", (f) => /\.(m?js)$/.test(f)),
     ...walkFiles("web/src", (f) => /\.(m?js)$/.test(f)),
   ];
   for (const rel of jsFiles) {
     try {
       execFileSync(process.execPath, ["--check", path.join(ROOT, rel)], { stdio: "pipe" });
-    } catch (e) {
+    } catch (_) {
       issues.push(`Syntax error in ${rel}`);
     }
   }
@@ -351,6 +370,73 @@ function walkFiles(relDir, filterFn) {
     issues.length === 0
       ? `All ${jsFiles.length} JS/MJS modules parsed cleanly & aligned on v${pkgVer}`
       : issues.join("; ")
+  );
+}
+
+// 9. Edge & Native Server Module Manifest Parity Audit
+{
+  const deploySrc = fs.readFileSync(path.join(ROOT, "scripts/deploy-cloudflare.mjs"), "utf8");
+  const assetsRs = fs.readFileSync(path.join(ROOT, "crates/oxide-server/src/assets.rs"), "utf8");
+  const cfMods = walkFiles("cloudflare", (f) => f.endsWith(".mjs")).map((f) => path.basename(f));
+  const webMods = walkFiles("web/src", (f) => f.endsWith(".js")).map((f) =>
+    f.replace(/^web\/src\//, "")
+  );
+
+  const missing = [];
+  for (const mod of cfMods) {
+    if (!deploySrc.includes(`"${mod}"`)) {
+      missing.push(`scripts/deploy-cloudflare.mjs missing cloudflare/${mod}`);
+    }
+  }
+  for (const mod of webMods) {
+    if (!assetsRs.includes(`"${mod}"`)) {
+      missing.push(`crates/oxide-server/src/assets.rs missing web/src/${mod}`);
+    }
+  }
+
+  recordCheck(
+    "module-manifest-parity",
+    "Build & Cache Parity",
+    "100% module parity across Cloudflare deployer and native Rust embedded assets",
+    missing.length === 0,
+    missing.length === 0
+      ? `Verified ${cfMods.length} Cloudflare Worker modules & ${webMods.length} embedded web/src modules`
+      : missing.join("; ")
+  );
+}
+
+// 10. SQL Migration RLS & GitHub Pages Relative-Route Hygiene Audit
+{
+  const sqlFiles = walkFiles("supabase/migrations", (f) => f.endsWith(".sql"));
+  const uiRouteFiles = [
+    "web/index.html",
+    ...walkFiles("web/src", (f) => f.endsWith(".js")),
+  ];
+  const issues = [];
+
+  for (const sqlRel of sqlFiles) {
+    const sql = fs.readFileSync(path.join(ROOT, sqlRel), "utf8");
+    if (/create\s+table/i.test(sql) && !/enable\s+row\s+level\s+security/i.test(sql)) {
+      issues.push(`${sqlRel} creates table(s) without ENABLE ROW LEVEL SECURITY`);
+    }
+  }
+  for (const rel of uiRouteFiles) {
+    const lines = fs.readFileSync(path.join(ROOT, rel), "utf8").split("\n");
+    lines.forEach((line, idx) => {
+      if (/href="\/(?!\/)/.test(line) && !line.includes("<base ")) {
+        issues.push(`${rel}:${idx + 1} hardcoded root-relative href breaks GH Pages subpath`);
+      }
+    });
+  }
+
+  recordCheck(
+    "rls-and-subpath-routing",
+    "Security & Routing",
+    "100% Postgres migration RLS enforcement & GitHub Pages subpath-safe links",
+    issues.length === 0,
+    issues.length === 0
+      ? `Verified ${sqlFiles.length} SQL migrations enforce RLS & ${uiRouteFiles.length} UI files have 0 root-relative hrefs`
+      : issues.slice(0, 8).join("; ")
   );
 }
 

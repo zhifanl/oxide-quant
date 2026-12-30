@@ -111,8 +111,12 @@ export function dedupSortCandles(arr) {
   return Array.from(byTs.values()).sort((a, b) => a.timestamp - b.timestamp);
 }
 
-function unflattenSvelteKitData(arr, idx = 0, depth = 0) {
-  if (depth > 14 || typeof idx !== "number" || !Number.isInteger(idx) || idx < 0 || idx >= arr.length) {
+export function unflattenSvelteKitData(arr, idx = 0, depth = 0) {
+  if (typeof idx === "number" && idx < 0) {
+    // SvelteKit devalue sentinels: -1 = undefined, -2 = hole, -3 = NaN, -4/-5 = +/-Infinity, -6 = -0
+    return idx === -1 ? undefined : null;
+  }
+  if (depth > 14 || typeof idx !== "number" || !Number.isInteger(idx) || idx >= arr.length) {
     return idx;
   }
   const v = arr[idx];
@@ -125,7 +129,7 @@ function unflattenSvelteKitData(arr, idx = 0, depth = 0) {
   return v;
 }
 
-function parseAnalystNum(v) {
+export function parseAnalystNum(v) {
   if (v == null || v === "" || v === "[PRO]") return null;
   if (typeof v === "number") return Number.isFinite(v) ? v : null;
   const cleaned = String(v).replace(/[,$%\s]/g, "");
@@ -136,7 +140,7 @@ function parseAnalystNum(v) {
 
 async function fetchEdgeAnalystTargets(rawSymbol) {
   const symbol = String(rawSymbol || "").trim().toUpperCase();
-  if (!symbol || symbol.startsWith("STRESS-") || symbol.endsWith("-USD") || symbol.includes(".")) {
+  if (!symbol || symbol.startsWith("STRESS-") || symbol.endsWith("-USD")) {
     return { symbol, available: false, individual_ratings: [], monthly_recommendations: [] };
   }
   const slug = symbol.toLowerCase().replace(/\./g, "-");
@@ -1450,7 +1454,7 @@ async function discoverLiveSectorEtfs(ctx = null) {
   }
 
   const list = Array.from(discovered.values()).slice(0, 32);
-  if (list.length >= 20) {
+  if (list.length >= 20 && typeof caches !== "undefined" && caches?.default) {
     const putP = caches.default
       .put(
         cacheReq,
@@ -1468,16 +1472,16 @@ async function discoverLiveSectorEtfs(ctx = null) {
   return list;
 }
 
-function classifySectorTrend(ret5d, ret30d) {
+export function classifySectorTrend(ret5d, ret30d) {
   if (ret30d == null || ret5d == null) return { code: "neutral", label: "Live" };
   if (ret30d >= 3.0 && ret5d >= 0.0) return { code: "leading", label: "Leading" };
   if (ret5d >= 1.0 && ret30d < 3.0) return { code: "rotating_in", label: "Rotating In" };
-  if (ret30d >= 3.0 && ret5d <= -0.5) return { code: "pullback", label: "Pullback" };
+  if (ret30d >= 3.0 && ret5d < 0.0) return { code: "pullback", label: "Pullback" };
   if (ret30d <= -2.0 && ret5d <= 0.0) return { code: "lagging", label: "Lagging" };
   return { code: "neutral", label: "Rangebound" };
 }
 
-function computeBarHorizonReturns(bars) {
+export function computeBarHorizonReturns(bars) {
   if (!Array.isArray(bars) || bars.length < 2) return null;
   const lastBar = bars[bars.length - 1];
   const lastClose = lastBar.close;
@@ -1530,7 +1534,7 @@ export async function fetchEdgeSectorTrends(ctx = null, requestedSymbols = null)
         new Set(
           requestedSymbols
             .map((s) => String(s || "").trim().toUpperCase())
-            .filter((s) => /^[A-Z0-9.\-]{1,6}$/.test(s))
+            .filter((s) => /^[A-Z0-9.\-]{1,10}$/.test(s))
         )
       ).slice(0, 32)
     : [];
@@ -1556,7 +1560,7 @@ export async function fetchEdgeSectorTrends(ctx = null, requestedSymbols = null)
   await Promise.all(
     sectorList.slice(0, 32).map(async (s) => {
       try {
-        const barRes = await fetchCnbcHarmonyCandles(s.symbol, "1d", 260);
+        const barRes = await fetchCnbcHarmonyCandles(normalizeCnbcEquitySymbol(s.symbol), "1d", 260);
         const calc = computeBarHorizonReturns(barRes?.candles || []);
         if (calc) {
           trends[s.symbol] = {
@@ -1577,7 +1581,7 @@ export async function fetchEdgeSectorTrends(ctx = null, requestedSymbols = null)
     trends,
   };
 
-  if (payload.count >= 10) {
+  if (payload.count >= 10 && typeof caches !== "undefined" && caches?.default) {
     const putP = caches.default
       .put(
         cacheReq,
@@ -1726,7 +1730,12 @@ export async function fetchEdgeMarketPulse(ctx = null) {
     sectors,
   };
 
-  if (sectors.length >= 20 && (benchmarks.length > 0 || yieldCurve.length > 0)) {
+  if (
+    sectors.length >= 20 &&
+    (benchmarks.length > 0 || yieldCurve.length > 0) &&
+    typeof caches !== "undefined" &&
+    caches?.default
+  ) {
     const putP = caches.default
       .put(
         cacheReq,

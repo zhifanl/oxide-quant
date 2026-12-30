@@ -4,9 +4,11 @@ import {
   getStoredFreeAiKey,
   setStoredFreeAiKey,
 } from "../services/aiInsights.js";
+import { buildRouteHref } from "../router.js";
 import {
   deleteJournalEntry,
   deletePriceAlert,
+  deleteSavedValuation,
   deriveUserProfileSummary,
   exportWorkspaceBackupJson,
   importWorkspaceBackupJson,
@@ -38,7 +40,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             <p>Organize focused watchlists by sector or single fund family, manage your risk defaults, and launch saved multi-asset portfolios or strategy snapshots across devices.</p>
           </div>
           <div class="hero-actions" id="workspace-account-actions" style="flex-wrap:wrap;">
-            <a href="/coach" class="btn-tonal compact" data-route="coach" title="Sync Wealthsimple / brokerage CSVs and inspect behavioral trading patterns">
+            <a href="${buildRouteHref("coach")}" class="btn-tonal compact" data-route="coach" title="Sync Wealthsimple / brokerage CSVs and inspect behavioral trading patterns">
               <svg class="icon-14"><use href="#ic-compass"></use></svg>
               <span>AI Trade Coach</span>
             </a>
@@ -51,13 +53,13 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               <span>Import JSON</span>
               <input type="file" id="input-ws-import-json" accept=".json,application/json" hidden />
             </label>
-            <a href="/auth" class="btn-tonal compact" id="btn-ws-profile-settings" data-route="auth" ${
+            <a href="${buildRouteHref("auth")}" class="btn-tonal compact" id="btn-ws-profile-settings" data-route="auth" ${
               state.user ? "" : "hidden"
             }>
               <svg class="icon-14"><use href="#ic-user"></use></svg>
               <span>Profile &amp; Security</span>
             </a>
-            <a href="/auth" class="btn-primary compact" id="btn-ws-goto-auth" data-route="auth" ${
+            <a href="${buildRouteHref("auth")}" class="btn-primary compact" id="btn-ws-goto-auth" data-route="auth" ${
               state.user ? "hidden" : ""
             }>Sign In to Sync Devices</a>
             <button type="button" class="btn-outline compact" id="btn-ws-signout" ${
@@ -277,6 +279,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                   <th class="num-col">Implied CAGR</th>
                   <th class="num-col">WACC / Growth / g</th>
                   <th>Date</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody id="ws-valuations-tbody"></tbody>
@@ -334,6 +337,17 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             </table>
           </div>
         </div>
+
+        <div class="surface-card" id="ws-guardrails-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Runtime &amp; Service Guardrails</h2>
+              <span class="card-subtitle">Live API rate-limit tiers, edge cache budget, and $0.00 cost-cap status</span>
+            </div>
+            <span class="badge badge-pass" id="ws-cost-cap-badge">Active ($0.00 Target)</span>
+          </div>
+          <div class="kpi-grid" style="padding:12px 15px;" id="ws-guardrails-grid"></div>
+        </div>
       </section>
     `;
   }
@@ -357,8 +371,44 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         mandateTxt
       )}</strong>. Watchlists, pinned SEC 13F institutions, saved portfolios, strategy snapshots, and paper trading state sync automatically across your devices.`;
     } else {
-      banner.innerHTML = `Guest Mode active — your preferences, watchlists, and saved portfolios are stored locally on this device. <a href="/auth" class="text-action" data-route="auth">Sign in with Google, GitHub, or Email</a> to sync across devices.`;
+      banner.innerHTML = `Guest Mode active — your preferences, watchlists, and saved portfolios are stored locally on this device. <a href="${buildRouteHref("auth")}" class="text-action" data-route="auth">Sign in with Google, GitHub, or Email</a> to sync across devices.`;
     }
+    renderGuardrailsCard();
+  }
+
+  function renderGuardrailsCard() {
+    const grid = $("ws-guardrails-grid");
+    if (!grid) return;
+    const rl = state.edgeRateLimits || {
+      read_per_min: 120,
+      compute_per_min: 35,
+      broker_per_min: 45,
+      ai_per_min: 15,
+    };
+    const kv = state.edgeCostGuard?.kv_budget;
+    const kvLabel = kv ? `${kv.writes_this_hour ?? 0} / ${kv.max_per_hour ?? 35} /hr` : "Local Engine";
+    grid.innerHTML = `
+      <div class="kpi-card">
+        <div class="kpi-label"><span>Read Tier</span><span class="kpi-tag">API</span></div>
+        <div class="kpi-value mono-val">${rl.read_per_min}/min</div>
+        <div class="kpi-sub">Market pulse, 13F &amp; quotes</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label"><span>Compute Tier</span><span class="kpi-tag">WASM</span></div>
+        <div class="kpi-value mono-val">${rl.compute_per_min}/min</div>
+        <div class="kpi-sub">Screener offloads locally</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label"><span>Broker Tier</span><span class="kpi-tag">DESK</span></div>
+        <div class="kpi-value mono-val">${rl.broker_per_min}/min</div>
+        <div class="kpi-sub">Paper broker stream &amp; orders</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label"><span>AI Insights Tier</span><span class="kpi-tag">AI</span></div>
+        <div class="kpi-value mono-val">${rl.ai_per_min}/min</div>
+        <div class="kpi-sub">Cache budget: ${escapeHtml(kvLabel)}</div>
+      </div>
+    `;
   }
 
   function renderStagedChips() {
@@ -790,28 +840,37 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     if (valTbody) {
       const vals = state.savedValuations || [];
       if (!vals.length) {
-        valTbody.innerHTML = `<tr><td colspan="7" class="empty-cell">No saved DCF models yet. Open any stock's "10Y SEC Financials &amp; DCF Lab" tab and click "Save Valuation".</td></tr>`;
+        valTbody.innerHTML = `<tr><td colspan="8" class="empty-cell">No saved DCF models yet. Open any stock's "10Y SEC Financials &amp; DCF Lab" tab and click "Save Valuation".</td></tr>`;
       } else {
-        valTbody.innerHTML = vals
-          .map(
-            (v) => `
-            <tr data-val-sym="${escapeHtml(v.symbol)}">
-              <td class="mono-val" style="font-weight:700">${escapeHtml(v.symbol)}</td>
-              <td class="num-col mono-val" style="font-weight:600">${fmtPrice(Number(v.fair_value))}</td>
-              <td class="num-col mono-val">${fmtPrice(Number(v.spot_price))}</td>
-              <td class="num-col mono-val ${Number(v.upside_pct) >= 0 ? "positive" : "negative"}">${fmtPct(Number(v.upside_pct || 0))}</td>
-              <td class="num-col mono-val">${v.implied_cagr_pct != null ? `${Number(v.implied_cagr_pct).toFixed(1)}%` : "—"}</td>
-              <td class="num-col mono-val">${Number(v.wacc_pct || 9).toFixed(1)}% / ${Number(v.fcf_growth_pct || 10).toFixed(1)}% / ${Number(v.terminal_growth_pct || 2.75).toFixed(2)}%</td>
-              <td class="mono-val">${escapeHtml((v.created_at || "").slice(0, 10))}</td>
-            </tr>`
-          )
-          .join("");
-        valTbody.querySelectorAll("tr[data-val-sym]").forEach((tr) => {
-          tr.addEventListener("click", () => {
+        valTbody.innerHTML = "";
+        for (const v of vals) {
+          const tr = document.createElement("tr");
+          tr.dataset.valSym = v.symbol;
+          tr.innerHTML = `
+            <td class="mono-val" style="font-weight:700">${escapeHtml(v.symbol)}</td>
+            <td class="num-col mono-val" style="font-weight:600">${fmtPrice(Number(v.fair_value))}</td>
+            <td class="num-col mono-val">${fmtPrice(Number(v.spot_price))}</td>
+            <td class="num-col mono-val ${Number(v.upside_pct) >= 0 ? "positive" : "negative"}">${fmtPct(Number(v.upside_pct || 0))}</td>
+            <td class="num-col mono-val">${v.implied_cagr_pct != null ? `${Number(v.implied_cagr_pct).toFixed(1)}%` : "—"}</td>
+            <td class="num-col mono-val">${Number(v.wacc_pct || 9).toFixed(1)}% / ${Number(v.fcf_growth_pct || 10).toFixed(1)}% / ${Number(v.terminal_growth_pct || 2.75).toFixed(2)}%</td>
+            <td class="mono-val">${escapeHtml((v.created_at || "").slice(0, 10))}</td>
+            <td>
+              <div class="saved-wl-actions">
+                <button type="button" class="icon-btn xs btn-del-val" title="Delete valuation"><svg class="icon-13"><use href="#ic-trash"></use></svg></button>
+              </div>
+            </td>
+          `;
+          tr.addEventListener("click", (ev) => {
+            if (ev.target.closest(".btn-del-val")) return;
             state.investorActiveSubtab = "financials";
-            navigateTo("investor", { symbol: tr.dataset.valSym });
+            navigateTo("investor", { symbol: v.symbol });
           });
-        });
+          bindTwoClickDelete(tr.querySelector(".btn-del-val"), async () => {
+            await deleteSavedValuation(v.id);
+            renderTables();
+          });
+          valTbody.appendChild(tr);
+        }
       }
     }
 

@@ -55,7 +55,8 @@ export function escapeHtml(str) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 export function safeHttpUrl(raw) {
@@ -71,7 +72,7 @@ export function safeHttpUrl(raw) {
 }
 
 export function fmtUsd(v, digits = 2) {
-  if (v == null || Number.isNaN(v)) return "—";
+  if (v == null || !Number.isFinite(v)) return "—";
   const sign = v < 0 ? "-" : "";
   return `${sign}$${Math.abs(v).toLocaleString("en-US", {
     minimumFractionDigits: digits,
@@ -81,24 +82,28 @@ export function fmtUsd(v, digits = 2) {
 
 export function fmtCompactUsd(val) {
   if (val == null || !Number.isFinite(val)) return "—";
-  if (val >= 1e12) return `$${(val / 1e12).toFixed(2)}T`;
-  if (val >= 1e9) return `$${(val / 1e9).toFixed(2)}B`;
-  if (val >= 1e6) return `$${(val / 1e6).toFixed(1)}M`;
-  if (val >= 1e3) return `$${(val / 1e3).toFixed(0)}K`;
-  return `$${val.toFixed(0)}`;
+  const sign = val < 0 ? "-" : "";
+  const abs = Math.abs(val);
+  if (abs >= 1e12) return `${sign}$${(abs / 1e12).toFixed(2)}T`;
+  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(1)}M`;
+  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(0)}K`;
+  return `${sign}$${abs.toFixed(0)}`;
 }
 
 export function fmtPrice(v) {
-  if (v == null || Number.isNaN(v)) return "—";
-  const digits = v >= 1000 ? 2 : v >= 5 ? 2 : 4;
-  return `$${v.toLocaleString("en-US", {
+  if (v == null || !Number.isFinite(v)) return "—";
+  const sign = v < 0 ? "-" : "";
+  const abs = Math.abs(v);
+  const digits = abs >= 1000 ? 2 : abs >= 5 ? 2 : 4;
+  return `${sign}$${abs.toLocaleString("en-US", {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   })}`;
 }
 
 export function fmtPct(v, plus = true) {
-  if (v == null || Number.isNaN(v)) return "—";
+  if (v == null || !Number.isFinite(v)) return "—";
   const sign = plus && v > 0 ? "+" : "";
   return `${sign}${v.toFixed(2)}%`;
 }

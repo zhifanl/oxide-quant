@@ -315,6 +315,10 @@ impl PaperBroker {
         );
     }
 
+    pub fn set_seed(&mut self, seed: u64) {
+        self.rng = DeterministicRng::from_seed(seed);
+    }
+
     pub fn push_log(&mut self, level: &'static str, message: String) {
         let ts = self
             .candles
@@ -332,8 +336,12 @@ impl PaperBroker {
     }
 
     fn causal_reference_volume(&self, upto_idx: usize) -> f64 {
-        let start = upto_idx.saturating_sub(20);
-        let slice = &self.candles[start..=upto_idx.min(self.candles.len().saturating_sub(1))];
+        if self.candles.is_empty() {
+            return 10_000.0;
+        }
+        let clamped_idx = upto_idx.min(self.candles.len() - 1);
+        let start = clamped_idx.saturating_sub(20);
+        let slice = &self.candles[start..=clamped_idx];
         let positive: Vec<f64> = slice
             .iter()
             .map(|c| c.volume)
@@ -651,14 +659,16 @@ impl PaperBroker {
                 &self.risk,
             );
             let slip_frac = (impact_bps / 10_000.0).clamp(0.0, 0.05);
+            let half_spread_bps = (0.5 * self.risk.spread_bps).max(0.0);
+            let half_spread_frac = (half_spread_bps / 10_000.0).clamp(0.0, 0.05);
             let mut closed: Option<(f64, f64, String)> = None;
 
             if is_new_bar {
                 if let Some(tp) = pos.take_profit {
                     if candle.open >= tp {
                         closed = Some((
-                            candle.open * (1.0 - slip_frac),
-                            impact_bps,
+                            candle.open * (1.0 - half_spread_frac),
+                            half_spread_bps,
                             format!("Gap-open above take-profit target @ ${:.2}", tp),
                         ));
                     }
@@ -683,8 +693,8 @@ impl PaperBroker {
                 } else if let Some(tp) = pos.take_profit {
                     if candle.high >= tp {
                         closed = Some((
-                            tp * (1.0 - slip_frac),
-                            impact_bps,
+                            tp * (1.0 - half_spread_frac),
+                            half_spread_bps,
                             format!("Live take-profit target hit @ ${:.2}", tp),
                         ));
                     }
@@ -822,19 +832,22 @@ impl PaperBroker {
         if side_low == "sell" || side_low == "close" || side_low == "flatten" {
             return self.flatten_position();
         }
-        if side_low != "buy" || self.open_position.is_some() {
+        if side_low != "buy"
+            || self.open_position.is_some()
+            || !notional_usd.is_finite()
+            || notional_usd <= 0.0
+        {
             return false;
         }
         let idx = self.candles.len().saturating_sub(1);
         let fee_rate = (self.risk.commission_bps / 10_000.0).max(0.0);
         let impact_bps = (0.5 * self.risk.spread_bps + self.risk.slippage_bps).max(0.0);
         let fill = candle.close * (1.0 + (impact_bps / 10_000.0).clamp(0.0, 0.05));
-        let budget = notional_usd
-            .clamp(25.0, self.cash / (1.0 + fee_rate))
-            .max(0.0);
-        if budget < 25.0 || fill <= 0.0 {
+        let max_budget = (self.cash / (1.0 + fee_rate)).max(0.0);
+        if max_budget < 25.0 || !fill.is_finite() || fill <= 0.0 {
             return false;
         }
+        let budget = notional_usd.clamp(25.0, max_budget);
         let qty = budget / fill;
         let fee = budget * fee_rate;
         if budget + fee > self.cash {

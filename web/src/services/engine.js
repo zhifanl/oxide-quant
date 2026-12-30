@@ -5,7 +5,7 @@ import {
   notifyStore,
   state,
 } from "../store.js";
-import { $, isCryptoSymbol } from "../utils/format.js";
+import { $, showToast } from "../utils/format.js";
 import {
   fetchLiveMarketUniverse,
   fetchWasmBatchFundamentals,
@@ -25,12 +25,22 @@ function nextRequestToken(key) {
 function isCurrentRequest(key, token) {
   return requestTokens.get(key) === token;
 }
+let lastRateLimitToastAt = 0;
 async function fetchJson(url, options = {}) {
   const resp = await fetch(url, options);
   let data = null;
   try {
     data = await resp.json();
   } catch (_) {}
+  if (resp.status === 429) {
+    const retrySec = Number(resp.headers.get("Retry-After") || data?.retry_after_sec || 15);
+    const now = Date.now();
+    if (now - lastRateLimitToastAt > 4000) {
+      lastRateLimitToastAt = now;
+      showToast(`Rate limit reached — cooling down for ${Math.max(1, Math.round(retrySec))}s.`);
+    }
+    throw new Error(data?.message || data?.error || `Rate limited (retry in ${retrySec}s)`);
+  }
   if (!resp.ok) {
     throw new Error(data?.error || `Request failed (${resp.status})`);
   }
@@ -135,7 +145,7 @@ function getWasmWorker() {
   if (wasmWorkerBroken || typeof Worker === "undefined") return null;
   if (!wasmWorker) {
     try {
-      const workerUrl = new URL("../workers/wasmWorker.js?v=6.6.0", import.meta.url);
+      const workerUrl = new URL("../workers/wasmWorker.js?v=6.7.0", import.meta.url);
       wasmWorker = new Worker(workerUrl, { type: "module" });
       wasmWorker.onmessage = (ev) => {
         const { id, ok, result, error } = ev.data || {};
@@ -167,7 +177,7 @@ function getWasmWorker() {
 async function ensureBrowserWasm() {
   if (state.wasm) return state.wasm;
   if (!browserWasmPromise) {
-    const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.6.0", import.meta.url).href;
+    const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=6.7.0", import.meta.url).href;
     browserWasmPromise = import(wasmEntryUrl)
       .then(async (mod) => {
         await mod.default();
@@ -232,6 +242,8 @@ export async function initRuntimeEngine() {
         state.edgeColo = health.edge_colo || null;
         state.turnstileSitekey = health.turnstile_sitekey || null;
         state.edgeCapabilities = health.capabilities || null;
+        state.edgeRateLimits = health.rate_limits || null;
+        state.edgeCostGuard = health.cost_guard || null;
 
         const badge = $("runtime-badge");
         if (badge) {
@@ -701,12 +713,30 @@ export async function executeScreener(opts = {}) {
           candles: ds.candles,
         };
       });
-      report = await callBrowserWasmJson("wasm_run_screener_json", {
-        assets,
-        strategy_id: state.strategyId,
-        params,
-        risk,
-      });
+      try {
+        report = await callBrowserWasmJson("wasm_run_screener_json", {
+          assets,
+          strategy_id: state.strategyId,
+          params,
+          risk,
+        });
+      } catch (wasmErr) {
+        if (state.runtimeMode === "server" && !state.isCloudflareEdge) {
+          report = await fetchJson(`${ASSET_PREFIX}api/screener`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              symbols: syms.slice(0, 75),
+              twelve_data_key: state.twelveDataKey || null,
+              strategy_id: state.strategyId,
+              params,
+              risk,
+            }),
+          });
+        } else {
+          throw wasmErr;
+        }
+      }
       if (report) report.cohort = activeCohort;
     }
   } finally {

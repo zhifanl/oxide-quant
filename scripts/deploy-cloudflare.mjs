@@ -54,7 +54,9 @@ function collectAssets(dir, prefix = "") {
       e.name === ".nojekyll" ||
       e.name === ".assetsignore" ||
       e.name === "_headers" ||
-      e.name === "_redirects"
+      e.name === "_redirects" ||
+      e.name === ".DS_Store" ||
+      e.name.endsWith(".map")
     ) {
       continue;
     }
@@ -84,39 +86,80 @@ function collectAssets(dir, prefix = "") {
   return files;
 }
 
-async function cfFetch(url, options = {}, token = API_TOKEN) {
-  const resp = await fetch(url, {
-    ...options,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(options.headers || {}),
-    },
-  });
-  const json = await resp.json();
-  if (!resp.ok || !json.success) {
-    throw new Error(
-      `Cloudflare API ${resp.status} on ${url}: ${JSON.stringify(json.errors || json)}`
-    );
+async function cfFetch(url, options = {}, token = API_TOKEN, retries = 2) {
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const resp = await fetch(url, {
+        ...options,
+        signal: options.signal || AbortSignal.timeout(25_000),
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...(options.headers || {}),
+        },
+      });
+      const json = await resp.json();
+      if (!resp.ok || !json.success) {
+        const err = new Error(
+          `Cloudflare API ${resp.status} on ${url}: ${JSON.stringify(json.errors || json)}`
+        );
+        err.status = resp.status;
+        if (resp.status >= 500 && attempt < retries) {
+          lastErr = err;
+          await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+          continue;
+        }
+        throw err;
+      }
+      return json;
+    } catch (err) {
+      lastErr = err;
+      if (err?.status && err.status < 500) throw err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+        continue;
+      }
+      throw lastErr;
+    }
   }
-  return json;
+  throw lastErr;
 }
 
-async function verifyLiveDeployment(baseUrl) {
-  for (let attempt = 0; attempt < 4; attempt++) {
+async function verifyLiveDeployment(baseUrl, expectedVersion) {
+  for (let attempt = 0; attempt < 5; attempt++) {
     try {
-      const [hResp, vResp] = await Promise.all([
-        fetch(`${baseUrl}/api/health`),
-        fetch(`${baseUrl}/api/validate`),
+      const [hResp, vResp, cResp, iResp, pResp] = await Promise.all([
+        fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(12_000) }),
+        fetch(`${baseUrl}/api/validate`, { signal: AbortSignal.timeout(12_000) }),
+        fetch(`${baseUrl}/api/catalog`, { signal: AbortSignal.timeout(12_000) }),
+        fetch(`${baseUrl}/api/invite/status`, { signal: AbortSignal.timeout(12_000) }),
+        fetch(`${baseUrl}/api/market-pulse`, { signal: AbortSignal.timeout(15_000) }),
       ]);
-      if (hResp.ok && vResp.ok) {
-        const health = await hResp.json();
-        const audit = await vResp.json();
-        if (health.status === "ok" && audit.all_passed) {
-          return { health, audit };
+      if (hResp.ok && vResp.ok && cResp.ok && iResp.ok && pResp.ok) {
+        const [health, audit, catalog, invite, pulse] = await Promise.all([
+          hResp.json(),
+          vResp.json(),
+          cResp.json(),
+          iResp.json(),
+          pResp.json(),
+        ]);
+        const verOk = !expectedVersion || health.version === expectedVersion;
+        if (
+          health.status === "ok" &&
+          verOk &&
+          audit.all_passed &&
+          audit.total_checks >= 20 &&
+          Array.isArray(catalog?.strategies) &&
+          catalog.strategies.length === 8 &&
+          invite?.required === true &&
+          Array.isArray(pulse?.sectors) &&
+          pulse.sectors.length >= 20
+        ) {
+          return { health, audit, sectorsCount: pulse.sectors.length };
         }
       }
     } catch (_) {}
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, 1800));
   }
   return null;
 }
@@ -174,7 +217,11 @@ async function main() {
   try {
     const list = await cfFetch(`${API_BASE}/workers/scripts`);
     scriptExists = (list.result || []).some((s) => s.id === SCRIPT_NAME);
-  } catch (_) {}
+  } catch (err) {
+    if (err?.status !== 404) {
+      throw new Error(`Unable to inspect existing Workers scripts: ${err.message}`);
+    }
+  }
 
   const rawBranch =
     process.env.GITHUB_HEAD_REF ||
@@ -254,6 +301,7 @@ async function main() {
   for (const modName of [
     "worker.mjs",
     "brokerDO.mjs",
+    "edgeSecurity.mjs",
     "geminiAi.mjs",
     "marketData.mjs",
     "secEdgar.mjs",
@@ -308,23 +356,27 @@ async function main() {
     console.log(`Deployed Production Cloudflare Worker: ${targetUrl}`);
   }
 
-  const verified = await verifyLiveDeployment(targetUrl);
+  const pkgVer = JSON.parse(fs.readFileSync(path.resolve("package.json"), "utf8")).version;
+  const verified = await verifyLiveDeployment(targetUrl, pkgVer);
   if (verified) {
     console.log(
-      `Live Edge Verification Passed: v${verified.health.version} (${verified.health.edge_colo}) — ${verified.audit.passed_count}/${verified.audit.total_checks} invariants green.`
+      `Live Edge Verification Passed: v${verified.health.version} (${verified.health.edge_colo}) — ${verified.audit.passed_count}/${verified.audit.total_checks} invariants green, ${verified.sectorsCount} sectors live.`
     );
     appendStepSummary(
       `### Cloudflare Edge Deployment Succeeded\n` +
         `- **Target URL:** [${targetUrl}](${targetUrl})\n` +
         `- **Runtime:** \`${verified.health.engine}\` v\`${verified.health.version}\` (Colo: \`${verified.health.edge_colo}\`)\n` +
         `- **Quantitative Invariant Audit:** \`${verified.audit.passed_count}/${verified.audit.total_checks}\` checks passed\n` +
+        `- **Live Sector Heatmap:** \`${verified.sectorsCount}\` sectors live\n` +
         `- **Static Assets Registered:** \`${assets.length}\` files`
     );
   } else {
     appendStepSummary(
       `### Cloudflare Edge Smoke Verification Failed\n- **Target URL:** [${targetUrl}](${targetUrl})`
     );
-    throw new Error(`Post-deploy smoke check (/api/health + /api/validate) failed on ${targetUrl}`);
+    throw new Error(
+      `Post-deploy smoke check (/api/health v${pkgVer} + 20/20 /api/validate + /api/market-pulse) failed on ${targetUrl}`
+    );
   }
 }
 

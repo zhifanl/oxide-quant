@@ -622,8 +622,9 @@ pub fn analyze_trading_psychology(req: &PsychologyAnalysisRequest) -> TradingPsy
         if fill.price > 0.0 {
             latest_price_by_sym.insert(fill.symbol.clone(), fill.price);
         }
-        let month_key = if fill.executed_at.len() >= 7 {
-            fill.executed_at[..7].to_string()
+        let month_prefix: String = fill.executed_at.chars().take(7).collect();
+        let month_key = if month_prefix.chars().count() == 7 {
+            month_prefix
         } else {
             "Unknown".to_string()
         };

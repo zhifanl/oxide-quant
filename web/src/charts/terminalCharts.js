@@ -270,8 +270,10 @@ export function createTerminalChartsManager({ clearPresetHighlight }) {
     }
 
     if (res.candles.length > 0) {
-      $("chart-date-from").value = fmtIsoDate(res.candles[0].timestamp);
-      $("chart-date-to").value = fmtIsoDate(res.candles[res.candles.length - 1].timestamp);
+      if ($("chart-date-from")) $("chart-date-from").value = fmtIsoDate(res.candles[0].timestamp);
+      if ($("chart-date-to")) {
+        $("chart-date-to").value = fmtIsoDate(res.candles[res.candles.length - 1].timestamp);
+      }
       renderPriceInspector(res.candles[res.candles.length - 1].timestamp);
     }
   }

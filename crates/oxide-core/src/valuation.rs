@@ -65,6 +65,9 @@ pub struct DcfReport {
     pub sensitivity_matrix: Vec<DcfSensitivityRow>,
 }
 
+const MIN_FCF_GROWTH_PCT: f64 = -25.0;
+const MAX_FCF_GROWTH_PCT: f64 = 60.0;
+
 fn evaluate_dcf_fair_value(
     fcf_ttm: f64,
     cash: f64,
@@ -79,7 +82,7 @@ fn evaluate_dcf_fair_value(
     let safe_wacc = wacc_pct.max(safe_g + 1.0).clamp(4.0, 22.0);
     let wacc = safe_wacc / 100.0;
     let g_term = safe_g / 100.0;
-    let g_init = fcf_growth_pct.clamp(-30.0, 60.0) / 100.0;
+    let g_init = fcf_growth_pct.clamp(MIN_FCF_GROWTH_PCT, MAX_FCF_GROWTH_PCT) / 100.0;
 
     let mut cur_fcf = fcf_ttm;
     let mut pv_stage1 = 0.0;
@@ -126,8 +129,8 @@ fn solve_reverse_dcf_cagr(
     if !(target_price > 0.0 && fcf_ttm > 0.0 && shares > 0.0) {
         return None;
     }
-    let mut lo = -25.0_f64;
-    let mut hi = 65.0_f64;
+    let mut lo = MIN_FCF_GROWTH_PCT;
+    let mut hi = MAX_FCF_GROWTH_PCT;
 
     let (v_lo, _, _, _, _, _) = evaluate_dcf_fair_value(
         fcf_ttm,
@@ -180,7 +183,9 @@ pub fn compute_dcf_and_reverse_dcf(req: &DcfRequest) -> DcfReport {
     let price = req.current_price.max(0.01);
     let wacc = req.wacc_pct.clamp(5.0, 20.0);
     let term_g = req.terminal_growth_pct.clamp(1.0, (wacc - 1.0).max(1.0));
-    let fcf_g = req.fcf_growth_pct.clamp(-25.0, 50.0);
+    let fcf_g = req
+        .fcf_growth_pct
+        .clamp(MIN_FCF_GROWTH_PCT, MAX_FCF_GROWTH_PCT);
     let mos_target = req.target_margin_of_safety_pct.clamp(0.0, 50.0);
 
     let (fair_val, ev, eq_val, pv_s1, pv_tv, projections) = evaluate_dcf_fair_value(

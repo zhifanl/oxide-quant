@@ -305,14 +305,38 @@ export function initShellChrome({ openCommandModal }) {
     navigateTo("home");
   });
 
+  function setMobileMoreSheetOpen(open) {
+    const sheet = $("mobile-more-sheet");
+    const backdrop = $("mobile-more-backdrop");
+    const moreBtn = $("btn-mobile-more-nav");
+    if (sheet) sheet.hidden = !open;
+    if (backdrop) backdrop.hidden = !open;
+    if (moreBtn) moreBtn.setAttribute("aria-expanded", String(Boolean(open)));
+  }
+
   $("btn-mobile-nav-toggle")?.addEventListener("click", () => {
     const nav = $("primary-hub-nav");
     if (!nav) return;
     const nextOpen = !nav.classList.contains("mobile-open");
     nav.classList.toggle("mobile-open", nextOpen);
     $("btn-mobile-nav-toggle")?.setAttribute("aria-expanded", String(nextOpen));
+    if (nextOpen) setMobileMoreSheetOpen(false);
     updateShellStickyOffset();
   });
+
+  $("btn-mobile-more-nav")?.addEventListener("click", () => {
+    const sheet = $("mobile-more-sheet");
+    if (!sheet) return;
+    const nextOpen = sheet.hidden;
+    setMobileMoreSheetOpen(nextOpen);
+    const nav = $("primary-hub-nav");
+    if (nextOpen && nav?.classList.contains("mobile-open")) {
+      nav.classList.remove("mobile-open");
+      $("btn-mobile-nav-toggle")?.setAttribute("aria-expanded", "false");
+    }
+  });
+  $("btn-close-mobile-sheet")?.addEventListener("click", () => setMobileMoreSheetOpen(false));
+  $("mobile-more-backdrop")?.addEventListener("click", () => setMobileMoreSheetOpen(false));
 
   $("btn-toggle-quant-lab")?.addEventListener("click", () => {
     state.quantLabExpanded = !state.quantLabExpanded;

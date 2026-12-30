@@ -2,7 +2,7 @@
   <img src="./docs/images/hero-banner.jpg" alt="OxideQuant — Institutional Rust + WebAssembly Research, AI Trade Coach & Quant Workstation" width="100%" />
 </p>
 
-<h1 align="center">OxideQuant v6.4</h1>
+<h1 align="center">OxideQuant v6.7</h1>
 
 <p align="center">
   <img src="./web/assets/logo-128.png" alt="OxideQuant Brand Logo" width="64" height="64" />
@@ -10,7 +10,7 @@
 
 <p align="center">
   <strong>100% Live, Zero-Hardcoded Rust + WebAssembly One-Stop Investment Research, Multi-Broker AI Trade Coach &amp; Causal Quant Workstation</strong><br/>
-  <em>Bilingual <code>EN / 中文</code> · 20-Year SEC XBRL &amp; Valuation Bands · Wall Street Analyst Targets · Multi-Broker Psychology Audit · 20/20 Mathematical Invariants · Strict \$0.00 Free-Tier Architecture</em>
+  <em>Bilingual <code>EN / 中文</code> · 32-Sector Multi-Horizon Heatmap (1D–YTD) · 48+ Superstar 13F Funds · 20-Year SEC XBRL &amp; Valuation Bands · Wall Street Targets · Multi-Broker AI Trade Coach · 20/20 Mathematical Invariants · Strict $0.00 Free-Tier Architecture</em>
 </p>
 
 <p align="center">
@@ -19,6 +19,7 @@
   <a href="https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-cloudflare.yml"><img src="https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-cloudflare.yml/badge.svg" alt="Cloudflare Edge CI/CD" /></a>
   <a href="https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-supabase.yml"><img src="https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-supabase.yml/badge.svg" alt="Supabase Edge CI/CD" /></a>
   <a href="https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml"><img src="https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml/badge.svg" alt="Deploy WASM Terminal" /></a>
+  <a href="https://github.com/zhifanl/oxide-quant/actions/workflows/health-canary.yml"><img src="https://github.com/zhifanl/oxide-quant/actions/workflows/health-canary.yml/badge.svg" alt="Daily Live Health Canary" /></a>
   <a href="https://oxide-quant.zhifanli2000.workers.dev/"><img src="https://img.shields.io/badge/Cloudflare_Edge-Workers_%2B_Rust_WASM_%2B_SQLite_DO-f38020?style=flat&logo=cloudflare" alt="Cloudflare Edge" /></a>
   <a href="https://zhifanl.github.io/oxide-quant/"><img src="https://img.shields.io/badge/GitHub_Pages-Static_Rust_WASM-2563eb?style=flat&logo=webassembly" alt="GitHub Pages Mirror" /></a>
   <a href="./supabase/migrations/20261229013755_user_tracked_institutions.sql"><img src="https://img.shields.io/badge/Cloud_DB-Supabase_Postgres_%2B_RLS-16a34a?style=flat" alt="Supabase Postgres" /></a>
