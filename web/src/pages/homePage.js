@@ -1,4 +1,5 @@
 import { openCommandModal } from "../components/commandModal.js";
+import { ACTIVATION_STEPS, loadActivation } from "../components/activation.js";
 import { buildRouteHref } from "../router.js";
 import { addSymbolToPortfolio } from "../components/shell.js";
 import {
@@ -134,12 +135,33 @@ export function createPageController({ navigateTo }) {
               <svg class="icon-14"><use href="#ic-pie"></use></svg>
               <span>Portfolio Hub</span>
             </button>
-            <button type="button" class="btn-primary" id="btn-home-refresh">
+            <button type="button" class="btn-primary" id="btn-home-activation-audit">
+              <span>Run 60-Second Audit — No Sign-Up</span>
+            </button>
+            <button type="button" class="btn-outline" id="btn-home-refresh">
               <svg class="icon-14"><use href="#ic-refresh"></use></svg>
               <span>Refresh Pulse</span>
             </button>
           </div>
         </div>
+
+        ${(() => {
+          const done = loadActivation();
+          const doneCount = ACTIVATION_STEPS.filter((s) => done[s.id]).length;
+          if (doneCount === ACTIVATION_STEPS.length) return "";
+          return `<div class="surface-card" id="activation-card">
+            <div class="card-header"><div>
+              <h2 class="card-title">Start in 60 Seconds (${doneCount}/${ACTIVATION_STEPS.length})</h2>
+              <span class="card-subtitle">No account needed. Audit a strategy, check the Validation Badge, then paper-trade it.</span>
+            </div></div>
+            <div class="legend-strip" style="padding:0 15px 14px;">
+              ${ACTIVATION_STEPS.map(
+                (s) =>
+                  `<button type="button" class="btn-outline xs" data-activation-route="${s.route}" ${done[s.id] ? "disabled" : ""}>${done[s.id] ? "Done: " : ""}${s.label}</button>`
+              ).join("")}
+            </div>
+          </div>`;
+        })()}
 
         <!-- 1. Macro Benchmarks Strip -->
         <div class="macro-grid" id="home-macro-grid">
@@ -755,6 +777,19 @@ export function createPageController({ navigateTo }) {
         navigateTo("portfolio");
       });
       $("btn-home-refresh")?.addEventListener("click", () => refreshAll(true));
+      const goActivation = (route) => {
+        const sym = state.symbol || state.watchlist?.[0] || "";
+        if ((route === "terminal" || route === "investor") && !sym) {
+          openCommandModal("primary");
+          showToast("Pick any ticker first — the audit runs on it, no sign-up needed.");
+          return;
+        }
+        navigateTo(route, sym ? { symbol: sym } : {});
+      };
+      $("btn-home-activation-audit")?.addEventListener("click", () => goActivation("terminal"));
+      outlet.querySelectorAll("[data-activation-route]").forEach((btn) =>
+        btn.addEventListener("click", () => goActivation(btn.dataset.activationRoute))
+      );
 
       outlet.querySelectorAll("#home-sector-scope .seg-item").forEach((btn) => {
         btn.addEventListener("click", () => {
