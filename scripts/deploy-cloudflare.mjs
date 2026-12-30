@@ -131,13 +131,18 @@ async function verifyLiveDeployment(baseUrl, expectedVersion) {
     try {
       const inviteCode = String(process.env.INVITE_CODE || "").trim();
       let authHeaders = {};
+      let unauthGateStatus = 0;
       if (inviteCode) {
-        const verifyResp = await fetch(`${baseUrl}/api/invite/verify`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code: inviteCode }),
-          signal: AbortSignal.timeout(12_000),
-        });
+        const [unauthProbe, verifyResp] = await Promise.all([
+          fetch(`${baseUrl}/api/validate`, { signal: AbortSignal.timeout(12_000) }),
+          fetch(`${baseUrl}/api/invite/verify`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ code: inviteCode }),
+            signal: AbortSignal.timeout(12_000),
+          }),
+        ]);
+        unauthGateStatus = unauthProbe.status;
         const verifyBody = verifyResp.ok ? await verifyResp.json() : null;
         if (verifyBody?.invite_token) {
           authHeaders = { "X-Oxide-Invite-Token": verifyBody.invite_token };
@@ -187,11 +192,13 @@ async function verifyLiveDeployment(baseUrl, expectedVersion) {
           auditTotal: audit.total_checks,
           strategies: catalog?.strategies?.length,
           inviteRequired: invite?.required,
+          unauthGateStatus,
           sectors: pulse?.sectors?.length,
         });
         if (
           health.status === "ok" &&
           verOk &&
+          unauthGateStatus === 401 &&
           audit.all_passed &&
           audit.total_checks >= 20 &&
           Array.isArray(catalog?.strategies) &&
