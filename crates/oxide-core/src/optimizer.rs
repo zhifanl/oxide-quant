@@ -1,6 +1,6 @@
 use crate::analytics::compute_psr_and_dsr;
-use crate::backtest::{infer_bars_per_year, run_backtest_core_from_index, run_backtest_core_only};
-use crate::indicators::build_indicators;
+use crate::backtest::{infer_bars_per_year, run_backtest_core_from_index};
+use crate::indicators::{build_indicators_from_base, build_shared_base_indicators};
 use crate::types::{Candle, ExecutionRiskConfig, StrategyId, StrategyParameters};
 use serde::{Deserialize, Serialize};
 
@@ -146,12 +146,22 @@ pub fn run_walk_forward_optimization(
     let evaluated = candidate_configs.len();
     let mut scored = Vec::with_capacity(evaluated);
     let bars_per_year_sqrt = infer_bars_per_year(symbol, candles).sqrt();
+    let is_shared_base = build_shared_base_indicators(is_candles, base_params, base_risk);
 
     for (p, stop_m) in candidate_configs {
         let mut r = base_risk.clone();
         r.atr_stop_multiplier = stop_m;
 
-        let is_m = run_backtest_core_only(symbol, is_candles, strategy_id, &p, &r);
+        let is_indicators = build_indicators_from_base(&is_shared_base, is_candles, &p, &r);
+        let is_m = run_backtest_core_from_index(
+            symbol,
+            is_candles,
+            &is_indicators,
+            0,
+            strategy_id,
+            &p,
+            &r,
+        );
         if is_m.total_trades < min_in_sample_trades {
             continue;
         }
@@ -193,11 +203,12 @@ pub fn run_walk_forward_optimization(
     scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     scored.truncate(8);
 
+    let full_shared_base = build_shared_base_indicators(candles, base_params, base_risk);
     let mut top_candidates = Vec::with_capacity(scored.len());
     for (idx, (score, p, stop_m, is_m)) in scored.into_iter().enumerate() {
         let mut r = base_risk.clone();
         r.atr_stop_multiplier = stop_m;
-        let full_indicators = build_indicators(candles, &p, &r);
+        let full_indicators = build_indicators_from_base(&full_shared_base, candles, &p, &r);
         let oos_m = run_backtest_core_from_index(
             symbol,
             candles,

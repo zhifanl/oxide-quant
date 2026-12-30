@@ -147,11 +147,11 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               </div>
 
               <div class="seg-control compact" id="chart-range-presets">
-                ${["1M", "3M", "6M", "YTD", "1Y", "ALL"]
+                ${["1M", "3M", "6M", "YTD", "1Y", "3Y", "5Y", "10Y", "MAX"]
                   .map(
                     (r) =>
                       `<button type="button" class="seg-item ${
-                        r === "ALL" ? "active" : ""
+                        r === "MAX" ? "active" : ""
                       }" data-range="${r}">${r}</button>`
                   )
                   .join("")}
@@ -509,7 +509,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         state.railCollapsed ? "full-width" : "with-rail"
       );
 
-      charts.initCharts(() => setHorizonPreset("ALL"));
+      charts.initCharts(() => setHorizonPreset("MAX"));
 
       onResize = () => charts.resize();
       window.addEventListener("resize", onResize);
@@ -565,12 +565,12 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         });
       });
 
-      $("btn-floating-reset-zoom").addEventListener("click", () => setHorizonPreset("ALL"));
+      $("btn-floating-reset-zoom").addEventListener("click", () => setHorizonPreset("MAX"));
       $("btn-chart-zoom-in").addEventListener("click", () => charts.zoom(0.7));
       $("btn-chart-zoom-out").addEventListener("click", () => charts.zoom(1.4));
       $("btn-chart-pan-left").addEventListener("click", () => charts.pan(-1));
       $("btn-chart-pan-right").addEventListener("click", () => charts.pan(1));
-      $("btn-fit-price").addEventListener("click", () => setHorizonPreset("ALL"));
+      $("btn-fit-price").addEventListener("click", () => setHorizonPreset("MAX"));
 
       outlet.querySelectorAll("#chart-range-presets .seg-item").forEach((btn) => {
         btn.addEventListener("click", () => setHorizonPreset(btn.dataset.range));
@@ -699,7 +699,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           charts.zoom(1.33);
         } else if (e.key === "0") {
           e.preventDefault();
-          setHorizonPreset("ALL");
+          setHorizonPreset("MAX");
         }
       };
       window.addEventListener("keydown", onKeyDown);

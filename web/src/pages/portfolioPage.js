@@ -151,6 +151,26 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                     .join("")}
                 </div>
               </div>
+
+              <div class="mt-12">
+                <span class="field-label">Historical Sample Horizon</span>
+                <div class="seg-control" id="portfolio-depth-group">
+                  ${[
+                    [252, "1Y"],
+                    [756, "3Y"],
+                    [1260, "5Y"],
+                    [2520, "10Y"],
+                    [12000, "MAX"],
+                  ]
+                    .map(
+                      ([lim, label]) =>
+                        `<button type="button" class="seg-item ${
+                          (lim === 12000 ? state.limit >= 10000 : state.limit === lim) ? "active" : ""
+                        }" data-plimit="${lim}">${label}</button>`
+                    )
+                    .join("")}
+                </div>
+              </div>
             </div>
 
             <div>
@@ -872,6 +892,16 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           state.portfolioCadence = btn.dataset.cadence;
           outlet
             .querySelectorAll("#portfolio-cadence-group .seg-item")
+            .forEach((b) => b.classList.toggle("active", b === btn));
+          await runSolver();
+        });
+      });
+
+      outlet.querySelectorAll("#portfolio-depth-group .seg-item").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          state.limit = Number(btn.dataset.plimit) || 2520;
+          outlet
+            .querySelectorAll("#portfolio-depth-group .seg-item")
             .forEach((b) => b.classList.toggle("active", b === btn));
           await runSolver();
         });

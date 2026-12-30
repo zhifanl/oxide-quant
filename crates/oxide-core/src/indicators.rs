@@ -69,14 +69,20 @@ pub fn compute_kama(
     let mut prev_kama = closes[er_p];
     kama[er_p] = Some(prev_kama);
 
+    let mut rolling_vol = 0.0_f64;
+    for k in 1..=er_p {
+        rolling_vol += (closes[k] - closes[k - 1]).abs();
+    }
+
     for i in er_p..n {
-        let direction = (closes[i] - closes[i - er_p]).abs();
-        let mut volatility = 0.0;
-        for k in (i + 1 - er_p)..=i {
-            volatility += (closes[k] - closes[k - 1]).abs();
+        if i > er_p {
+            rolling_vol +=
+                (closes[i] - closes[i - 1]).abs() - (closes[i - er_p] - closes[i - er_p - 1]).abs();
+            rolling_vol = rolling_vol.max(0.0);
         }
-        let er = if volatility > 1e-12 {
-            (direction / volatility).clamp(0.0, 1.0)
+        let direction = (closes[i] - closes[i - er_p]).abs();
+        let er = if rolling_vol > 1e-12 {
+            (direction / rolling_vol).clamp(0.0, 1.0)
         } else {
             0.0
         };
@@ -91,7 +97,7 @@ pub fn compute_kama(
     (kama, er_out)
 }
 
-/// Compute causal rolling Volume-Weighted Average Price (`VWAP`) over `period` bars.
+/// Compute causal rolling Volume-Weighted Average Price (`VWAP`) over `period` bars in O(N).
 /// Falls back cleanly to equal-weighted typical price when volume is zero (e.g., open-end mutual fund NAVs).
 pub fn compute_rolling_vwap(candles: &[Candle], period: usize) -> Vec<Option<f64>> {
     let n = candles.len();
@@ -100,23 +106,33 @@ pub fn compute_rolling_vwap(candles: &[Candle], period: usize) -> Vec<Option<f64
         return out;
     }
 
-    for i in (period - 1)..n {
-        let slice = &candles[(i + 1 - period)..=i];
-        let mut tp_vol_sum = 0.0;
-        let mut vol_sum = 0.0;
-        let mut tp_plain_sum = 0.0;
-        for c in slice {
-            let tp = (c.high + c.low + c.close) / 3.0;
-            let v = c.volume.max(0.0);
-            tp_vol_sum += tp * v;
-            vol_sum += v;
-            tp_plain_sum += tp;
+    let mut tp_vol_sum = 0.0_f64;
+    let mut vol_sum = 0.0_f64;
+    let mut tp_plain_sum = 0.0_f64;
+
+    for (i, c) in candles.iter().enumerate() {
+        let tp = (c.high + c.low + c.close) / 3.0;
+        let v = c.volume.max(0.0);
+        tp_vol_sum += tp * v;
+        vol_sum += v;
+        tp_plain_sum += tp;
+
+        if i >= period {
+            let old = &candles[i - period];
+            let old_tp = (old.high + old.low + old.close) / 3.0;
+            let old_v = old.volume.max(0.0);
+            tp_vol_sum -= old_tp * old_v;
+            vol_sum = (vol_sum - old_v).max(0.0);
+            tp_plain_sum -= old_tp;
         }
-        out[i] = if vol_sum > 1e-6 {
-            Some(tp_vol_sum / vol_sum)
-        } else {
-            Some(tp_plain_sum / period as f64)
-        };
+
+        if i + 1 >= period {
+            out[i] = if vol_sum > 1e-6 {
+                Some(tp_vol_sum / vol_sum)
+            } else {
+                Some(tp_plain_sum / period as f64)
+            };
+        }
     }
 
     out
@@ -312,7 +328,151 @@ pub fn estimate_ou_half_life(closes: &[f64]) -> f64 {
     (raw_hl * df_penalty).clamp(1.5, 120.0)
 }
 
+fn estimate_hurst_from_log_rets(
+    log_rets: &[f64],
+    scales: &[usize; 4],
+    ln_scales: &[f64; 4],
+    ln_expected_rs: &[f64; 4],
+) -> f64 {
+    if log_rets.len() < 23 {
+        return 0.50;
+    }
+    let mut xs = [0.0_f64; 4];
+    let mut ys = [0.0_f64; 4];
+    let mut ws = [0.0_f64; 4];
+    let mut count = 0_usize;
+
+    for s_idx in 0..4 {
+        let k = scales[s_idx];
+        if log_rets.len() < k {
+            continue;
+        }
+        let chunks = log_rets.len() / k;
+        if chunks == 0 {
+            continue;
+        }
+        let mut rs_sum = 0.0_f64;
+        let mut valid_chunks = 0_usize;
+        for c_idx in 0..chunks {
+            let sub = &log_rets[(c_idx * k)..((c_idx + 1) * k)];
+            let mean = sub.iter().sum::<f64>() / k as f64;
+            let mut var_acc = 0.0_f64;
+            let mut cum = 0.0_f64;
+            let mut min_cum = 0.0_f64;
+            let mut max_cum = 0.0_f64;
+            for &r in sub {
+                let d = r - mean;
+                var_acc += d * d;
+                cum += d;
+                if cum < min_cum {
+                    min_cum = cum;
+                }
+                if cum > max_cum {
+                    max_cum = cum;
+                }
+            }
+            let std = (var_acc / k as f64).sqrt();
+            let range = max_cum - min_cum;
+            if std > 1e-12 && range > 1e-12 {
+                rs_sum += range / std;
+                valid_chunks += 1;
+            }
+        }
+        if valid_chunks > 0 {
+            let avg_rs = rs_sum / valid_chunks as f64;
+            if avg_rs > 0.0 {
+                xs[count] = ln_scales[s_idx];
+                ys[count] = avg_rs.ln() - ln_expected_rs[s_idx];
+                ws[count] = valid_chunks as f64;
+                count += 1;
+            }
+        }
+    }
+
+    if count < 2 {
+        return 0.50;
+    }
+    let w_sum: f64 = ws[..count].iter().sum();
+    if w_sum <= 1e-12 {
+        return 0.50;
+    }
+    let mut mx = 0.0_f64;
+    let mut my = 0.0_f64;
+    for i in 0..count {
+        mx += xs[i] * ws[i];
+        my += ys[i] * ws[i];
+    }
+    mx /= w_sum;
+    my /= w_sum;
+
+    let mut num = 0.0_f64;
+    let mut den = 0.0_f64;
+    for i in 0..count {
+        let dx = xs[i] - mx;
+        num += ws[i] * dx * (ys[i] - my);
+        den += ws[i] * dx * dx;
+    }
+    if den <= 1e-12 {
+        0.50
+    } else {
+        (0.50 + num / den).clamp(0.08, 0.92)
+    }
+}
+
+fn estimate_ou_from_logs(logs: &[f64], diffs: &[f64]) -> f64 {
+    if logs.len() < 20 || diffs.len() + 1 != logs.len() {
+        return 60.0;
+    }
+    let n = diffs.len();
+    let x = &logs[..n];
+    let mx = x.iter().sum::<f64>() / n as f64;
+    let my = diffs.iter().sum::<f64>() / n as f64;
+    let mut num = 0.0_f64;
+    let mut den = 0.0_f64;
+    for i in 0..n {
+        let dx = x[i] - mx;
+        num += dx * (diffs[i] - my);
+        den += dx * dx;
+    }
+    if den <= 1e-12 {
+        return 60.0;
+    }
+    let beta = num / den;
+    if beta >= -1e-5 {
+        return 120.0;
+    }
+    let alpha = my - beta * mx;
+    let dof = (n.saturating_sub(2)).max(1) as f64;
+    let mut rss = 0.0_f64;
+    for i in 0..n {
+        let resid = diffs[i] - (alpha + beta * x[i]);
+        rss += resid * resid;
+    }
+    let se_beta = ((rss / dof) / den).max(0.0).sqrt();
+    let t_df = if se_beta > 1e-12 {
+        beta / se_beta
+    } else {
+        -10.0
+    };
+    if t_df > -1.25 {
+        return 90.0;
+    }
+    let phi = 1.0 + beta;
+    let raw_hl = if phi <= 0.02 {
+        1.5
+    } else {
+        -std::f64::consts::LN_2 / phi.ln()
+    };
+    let df_penalty = if t_df > -1.95 {
+        1.0 + ((-1.25 - t_df).max(0.01) / 0.70).recip().min(1.5) * 0.25
+    } else {
+        1.0
+    };
+    (raw_hl * df_penalty).clamp(1.5, 120.0)
+}
+
 /// Causal rolling Hurst Exponent and Ornstein-Uhlenbeck Half-Life series (`0..=i`).
+/// Precomputes `ln(P_t)` and `Delta ln(P_t)` once in O(N) with zero per-bar heap allocations.
 pub fn compute_rolling_fractal_metrics(
     closes: &[f64],
     window: usize,
@@ -324,10 +484,48 @@ pub fn compute_rolling_fractal_metrics(
     if n < w {
         return (hurst, halflife);
     }
+
+    let all_positive_finite = closes.iter().all(|p| p.is_finite() && *p > 0.0);
+    if !all_positive_finite {
+        for i in (w - 1)..n {
+            let slice = &closes[(i + 1 - w)..=i];
+            hurst[i] = Some(estimate_hurst_exponent(slice));
+            halflife[i] = Some(estimate_ou_half_life(slice));
+        }
+        return (hurst, halflife);
+    }
+
+    let scales = [8_usize, 16, 32, 64];
+    let ln_scales = [
+        (8.0_f64).ln(),
+        (16.0_f64).ln(),
+        (32.0_f64).ln(),
+        (64.0_f64).ln(),
+    ];
+    let ln_expected_rs = [
+        anis_lloyd_expected_rs(8).ln(),
+        anis_lloyd_expected_rs(16).ln(),
+        anis_lloyd_expected_rs(32).ln(),
+        anis_lloyd_expected_rs(64).ln(),
+    ];
+
+    let logs: Vec<f64> = closes.iter().map(|p| p.ln()).collect();
+    let mut log_rets = Vec::with_capacity(n.saturating_sub(1));
+    for i in 1..n {
+        log_rets.push(logs[i] - logs[i - 1]);
+    }
+
     for i in (w - 1)..n {
-        let slice = &closes[(i + 1 - w)..=i];
-        hurst[i] = Some(estimate_hurst_exponent(slice));
-        halflife[i] = Some(estimate_ou_half_life(slice));
+        let start = i + 1 - w;
+        let ret_slice = &log_rets[start..i];
+        let log_slice = &logs[start..=i];
+        hurst[i] = Some(estimate_hurst_from_log_rets(
+            ret_slice,
+            &scales,
+            &ln_scales,
+            &ln_expected_rs,
+        ));
+        halflife[i] = Some(estimate_ou_from_logs(log_slice, ret_slice));
     }
     (hurst, halflife)
 }
@@ -606,26 +804,39 @@ fn calc_dx(smooth_tr: f64, smooth_plus: f64, smooth_minus: f64) -> f64 {
     }
 }
 
-/// Build point-in-time feature matrix (every entry `i` uses strictly bars `0..=i`).
-pub fn build_indicators(
+/// Precomputed parameter-sweep-invariant indicator vectors so multi-grid sensitivity (3x3)
+/// and walk-forward optimization (54+8 runs) do not recompute fractal Hurst/OU, ADX, ATR, RSI, or MACD.
+pub struct SharedBaseIndicators {
+    pub closes: Vec<f64>,
+    pub macd_line: Vec<Option<f64>>,
+    pub macd_signal: Vec<Option<f64>>,
+    pub macd_hist: Vec<Option<f64>>,
+    pub rsi_period: usize,
+    pub rsi: Vec<Option<f64>>,
+    pub atr_period: usize,
+    pub atr: Vec<Option<f64>>,
+    pub adx_period: usize,
+    pub adx: Vec<Option<f64>>,
+    pub vwap_period: usize,
+    pub rolling_vwap: Vec<Option<f64>>,
+    pub hurst_exponent: Vec<Option<f64>>,
+    pub ou_half_life: Vec<Option<f64>>,
+    pub is_high_vol: Vec<bool>,
+}
+
+pub fn build_shared_base_indicators(
     candles: &[Candle],
     params: &StrategyParameters,
     risk: &ExecutionRiskConfig,
-) -> Vec<IndicatorPoint> {
+) -> SharedBaseIndicators {
+    let n = candles.len();
     let closes: Vec<f64> = candles.iter().map(|c| c.close).collect();
-    let ema_fast = compute_ema(&closes, params.fast_ema_period);
-    let ema_slow = compute_ema(&closes, params.slow_ema_period);
-    let sma_regime = compute_sma(&closes, params.macro_sma_period);
-    let (bb_upper, bb_middle, bb_lower, bb_bandwidth_pct, z_score, is_squeeze) =
-        compute_bollinger_suite(&closes, params.bollinger_period, params.bollinger_std_dev);
-    let (donchian_upper, donchian_lower) = compute_donchian_lagged(candles, params.donchian_period);
     let (macd_line, macd_signal, macd_hist) = compute_macd(&closes, 12, 26, 9);
     let rsi = compute_rsi(&closes, params.rsi_period);
     let atr = compute_atr(candles, risk.atr_period);
     let adx = compute_adx(candles, params.adx_period);
-    let (kama, efficiency_ratio) =
-        compute_kama(&closes, params.fast_ema_period.clamp(8, 25), 2, 30);
-    let rolling_vwap = compute_rolling_vwap(candles, params.bollinger_period.max(14));
+    let vwap_period = params.bollinger_period.max(14);
+    let rolling_vwap = compute_rolling_vwap(candles, vwap_period);
     let (hurst_exponent, ou_half_life) = compute_rolling_fractal_metrics(&closes, 65);
 
     let atr_pct_series: Vec<Option<f64>> = candles
@@ -634,44 +845,107 @@ pub fn build_indicators(
         .map(|(i, c)| atr[i].map(|a| a / c.close.max(1e-9)))
         .collect();
 
+    // Causal 90-bar ATR% z-score computed in O(N) via sliding window
+    let mut is_high_vol = vec![false; n];
+    let mut vol_sum = 0.0_f64;
+    let mut vol_sq_sum = 0.0_f64;
+    let mut vol_cnt = 0_usize;
+    for i in 0..n {
+        if let Some(v) = atr_pct_series[i] {
+            vol_sum += v;
+            vol_sq_sum += v * v;
+            vol_cnt += 1;
+        }
+        if i >= 90 {
+            if let Some(old_v) = atr_pct_series[i - 90] {
+                vol_sum -= old_v;
+                vol_sq_sum = (vol_sq_sum - old_v * old_v).max(0.0);
+                vol_cnt = vol_cnt.saturating_sub(1);
+            }
+        }
+        let atr_pct = atr_pct_series[i].unwrap_or(0.0);
+        let atr_z = if vol_cnt >= 20 {
+            let mean_v = vol_sum / vol_cnt as f64;
+            let var_v = (vol_sq_sum / vol_cnt as f64 - mean_v * mean_v).max(0.0);
+            let std_v = var_v.sqrt();
+            if std_v > 1e-9 {
+                (atr_pct - mean_v) / std_v
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        is_high_vol[i] = (atr_z >= 1.95 && atr_pct > 0.006) || atr_pct > 0.075;
+    }
+
+    SharedBaseIndicators {
+        closes,
+        macd_line,
+        macd_signal,
+        macd_hist,
+        rsi_period: params.rsi_period,
+        rsi,
+        atr_period: risk.atr_period,
+        atr,
+        adx_period: params.adx_period,
+        adx,
+        vwap_period,
+        rolling_vwap,
+        hurst_exponent,
+        ou_half_life,
+        is_high_vol,
+    }
+}
+
+pub fn build_indicators_from_base(
+    base: &SharedBaseIndicators,
+    candles: &[Candle],
+    params: &StrategyParameters,
+    risk: &ExecutionRiskConfig,
+) -> Vec<IndicatorPoint> {
+    if params.rsi_period != base.rsi_period
+        || risk.atr_period != base.atr_period
+        || params.adx_period != base.adx_period
+    {
+        let fresh = build_shared_base_indicators(candles, params, risk);
+        return build_indicators_from_base(&fresh, candles, params, risk);
+    }
+
+    let ema_fast = compute_ema(&base.closes, params.fast_ema_period);
+    let ema_slow = compute_ema(&base.closes, params.slow_ema_period);
+    let sma_regime = compute_sma(&base.closes, params.macro_sma_period);
+    let (bb_upper, bb_middle, bb_lower, bb_bandwidth_pct, z_score, is_squeeze) =
+        compute_bollinger_suite(
+            &base.closes,
+            params.bollinger_period,
+            params.bollinger_std_dev,
+        );
+    let (donchian_upper, donchian_lower) = compute_donchian_lagged(candles, params.donchian_period);
+    let (kama, efficiency_ratio) =
+        compute_kama(&base.closes, params.fast_ema_period.clamp(8, 25), 2, 30);
+    let want_vwap_p = params.bollinger_period.max(14);
+    let custom_vwap = if want_vwap_p != base.vwap_period {
+        Some(compute_rolling_vwap(candles, want_vwap_p))
+    } else {
+        None
+    };
+    let vwap_ref = custom_vwap.as_deref().unwrap_or(&base.rolling_vwap);
+
     candles
         .iter()
         .enumerate()
         .map(|(i, c)| {
-            let atr_pct = atr_pct_series[i].unwrap_or(0.0);
-            // Causal 90-bar ATR% z-score so HighVolatility adapts across 15m/1h/4h/1d/1w and bonds/equities/crypto
-            let vol_start = i.saturating_sub(89);
-            let mut vol_sum = 0.0_f64;
-            let mut vol_sq_sum = 0.0_f64;
-            let mut vol_cnt = 0_usize;
-            for v in atr_pct_series[vol_start..=i].iter().flatten() {
-                vol_sum += *v;
-                vol_sq_sum += (*v) * (*v);
-                vol_cnt += 1;
-            }
-            let atr_z = if vol_cnt >= 20 {
-                let mean_v = vol_sum / vol_cnt as f64;
-                let var_v = (vol_sq_sum / vol_cnt as f64 - mean_v * mean_v).max(0.0);
-                let std_v = var_v.sqrt();
-                if std_v > 1e-9 {
-                    (atr_pct - mean_v) / std_v
-                } else {
-                    0.0
-                }
-            } else {
-                0.0
-            };
-            let is_high_vol = (atr_z >= 1.95 && atr_pct > 0.006) || atr_pct > 0.075;
-            let is_trending = adx[i]
+            let is_trending = base.adx[i]
                 .map(|v| v >= params.adx_trend_threshold)
                 .unwrap_or(false)
-                || hurst_exponent[i].map(|h| h >= 0.56).unwrap_or(false);
+                || base.hurst_exponent[i].map(|h| h >= 0.56).unwrap_or(false);
             let above_macro = sma_regime[i]
                 .map(|m| c.close >= m)
                 .or_else(|| ema_slow[i].map(|s| c.close >= s))
                 .unwrap_or(true);
 
-            let regime = if is_high_vol && !above_macro {
+            let regime = if base.is_high_vol[i] && !above_macro {
                 MarketRegime::HighVolatility
             } else if is_squeeze[i] && !is_trending {
                 MarketRegime::VolatilitySqueeze
@@ -695,20 +969,30 @@ pub fn build_indicators(
                 is_squeeze: is_squeeze[i],
                 donchian_upper: donchian_upper[i],
                 donchian_lower: donchian_lower[i],
-                macd_line: macd_line[i],
-                macd_signal: macd_signal[i],
-                macd_hist: macd_hist[i],
-                rsi: rsi[i],
-                atr: atr[i],
-                adx: adx[i],
+                macd_line: base.macd_line[i],
+                macd_signal: base.macd_signal[i],
+                macd_hist: base.macd_hist[i],
+                rsi: base.rsi[i],
+                atr: base.atr[i],
+                adx: base.adx[i],
                 z_score: z_score[i],
                 kama: kama[i],
                 efficiency_ratio: efficiency_ratio[i],
-                rolling_vwap: rolling_vwap[i],
-                hurst_exponent: hurst_exponent[i],
-                ou_half_life: ou_half_life[i],
+                rolling_vwap: vwap_ref[i],
+                hurst_exponent: base.hurst_exponent[i],
+                ou_half_life: base.ou_half_life[i],
                 regime,
             }
         })
         .collect()
+}
+
+/// Build point-in-time feature matrix (every entry `i` uses strictly bars `0..=i`).
+pub fn build_indicators(
+    candles: &[Candle],
+    params: &StrategyParameters,
+    risk: &ExecutionRiskConfig,
+) -> Vec<IndicatorPoint> {
+    let base = build_shared_base_indicators(candles, params, risk);
+    build_indicators_from_base(&base, candles, params, risk)
 }

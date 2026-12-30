@@ -1,5 +1,8 @@
 use crate::catalog::infer_sector_for_symbol;
-use crate::indicators::{build_indicators, estimate_hurst_exponent, estimate_ou_half_life};
+use crate::indicators::{
+    build_indicators, compute_bollinger_suite, compute_ema, compute_macd, compute_rsi, compute_sma,
+    estimate_hurst_exponent, estimate_ou_half_life,
+};
 use crate::types::{AssetSector, Candle, ExecutionRiskConfig, MarketRegime, StrategyParameters};
 use serde::{Deserialize, Serialize};
 
@@ -371,62 +374,113 @@ pub fn build_investor_dossier_with_source(
 
     let params = StrategyParameters::default();
     let risk = ExecutionRiskConfig::default();
+    let closes_vec: Vec<f64> = candles.iter().map(|c| c.close).collect();
+
+    // Compute full-history O(N) chart overlay & oscillator series across the entire multi-decade dataset,
+    // while running rolling fractal/regime classification on a bounded trailing window (<= 520 bars)
+    // so 45+ year IPO-to-present dossiers execute in <1ms on Cloudflare Workers Free Plan.
+    let ema_fast_vec = compute_ema(&closes_vec, params.fast_ema_period);
+    let ema_slow_vec = compute_ema(&closes_vec, params.slow_ema_period);
+    let sma_macro_vec = compute_sma(&closes_vec, params.macro_sma_period);
+    let (bb_upper_vec, _, bb_lower_vec, _, z_score_vec, squeeze_vec) = compute_bollinger_suite(
+        &closes_vec,
+        params.bollinger_period,
+        params.bollinger_std_dev,
+    );
+    let rsi_vec = compute_rsi(&closes_vec, params.rsi_period);
+    let (macd_line_vec, macd_sig_vec, macd_hist_vec) = compute_macd(&closes_vec, 12, 26, 9);
+
+    let tail_start = n.saturating_sub(520);
     let indicators = if candles.is_empty() {
         Vec::new()
     } else {
-        build_indicators(candles, &params, &risk)
+        build_indicators(&candles[tail_start..], &params, &risk)
     };
     let last_ind = indicators.last();
 
-    let ema_fast = last_ind.and_then(|i| i.ema_fast).unwrap_or(last_price);
-    let ema_slow = last_ind.and_then(|i| i.ema_slow).unwrap_or(last_price);
-    let sma_macro = last_ind.and_then(|i| i.sma_regime).unwrap_or(ema_slow);
-    let rsi = last_ind.and_then(|i| i.rsi).unwrap_or(50.0);
+    let ema_fast = ema_fast_vec
+        .last()
+        .and_then(|v| *v)
+        .or_else(|| last_ind.and_then(|i| i.ema_fast))
+        .unwrap_or(last_price);
+    let ema_slow = ema_slow_vec
+        .last()
+        .and_then(|v| *v)
+        .or_else(|| last_ind.and_then(|i| i.ema_slow))
+        .unwrap_or(last_price);
+    let sma_macro = sma_macro_vec
+        .last()
+        .and_then(|v| *v)
+        .or_else(|| last_ind.and_then(|i| i.sma_regime))
+        .unwrap_or(ema_slow);
+    let rsi = rsi_vec
+        .last()
+        .and_then(|v| *v)
+        .or_else(|| last_ind.and_then(|i| i.rsi))
+        .unwrap_or(50.0);
     let adx = last_ind.and_then(|i| i.adx).unwrap_or(20.0);
     let atr = last_ind.and_then(|i| i.atr).unwrap_or(last_price * 0.018);
-    let z_score = last_ind.and_then(|i| i.z_score).unwrap_or(0.0);
-    let is_squeeze = last_ind.map(|i| i.is_squeeze).unwrap_or(false);
+    let z_score = z_score_vec
+        .last()
+        .and_then(|v| *v)
+        .or_else(|| last_ind.and_then(|i| i.z_score))
+        .unwrap_or(0.0);
+    let is_squeeze = squeeze_vec
+        .last()
+        .copied()
+        .unwrap_or_else(|| last_ind.map(|i| i.is_squeeze).unwrap_or(false));
     let regime = last_ind.map(|i| i.regime).unwrap_or(MarketRegime::Ranging);
-    let closes_vec: Vec<f64> = candles.iter().map(|c| c.close).collect();
-    let hurst_val = estimate_hurst_exponent(&closes_vec);
-    let half_life_val = estimate_ou_half_life(&closes_vec);
+
+    // Evaluate active fractal memory & mean-reversion half-life on the trailing 1-year (252-bar) regime window
+    let regime_closes = &closes_vec[closes_vec.len().saturating_sub(252)..];
+    let hurst_val = estimate_hurst_exponent(regime_closes);
+    let half_life_val = estimate_ou_half_life(regime_closes);
     let er_val = last_ind.and_then(|i| i.efficiency_ratio).unwrap_or(0.35);
 
-    let ema_20_series: Vec<(i64, f64)> = indicators
+    let ema_20_series: Vec<(i64, f64)> = candles
         .iter()
-        .filter_map(|ind| ind.ema_fast.map(|v| (ind.timestamp, round2(v))))
+        .zip(ema_fast_vec.iter())
+        .filter_map(|(c, v)| v.map(|val| (c.timestamp, round2(val))))
         .collect();
-    let sma_50_series: Vec<(i64, f64)> = indicators
+    let sma_50_series: Vec<(i64, f64)> = candles
         .iter()
-        .filter_map(|ind| ind.ema_slow.map(|v| (ind.timestamp, round2(v))))
+        .zip(ema_slow_vec.iter())
+        .filter_map(|(c, v)| v.map(|val| (c.timestamp, round2(val))))
         .collect();
-    let sma_120_series: Vec<(i64, f64)> = indicators
+    let sma_120_series: Vec<(i64, f64)> = candles
         .iter()
-        .filter_map(|ind| ind.sma_regime.map(|v| (ind.timestamp, round2(v))))
+        .zip(sma_macro_vec.iter())
+        .filter_map(|(c, v)| v.map(|val| (c.timestamp, round2(val))))
         .collect();
-    let bollinger_upper_series: Vec<(i64, f64)> = indicators
+    let bollinger_upper_series: Vec<(i64, f64)> = candles
         .iter()
-        .filter_map(|ind| ind.bb_upper.map(|v| (ind.timestamp, round2(v))))
+        .zip(bb_upper_vec.iter())
+        .filter_map(|(c, v)| v.map(|val| (c.timestamp, round2(val))))
         .collect();
-    let bollinger_lower_series: Vec<(i64, f64)> = indicators
+    let bollinger_lower_series: Vec<(i64, f64)> = candles
         .iter()
-        .filter_map(|ind| ind.bb_lower.map(|v| (ind.timestamp, round2(v))))
+        .zip(bb_lower_vec.iter())
+        .filter_map(|(c, v)| v.map(|val| (c.timestamp, round2(val))))
         .collect();
-    let rsi_14_series: Vec<(i64, f64)> = indicators
+    let rsi_14_series: Vec<(i64, f64)> = candles
         .iter()
-        .filter_map(|ind| ind.rsi.map(|v| (ind.timestamp, round2(v))))
+        .zip(rsi_vec.iter())
+        .filter_map(|(c, v)| v.map(|val| (c.timestamp, round2(val))))
         .collect();
-    let macd_line_series: Vec<(i64, f64)> = indicators
+    let macd_line_series: Vec<(i64, f64)> = candles
         .iter()
-        .filter_map(|ind| ind.macd_line.map(|v| (ind.timestamp, round4(v))))
+        .zip(macd_line_vec.iter())
+        .filter_map(|(c, v)| v.map(|val| (c.timestamp, round4(val))))
         .collect();
-    let macd_signal_series: Vec<(i64, f64)> = indicators
+    let macd_signal_series: Vec<(i64, f64)> = candles
         .iter()
-        .filter_map(|ind| ind.macd_signal.map(|v| (ind.timestamp, round4(v))))
+        .zip(macd_sig_vec.iter())
+        .filter_map(|(c, v)| v.map(|val| (c.timestamp, round4(val))))
         .collect();
-    let macd_hist_series: Vec<(i64, f64)> = indicators
+    let macd_hist_series: Vec<(i64, f64)> = candles
         .iter()
-        .filter_map(|ind| ind.macd_hist.map(|v| (ind.timestamp, round4(v))))
+        .zip(macd_hist_vec.iter())
+        .filter_map(|(c, v)| v.map(|val| (c.timestamp, round4(val))))
         .collect();
 
     let mut volume_ma_20_series: Vec<(i64, f64)> = Vec::with_capacity(n);
@@ -2728,5 +2782,38 @@ mod tests {
         assert!(dossier.overall_score > 0.0);
         assert_eq!(dossier.factor_grades[0].score, 50.0);
         assert_eq!(dossier.factor_grades[2].score, 50.0);
+    }
+
+    #[test]
+    fn test_multi_decade_12000_bar_dossier_preserves_full_history_and_trailing_52w_bounds() {
+        let mut candles =
+            generate_stress_scenario_candles("STRESS-REGIME", "1d", 12_000, 42, 1_760_000_000);
+        // Inject an ancient 1985 price spike/trough far outside the trailing 252-day window
+        candles[50].high = 99_999.0;
+        candles[50].low = 0.01;
+
+        let trailing_hi = candles[candles.len() - 252..]
+            .iter()
+            .map(|c| c.high)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let trailing_lo = candles[candles.len() - 252..]
+            .iter()
+            .map(|c| c.low)
+            .fold(f64::INFINITY, f64::min);
+
+        let dossier = build_investor_dossier(
+            "TEST_LONG_HISTORY",
+            &candles,
+            &FundamentalSnapshot::default(),
+            &[],
+        );
+        assert_eq!(dossier.candles.len(), 12_000);
+        assert!(dossier.ema_20_series.len() > 11_950);
+        assert!(dossier.sma_120_series.len() > 11_850);
+        assert!(dossier.rsi_14_series.len() > 11_950);
+        assert!(dossier.macd_hist_series.len() > 11_950);
+        assert!((dossier.high_52w - round2(trailing_hi)).abs() < 0.05);
+        assert!((dossier.low_52w - round2(trailing_lo)).abs() < 0.05);
+        assert!(dossier.high_52w < 90_000.0);
     }
 }

@@ -1,4 +1,5 @@
-use crate::backtest::{compute_performance_metrics, run_backtest_core_only};
+use crate::backtest::{compute_performance_metrics, run_backtest_core_from_index};
+use crate::indicators::{build_indicators_from_base, build_shared_base_indicators};
 use crate::prng::DeterministicRng;
 use crate::types::{
     Candle, EquityPoint, ExecutionRiskConfig, MonteCarloFan, MonteCarloReport, MonthlyReturnRow,
@@ -267,30 +268,34 @@ pub fn compute_parameter_sensitivity(
         round2(risk.atr_stop_multiplier * 1.15),
     ];
 
+    let shared_base = build_shared_base_indicators(candles, params, risk);
     let mut cells = Vec::with_capacity(9);
     let mut profitable = 0_usize;
 
     for &f_p in &fast_grid {
-        for &s_m in &stop_grid {
-            let mut p = params.clone();
-            match strategy_id {
-                StrategyId::BbRsiReversion | StrategyId::VwapInstitutional => {
-                    p.bollinger_period = f_p.max(6);
-                }
-                StrategyId::DonchianTurtle => {
-                    p.donchian_period = f_p.max(6);
-                }
-                _ => {
-                    p.fast_ema_period = f_p.max(4);
-                    if p.slow_ema_period <= p.fast_ema_period + 4 {
-                        p.slow_ema_period = p.fast_ema_period + 10;
-                    }
+        let mut p = params.clone();
+        match strategy_id {
+            StrategyId::BbRsiReversion | StrategyId::VwapInstitutional => {
+                p.bollinger_period = f_p.max(6);
+            }
+            StrategyId::DonchianTurtle => {
+                p.donchian_period = f_p.max(6);
+            }
+            _ => {
+                p.fast_ema_period = f_p.max(4);
+                if p.slow_ema_period <= p.fast_ema_period + 4 {
+                    p.slow_ema_period = p.fast_ema_period + 10;
                 }
             }
+        }
+        let indicators = build_indicators_from_base(&shared_base, candles, &p, risk);
+
+        for &s_m in &stop_grid {
             let mut r = risk.clone();
             r.atr_stop_multiplier = s_m;
 
-            let metrics = run_backtest_core_only(symbol, candles, strategy_id, &p, &r);
+            let metrics =
+                run_backtest_core_from_index(symbol, candles, &indicators, 0, strategy_id, &p, &r);
             if metrics.total_return_pct > 0.0 {
                 profitable += 1;
             }

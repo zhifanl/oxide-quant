@@ -263,7 +263,9 @@ export function createTerminalChartsManager({ clearPresetHighlight }) {
     } else {
       document
         .querySelectorAll("#chart-range-presets .seg-item")
-        .forEach((b) => b.classList.toggle("active", b.dataset.range === "ALL"));
+        .forEach((b) =>
+          b.classList.toggle("active", b.dataset.range === "MAX" || b.dataset.range === "ALL")
+        );
       priceChart.timeScale().fitContent();
     }
 
@@ -654,7 +656,7 @@ export function createTerminalChartsManager({ clearPresetHighlight }) {
   function applyHorizonPreset(code) {
     const candles = state.backtestResult?.candles;
     if (!priceChart || !candles?.length) return;
-    if (code === "ALL") {
+    if (code === "ALL" || code === "MAX") {
       priceChart.timeScale().fitContent();
       equityChart?.timeScale().fitContent();
       return;
@@ -666,6 +668,9 @@ export function createTerminalChartsManager({ clearPresetHighlight }) {
     else if (code === "3M") cutoffSec = lastTs - 92 * 86400;
     else if (code === "6M") cutoffSec = lastTs - 183 * 86400;
     else if (code === "1Y") cutoffSec = lastTs - 366 * 86400;
+    else if (code === "3Y") cutoffSec = lastTs - 1096 * 86400;
+    else if (code === "5Y") cutoffSec = lastTs - 1827 * 86400;
+    else if (code === "10Y") cutoffSec = lastTs - 3653 * 86400;
     else if (code === "YTD") cutoffSec = Math.floor(Date.UTC(lastDate.getUTCFullYear(), 0, 1) / 1000);
 
     let startIdx = candles.findIndex((c) => c.timestamp >= cutoffSec);

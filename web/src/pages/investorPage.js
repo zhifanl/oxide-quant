@@ -8,6 +8,7 @@ import { saveJsonStorage, state, subscribeStore } from "../store.js";
 import {
   $,
   escapeHtml,
+  fmtIsoDate,
   fmtPct,
   fmtPrice,
   fmtTime,
@@ -146,7 +147,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             <div class="card-header" style="flex-wrap:wrap;gap:10px;">
               <div>
                 <h2 class="card-title" id="inv-chart-title">Price Action, Support/Resistance &amp; Multi-Indicator Panes</h2>
-                <div class="legend-strip">
+                <span class="card-subtitle mono-val" id="inv-history-span">Loading full multi-year historical series...</span>
+                <div class="legend-strip" style="margin-top:4px;">
                   <span class="leg-chip"><i class="dot" style="background:#22d3ee"></i>20D EMA</span>
                   <span class="leg-chip"><i class="dot" style="background:#38bdf8"></i>50D Trend</span>
                   <span class="leg-chip"><i class="dot" style="background:#f59e0b"></i>120D Macro</span>
@@ -156,6 +158,16 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                 </div>
               </div>
               <div class="chart-toolbar" style="flex-wrap:wrap;gap:8px;">
+                <div class="seg-control compact" id="inv-drag-mode-group" title="Switch mouse drag behavior between marquee zoom and smooth historical panning">
+                  <button type="button" class="seg-item ${(state.investorDragMode || "zoom") === "zoom" ? "active" : ""}" data-idrag="zoom">Drag: Zoom</button>
+                  <button type="button" class="seg-item ${state.investorDragMode === "pan" ? "active" : ""}" data-idrag="pan">Drag: Pan</button>
+                </div>
+                <div class="tool-cluster" role="group" aria-label="Historical Pan and Zoom">
+                  <button type="button" class="tool-icon-btn" id="btn-inv-pan-left" title="Pan Earlier in History"><svg class="icon-15"><use href="#ic-chevron-left"></use></svg></button>
+                  <button type="button" class="tool-icon-btn" id="btn-inv-zoom-in" title="Zoom In"><svg class="icon-15"><use href="#ic-zoom-in"></use></svg></button>
+                  <button type="button" class="tool-icon-btn" id="btn-inv-zoom-out" title="Zoom Out"><svg class="icon-15"><use href="#ic-zoom-out"></use></svg></button>
+                  <button type="button" class="tool-icon-btn" id="btn-inv-pan-right" title="Pan Forward"><svg class="icon-15"><use href="#ic-chevron-right"></use></svg></button>
+                </div>
                 <div class="seg-control compact" id="inv-pane-toggles" title="Toggle Technical Overlays &amp; Lower Indicator Sub-Panes">
                   <button type="button" class="seg-item ${state.investorShowTrends ? "active" : ""}" data-ipane="trends">MAs</button>
                   <button type="button" class="seg-item ${panes.bollinger ? "active" : ""}" data-ipane="bollinger">Bollinger</button>
@@ -164,13 +176,13 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                   <button type="button" class="seg-item ${panes.macd ? "active" : ""}" data-ipane="macd">MACD</button>
                 </div>
                 <div class="seg-control compact" id="inv-chart-range">
-                  ${["1M", "3M", "6M", "1Y", "ALL"]
-                    .map(
-                      (r) =>
-                        `<button type="button" class="seg-item ${
-                          state.investorChartRange === r ? "active" : ""
-                        }" data-irange="${r}">${r}</button>`
-                    )
+                  ${["1M", "3M", "6M", "YTD", "1Y", "3Y", "5Y", "10Y", "MAX"]
+                    .map((r) => {
+                      const cur = state.investorChartRange === "ALL" ? "MAX" : state.investorChartRange;
+                      return `<button type="button" class="seg-item ${
+                        cur === r ? "active" : ""
+                      }" data-irange="${r}">${r}</button>`;
+                    })
                     .join("")}
                 </div>
               </div>
@@ -180,7 +192,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               Hover any candle to inspect OHLC, Volume vs. 20D Average, Wilder RSI (14), and MACD (12, 26, 9) momentum.
             </div>
 
-            <div class="tv-chart-wrap investor-chart-height" id="inv-chart-wrap" data-drag-mode="zoom">
+            <div class="tv-chart-wrap investor-chart-height" id="inv-chart-wrap" data-drag-mode="${state.investorDragMode || "zoom"}">
               <div id="tv-investor-chart" class="tv-container"></div>
               <button type="button" class="chart-reset-zoom-fab" id="btn-inv-reset-zoom" hidden>
                 <svg class="icon-13"><use href="#ic-fit"></use></svg>
@@ -189,7 +201,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               <div class="zoom-marquee-box" id="inv-zoom-marquee" hidden>
                 <span class="zoom-marquee-badge" id="inv-zoom-badge"></span>
               </div>
-              <div class="chart-gesture-hint">Drag across chart to zoom · Scroll at cursor · Pinch on mobile · Double-click to reset · Lower panes: Volume, RSI (30/50/70) &amp; MACD</div>
+              <div class="chart-gesture-hint">Full multi-decade history preloaded · Pan left (wheel, Shift+drag, or Drag: Pan) · Drag to zoom · Pinch on mobile · Double-click for MAX</div>
             </div>
           </div>
 
@@ -432,7 +444,10 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     wrapEl.style.height = `${380 + subCount * 105}px`;
 
     chartEl.innerHTML = "";
-    chart = LWC.createChart(chartEl, tvThemeOptions(false, { timeVisible: false }));
+    chart = LWC.createChart(
+      chartEl,
+      tvThemeOptions((state.investorDragMode || "zoom") === "pan", { timeVisible: false })
+    );
 
     candleSeries = chart.addSeries(
       LWC.CandlestickSeries,
@@ -640,7 +655,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       badgeEl: $("inv-zoom-badge"),
       getChart: () => chart,
       getCandles: () => state.investorDossier?.candles || [],
-      isZoomMode: () => true,
+      isZoomMode: () => (state.investorDragMode || "zoom") === "zoom",
       onManualZoom: () => {
         document
           .querySelectorAll("#inv-chart-range .seg-item")
@@ -649,12 +664,52 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       },
       onResetZoom: () => {
         if ($("btn-inv-reset-zoom")) $("btn-inv-reset-zoom").hidden = true;
-        applyChartRange("ALL");
+        applyChartRange("MAX");
       },
     });
   }
 
-  function applyChartRange(code) {
+  function panInvestorChart(direction) {
+    const candles = state.investorDossier?.candles;
+    if (!chart || !candles || candles.length < 5) return;
+    const ts = chart.timeScale();
+    const cur = ts.getVisibleLogicalRange() || { from: 0, to: candles.length - 1 };
+    const span = Math.max(8, cur.to - cur.from);
+    const delta = span * 0.35 * direction;
+    let nextFrom = cur.from + delta;
+    let nextTo = cur.to + delta;
+    if (nextFrom < -2) {
+      nextFrom = -2;
+      nextTo = nextFrom + span;
+    }
+    if (nextTo > candles.length + 2) {
+      nextTo = candles.length + 2;
+      nextFrom = nextTo - span;
+    }
+    document
+      .querySelectorAll("#inv-chart-range .seg-item")
+      .forEach((b) => b.classList.remove("active"));
+    if ($("btn-inv-reset-zoom")) $("btn-inv-reset-zoom").hidden = false;
+    ts.setVisibleLogicalRange({ from: nextFrom, to: nextTo });
+  }
+
+  function zoomInvestorChart(scaleFactor) {
+    const candles = state.investorDossier?.candles;
+    if (!chart || !candles || candles.length < 5) return;
+    const ts = chart.timeScale();
+    const cur = ts.getVisibleLogicalRange() || { from: 0, to: candles.length - 1 };
+    const span = Math.min(candles.length * 1.1, Math.max(8, (cur.to - cur.from) * scaleFactor));
+    const center = (cur.from + cur.to) / 2;
+    const nextFrom = Math.max(-2, center - span / 2);
+    document
+      .querySelectorAll("#inv-chart-range .seg-item")
+      .forEach((b) => b.classList.remove("active"));
+    if ($("btn-inv-reset-zoom")) $("btn-inv-reset-zoom").hidden = false;
+    ts.setVisibleLogicalRange({ from: nextFrom, to: Math.min(candles.length + 3, nextFrom + span) });
+  }
+
+  function applyChartRange(rawCode) {
+    const code = rawCode === "ALL" ? "MAX" : rawCode || "6M";
     state.investorChartRange = code;
     if ($("btn-inv-reset-zoom")) $("btn-inv-reset-zoom").hidden = true;
     document
@@ -664,13 +719,34 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     const candles = state.investorDossier?.candles;
     if (!chart || !candles || candles.length === 0) return;
 
-    if (code === "ALL") {
+    if (code === "MAX") {
       chart.timeScale().fitContent();
       return;
     }
     const lastTs = candles[candles.length - 1].timestamp;
-    const days = code === "1M" ? 31 : code === "3M" ? 92 : code === "6M" ? 183 : 366;
-    const cutoff = lastTs - days * 86400;
+    let cutoff;
+    if (code === "YTD") {
+      const lastDate = new Date(lastTs * 1000);
+      cutoff = Math.floor(Date.UTC(lastDate.getUTCFullYear(), 0, 1) / 1000);
+    } else {
+      const days =
+        code === "1M"
+          ? 31
+          : code === "3M"
+          ? 92
+          : code === "6M"
+          ? 183
+          : code === "1Y"
+          ? 366
+          : code === "3Y"
+          ? 1096
+          : code === "5Y"
+          ? 1827
+          : code === "10Y"
+          ? 3653
+          : 366;
+      cutoff = lastTs - days * 86400;
+    }
     let idx = candles.findIndex((c) => c.timestamp >= cutoff);
     if (idx < 0) idx = 0;
     chart.timeScale().setVisibleLogicalRange({
@@ -704,6 +780,12 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
     const tg = d.technical_guide || {};
     $("inv-chart-title").textContent = `${d.symbol} — Price Structure, Support/Resistance, Volume, RSI & MACD`;
+    if ($("inv-history-span") && d.candles.length > 0) {
+      const startIso = fmtIsoDate(d.candles[0].timestamp);
+      const endIso = fmtIsoDate(d.candles[d.candles.length - 1].timestamp);
+      const yrs = ((d.candles[d.candles.length - 1].timestamp - d.candles[0].timestamp) / (365.25 * 86400)).toFixed(1);
+      $("inv-history-span").textContent = `Full History Loaded: ${startIso} to ${endIso} (${yrs} yrs · ${d.candles.length.toLocaleString()} daily bars)`;
+    }
 
     candleSeries.applyOptions({
       upColor: posHex(),
@@ -1345,6 +1427,29 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           requestAnimationFrame(onResize);
         });
       });
+
+      outlet.querySelectorAll("#inv-drag-mode-group .seg-item").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.investorDragMode = btn.dataset.idrag || "zoom";
+          outlet
+            .querySelectorAll("#inv-drag-mode-group .seg-item")
+            .forEach((b) => b.classList.toggle("active", b === btn));
+          $("inv-chart-wrap")?.setAttribute("data-drag-mode", state.investorDragMode);
+          chart?.applyOptions({
+            handleScroll: {
+              mouseWheel: true,
+              pressedMouseMove: state.investorDragMode === "pan",
+              horzTouchDrag: true,
+              vertTouchDrag: false,
+            },
+          });
+        });
+      });
+
+      $("btn-inv-pan-left")?.addEventListener("click", () => panInvestorChart(-1));
+      $("btn-inv-pan-right")?.addEventListener("click", () => panInvestorChart(1));
+      $("btn-inv-zoom-in")?.addEventListener("click", () => zoomInvestorChart(0.7));
+      $("btn-inv-zoom-out")?.addEventListener("click", () => zoomInvestorChart(1.4));
 
       outlet.querySelectorAll("#inv-chart-range .seg-item").forEach((btn) => {
         btn.addEventListener("click", () => applyChartRange(btn.dataset.irange));

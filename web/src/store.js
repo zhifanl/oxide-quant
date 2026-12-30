@@ -187,7 +187,7 @@ export const state = {
   // Active Quant Parameters (stored in state so pages mount/unmount cleanly)
   symbol: "",
   timeframe: savedPrefs?.default_timeframe || "1d",
-  limit: 400,
+  limit: 2520,
   seed: null,
   customCandles: null,
   customSource: null,
@@ -233,6 +233,7 @@ export const state = {
     ...loadJsonStorage("oxide_inv_panes_v1", {}),
   },
   investorChartRange: "6M",
+  investorDragMode: "zoom",
   selectedDisciplineId: "quality_moat",
   portfolioDisciplineVerdicts: null,
 

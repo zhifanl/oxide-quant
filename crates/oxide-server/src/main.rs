@@ -675,11 +675,11 @@ async fn api_investor_dossier(
     Json(req): Json<InvestorDossierRequest>,
 ) -> Result<Json<InvestorDossierReport>, (StatusCode, Json<serde_json::Value>)> {
     let sym = resolve_symbol_or_live_default(&state.http_client, &req.symbol).await;
-    let lim = req.limit.clamp(160, 750);
+    let lim = req.limit.clamp(160, 12_000);
 
     if let Some(mut candles) = req.custom_candles.filter(|c| c.len() >= 30) {
-        if candles.len() > 2_500 {
-            candles = candles.split_off(candles.len() - 2_500);
+        if candles.len() > 12_000 {
+            candles = candles.split_off(candles.len() - 12_000);
         }
         let fund = fetch_fundamental_snapshot(&state.http_client, &sym).await;
         let news = fetch_ticker_news(&state.http_client, &sym, fund.name.as_deref()).await;
@@ -737,8 +737,8 @@ async fn api_backtest(
 
     let (symbol, timeframe, source, candles) =
         if let Some(mut c) = req.custom_candles.filter(|c| c.len() >= 30) {
-            if c.len() > 2_500 {
-                c = c.split_off(c.len() - 2_500);
+            if c.len() > 12_000 {
+                c = c.split_off(c.len() - 12_000);
             }
             let src = req
                 .custom_source
@@ -784,8 +784,8 @@ async fn api_compare(
 
     let (symbol, timeframe, source, candles) =
         if let Some(mut c) = req.custom_candles.filter(|c| c.len() >= 30) {
-            if c.len() > 2_500 {
-                c = c.split_off(c.len() - 2_500);
+            if c.len() > 12_000 {
+                c = c.split_off(c.len() - 12_000);
             }
             let src = req
                 .custom_source
@@ -821,8 +821,8 @@ async fn api_optimize(
     let sym = resolve_symbol_or_live_default(&state.http_client, &req.symbol).await;
 
     let candles = if let Some(mut c) = req.custom_candles.filter(|c| c.len() >= 50) {
-        if c.len() > 2_500 {
-            c = c.split_off(c.len() - 2_500);
+        if c.len() > 2_520 {
+            c = c.split_off(c.len() - 2_520);
         }
         c
     } else {
@@ -830,7 +830,7 @@ async fn api_optimize(
             &state.http_client,
             &sym,
             &req.timeframe,
-            req.limit.max(250),
+            req.limit.clamp(250, 2_520),
             None,
             req.twelve_data_key.as_deref(),
         )
@@ -877,7 +877,7 @@ async fn api_portfolio(
         .map(|i| (i.symbol.to_uppercase(), i))
         .collect();
 
-    let limit = req.limit.clamp(120, 750);
+    let limit = req.limit.clamp(120, 12_000);
     let fund_fut =
         market_provider::fetch_batch_fundamental_snapshots(&state.http_client, &unique_syms);
     let mut set = JoinSet::new();

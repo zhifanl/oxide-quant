@@ -285,6 +285,18 @@ function jsonResponse(body, status = 200, extraHeaders = {}, corsHeaders = {}) {
   });
 }
 
+function rawJsonResponse(rawJson, status = 200, extraHeaders = {}, corsHeaders = {}) {
+  return new Response(rawJson, {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...corsHeaders,
+      ...SECURITY_HEADERS,
+      ...extraHeaders,
+    },
+  });
+}
+
 function sanitizeDeskId(raw) {
   const cleaned = String(raw || "default")
     .trim()
@@ -407,6 +419,8 @@ export default {
     }
     const replyJson = (body, status = 200, extraHeaders = {}) =>
       jsonResponse(body, status, extraHeaders, corsHeaders);
+    const replyRawJson = (rawJson, status = 200, extraHeaders = {}) =>
+      rawJsonResponse(rawJson, status, extraHeaders, corsHeaders);
 
     if (request.method === "OPTIONS" && path.startsWith("/api/")) {
       return new Response(null, {
@@ -443,7 +457,7 @@ export default {
           {
             status: "ok",
             engine: "cloudflare-edge-rust-wasm",
-            version: "5.0.1",
+            version: "5.1.0",
             edge_colo: colo,
             turnstile_sitekey: tsEnabled ? env.TURNSTILE_SITEKEY : null,
             capabilities: {
@@ -593,8 +607,9 @@ export default {
       }
 
       if (path === "/api/validate" && request.method === "GET") {
-        const rep = JSON.parse(wasm.wasm_run_validation_suite_json());
-        return replyJson(rep, 200, { "X-Oxide-Colo": colo });
+        return replyRawJson(wasm.wasm_run_validation_suite_json(), 200, {
+          "X-Oxide-Colo": colo,
+        });
       }
 
       if (
@@ -602,16 +617,17 @@ export default {
         request.method === "POST"
       ) {
         const req = await readBoundedJson(request);
-        const verdicts = JSON.parse(
-          wasm.wasm_evaluate_portfolio_disciplines_json(JSON.stringify(req))
+        return replyRawJson(
+          wasm.wasm_evaluate_portfolio_disciplines_json(JSON.stringify(req)),
+          200,
+          { "X-Oxide-Colo": colo }
         );
-        return replyJson(verdicts, 200, { "X-Oxide-Colo": colo });
       }
 
       if (path === "/api/investor/dossier" && request.method === "POST") {
         const req = await readBoundedJson(request);
         const symbol = await resolveSymbolOrDefault(env, ctx, req.symbol);
-        const limit = Math.max(160, Math.min(650, Number(req.limit) || 320));
+        const limit = Math.max(160, Math.min(12_000, Number(req.limit) || 12_000));
 
         const hasCustom = Array.isArray(req.custom_candles) && req.custom_candles.length >= 30;
         const [ds, fundamentals] = await Promise.all([
@@ -619,110 +635,102 @@ export default {
             ? Promise.resolve({
                 symbol,
                 source: req.custom_source || "Imported OHLCV CSV",
-                candles: req.custom_candles.slice(-2500),
+                candles: req.custom_candles.slice(-12_000),
               })
             : loadEdgeMarketCandles(wasm, symbol, "1d", limit, 0, ctx, req.twelve_data_key),
           fetchEdgeFundamentals(symbol, ctx),
         ]);
         const news = await fetchEdgeNews(symbol, fundamentals?.name || "", ctx);
-        const dossier = JSON.parse(
-          wasm.wasm_build_investor_dossier_json(
-            JSON.stringify({
-              symbol: ds.symbol,
-              data_source: ds.source,
-              candles: ds.candles,
-              fundamentals,
-              news,
-            })
-          )
+        const dossierJson = wasm.wasm_build_investor_dossier_json(
+          JSON.stringify({
+            symbol: ds.symbol,
+            data_source: ds.source,
+            candles: ds.candles,
+            fundamentals,
+            news,
+          })
         );
-        return replyJson(dossier, 200, { "X-Oxide-Colo": colo });
+        return replyRawJson(dossierJson, 200, { "X-Oxide-Colo": colo });
       }
 
       if (path === "/api/backtest" && request.method === "POST") {
         const req = await readBoundedJson(request);
         const symbol = await resolveSymbolOrDefault(env, ctx, req.symbol);
         const tf = req.timeframe || "1d";
-        const limit = Math.max(60, Math.min(1000, Number(req.limit) || 400));
+        const limit = Math.max(60, Math.min(12_000, Number(req.limit) || 2_520));
         const hasCustom = Array.isArray(req.custom_candles) && req.custom_candles.length >= 30;
         const ds = hasCustom
           ? {
               symbol,
               timeframe: tf,
               source: req.custom_source || "Imported OHLCV CSV",
-              candles: req.custom_candles.slice(-2500),
+              candles: req.custom_candles.slice(-12_000),
             }
           : await loadEdgeMarketCandles(wasm, symbol, tf, limit, req.seed || 0, ctx, req.twelve_data_key);
 
-        const res = JSON.parse(
-          wasm.wasm_run_backtest_json(
-            JSON.stringify({
-              symbol: ds.symbol,
-              timeframe: ds.timeframe,
-              data_source: ds.source,
-              candles: ds.candles,
-              strategy_id: req.strategy_id,
-              params: req.params,
-              risk: req.risk,
-            })
-          )
+        const resJson = wasm.wasm_run_backtest_json(
+          JSON.stringify({
+            symbol: ds.symbol,
+            timeframe: ds.timeframe,
+            data_source: ds.source,
+            candles: ds.candles,
+            strategy_id: req.strategy_id,
+            params: req.params,
+            risk: req.risk,
+          })
         );
-        return replyJson(res, 200, { "X-Oxide-Colo": colo });
+        return replyRawJson(resJson, 200, { "X-Oxide-Colo": colo });
       }
 
       if (path === "/api/compare" && request.method === "POST") {
         const req = await readBoundedJson(request);
         const symbol = await resolveSymbolOrDefault(env, ctx, req.symbol);
         const tf = req.timeframe || "1d";
-        const limit = Math.max(60, Math.min(1000, Number(req.limit) || 400));
+        const limit = Math.max(60, Math.min(12_000, Number(req.limit) || 2_520));
         const hasCustom = Array.isArray(req.custom_candles) && req.custom_candles.length >= 30;
         const ds = hasCustom
           ? {
               symbol,
               timeframe: tf,
               source: req.custom_source || "Imported OHLCV CSV",
-              candles: req.custom_candles.slice(-2500),
+              candles: req.custom_candles.slice(-12_000),
             }
           : await loadEdgeMarketCandles(wasm, symbol, tf, limit, req.seed || 0, ctx, req.twelve_data_key);
 
-        const cmp = JSON.parse(
-          wasm.wasm_compare_strategies_json(
-            JSON.stringify({
-              symbol: ds.symbol,
-              timeframe: ds.timeframe,
-              data_source: ds.source,
-              candles: ds.candles,
-              params: req.params,
-              risk: req.risk,
-            })
-          )
+        const cmpJson = wasm.wasm_compare_strategies_json(
+          JSON.stringify({
+            symbol: ds.symbol,
+            timeframe: ds.timeframe,
+            data_source: ds.source,
+            candles: ds.candles,
+            params: req.params,
+            risk: req.risk,
+          })
         );
-        return replyJson(cmp, 200, { "X-Oxide-Colo": colo });
+        return replyRawJson(cmpJson, 200, { "X-Oxide-Colo": colo });
       }
 
       if (path === "/api/optimize" && request.method === "POST") {
         const req = await readBoundedJson(request);
         const symbol = await resolveSymbolOrDefault(env, ctx, req.symbol);
         const tf = req.timeframe || "1d";
-        const limit = Math.max(80, Math.min(1000, Number(req.limit) || 400));
+        const limit = Math.max(80, Math.min(2_520, Number(req.limit) || 1_260));
         const candles =
           Array.isArray(req.custom_candles) && req.custom_candles.length >= 50
-            ? req.custom_candles.slice(-2500)
+            ? req.custom_candles.slice(-2_520)
             : (await loadEdgeMarketCandles(wasm, symbol, tf, limit, 0, ctx, req.twelve_data_key)).candles;
 
-        const report = JSON.parse(
-          wasm.wasm_optimize_strategy_json(
-            JSON.stringify({
-              symbol,
-              candles,
-              strategy_id: req.strategy_id,
-              objective: req.objective,
-              params: req.params,
-              risk: req.risk,
-            })
-          )
+        const reportJson = wasm.wasm_optimize_strategy_json(
+          JSON.stringify({
+            symbol,
+            candles,
+            strategy_id: req.strategy_id,
+            objective: req.objective,
+            params: req.params,
+            risk: req.risk,
+          })
         );
-        return replyJson(report, 200, { "X-Oxide-Colo": colo });
+        return replyRawJson(reportJson, 200, { "X-Oxide-Colo": colo });
       }
 
       if (path === "/api/screener" && request.method === "POST") {
@@ -755,17 +763,15 @@ export default {
           };
         });
 
-        const report = JSON.parse(
-          wasm.wasm_run_screener_json(
-            JSON.stringify({
-              assets,
-              strategy_id: req.strategy_id,
-              params: req.params,
-              risk: req.risk,
-            })
-          )
+        const reportJson = wasm.wasm_run_screener_json(
+          JSON.stringify({
+            assets,
+            strategy_id: req.strategy_id,
+            params: req.params,
+            risk: req.risk,
+          })
         );
-        return replyJson(report, 200, { "X-Oxide-Colo": colo });
+        return replyRawJson(reportJson, 200, { "X-Oxide-Colo": colo });
       }
 
       if (path === "/api/portfolio" && request.method === "POST") {
@@ -786,7 +792,7 @@ export default {
         }
 
         const { map } = await getLiveUniverseMap(env, ctx);
-        const limit = Math.max(120, Math.min(750, Number(req.limit) || 400));
+        const limit = Math.max(120, Math.min(12_000, Number(req.limit) || 2_520));
         const [datasets, fundMap] = await Promise.all([
           Promise.all(
             uniqueSyms.map((s) =>
@@ -796,30 +802,28 @@ export default {
           fetchEdgeBatchFundamentals(uniqueSyms),
         ]);
 
-        const report = JSON.parse(
-          wasm.wasm_run_portfolio_json(
-            JSON.stringify({
-              assets: datasets.map((ds) => {
-                const meta = inferMeta(ds.symbol, map);
-                return {
-                  symbol: ds.symbol,
-                  name: meta.name,
-                  universe: meta.universe,
-                  issuer_or_industry: meta.issuer_or_industry,
-                  fundamentals: fundMap.get(ds.symbol) || null,
-                  candles: ds.candles,
-                };
-              }),
-              allocation_mode: req.allocation_mode,
-              rebalance_cadence: req.rebalance_cadence,
-              custom_weights: req.custom_weights || null,
-              strategy_id: req.strategy_id,
-              params: req.params,
-              risk: req.risk,
-            })
-          )
+        const reportJson = wasm.wasm_run_portfolio_json(
+          JSON.stringify({
+            assets: datasets.map((ds) => {
+              const meta = inferMeta(ds.symbol, map);
+              return {
+                symbol: ds.symbol,
+                name: meta.name,
+                universe: meta.universe,
+                issuer_or_industry: meta.issuer_or_industry,
+                fundamentals: fundMap.get(ds.symbol) || null,
+                candles: ds.candles,
+              };
+            }),
+            allocation_mode: req.allocation_mode,
+            rebalance_cadence: req.rebalance_cadence,
+            custom_weights: req.custom_weights || null,
+            strategy_id: req.strategy_id,
+            params: req.params,
+            risk: req.risk,
+          })
         );
-        return replyJson(report, 200, { "X-Oxide-Colo": colo });
+        return replyRawJson(reportJson, 200, { "X-Oxide-Colo": colo });
       }
 
       return replyJson({ error: `Unknown API endpoint: ${path}` }, 404);

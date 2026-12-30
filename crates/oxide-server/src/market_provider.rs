@@ -173,7 +173,7 @@ pub async fn load_market_candles(
     seed: Option<u64>,
     twelve_data_key: Option<&str>,
 ) -> MarketDataset {
-    let limit = limit.clamp(120, 750);
+    let limit = limit.clamp(60, 12_000);
     let upper = sanitize_market_symbol(symbol);
     let now_ts = Utc::now().timestamp();
     let sector = infer_sector_for_symbol(&upper);
@@ -296,14 +296,43 @@ async fn fetch_cnbc_adjusted_equity_candles(
 ) -> Result<(String, Vec<Candle>), String> {
     let cnbc_sym = normalize_cnbc_equity_symbol(symbol);
     let now = Utc::now();
-    let (interval, lookback_days) = match timeframe {
-        "15m" => ("15M", 35_i64),
-        "1h" => ("60M", 130_i64),
-        "4h" => ("60M", 360_i64),
-        "1w" => ("1W", ((limit as i64) * 8).max(1825)),
-        _ => ("1D", ((limit as i64) * 370 / 240).max(540)),
+    let (interval, start) = match timeframe {
+        "15m" => {
+            let days = ((limit as i64) / 24).clamp(25, 95);
+            (
+                "5M",
+                (now - Duration::days(days))
+                    .format("%Y%m%d000000")
+                    .to_string(),
+            )
+        }
+        "1h" | "4h" => (
+            "60M",
+            (now - Duration::days(365))
+                .format("%Y%m%d000000")
+                .to_string(),
+        ),
+        "1w" if limit >= 1_500 => ("1W", "19700101000000".to_string()),
+        "1w" => {
+            let days = ((limit as i64) * 8).clamp(1_825, 20_000);
+            (
+                "1W",
+                (now - Duration::days(days))
+                    .format("%Y%m%d000000")
+                    .to_string(),
+            )
+        }
+        _ if limit >= 5_000 => ("1D", "19700101000000".to_string()),
+        _ => {
+            let days = ((limit as i64) * 375 / 240).clamp(540, 20_000);
+            (
+                "1D",
+                (now - Duration::days(days))
+                    .format("%Y%m%d000000")
+                    .to_string(),
+            )
+        }
     };
-    let start = (now - Duration::days(lookback_days)).format("%Y%m%d000000");
     let end = (now + Duration::days(1)).format("%Y%m%d235959");
 
     let url = format!(
@@ -316,7 +345,7 @@ async fn fetch_cnbc_adjusted_equity_candles(
             "User-Agent",
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 Chrome/124 Safari/537.36",
         )
-        .timeout(StdDuration::from_secs(8))
+        .timeout(StdDuration::from_secs(14))
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -363,13 +392,38 @@ async fn fetch_cnbc_adjusted_equity_candles(
 
     candles.sort_by_key(|c| c.timestamp);
     candles.dedup_by_key(|c| c.timestamp);
-    if timeframe == "4h" {
+    if timeframe == "15m" {
+        candles = aggregate_fixed_bucket(&candles, 900);
+    } else if timeframe == "4h" {
         candles = aggregate_hourly_to_session_4h(&candles);
     }
     if candles.len() > limit {
         candles = candles.split_off(candles.len() - limit);
     }
     Ok((company, candles))
+}
+
+fn aggregate_fixed_bucket(candles: &[Candle], bucket_secs: i64) -> Vec<Candle> {
+    let mut agg: Vec<Candle> = Vec::with_capacity(candles.len() / 3 + 2);
+    for c in candles {
+        let b_ts = c.timestamp.div_euclid(bucket_secs) * bucket_secs;
+        if let Some(last) = agg.last_mut().filter(|b| b.timestamp == b_ts) {
+            last.high = last.high.max(c.high);
+            last.low = last.low.min(c.low);
+            last.close = c.close;
+            last.volume += c.volume.max(0.0);
+        } else {
+            agg.push(Candle {
+                timestamp: b_ts,
+                open: c.open,
+                high: c.high,
+                low: c.low,
+                close: c.close,
+                volume: c.volume.max(0.0),
+            });
+        }
+    }
+    agg
 }
 
 fn aggregate_hourly_to_session_4h(hourly: &[Candle]) -> Vec<Candle> {
@@ -433,25 +487,49 @@ async fn fetch_binance_vision_candles(
         "1w" => "1w",
         _ => "1d",
     };
-    let url = format!(
-        "https://data-api.binance.vision/api/v3/klines?symbol={pair}&interval={interval}&limit={}",
-        limit.min(1000)
-    );
+    let max_pages = limit.div_ceil(1000).clamp(1, 6);
+    let mut candles: Vec<Candle> = Vec::with_capacity(limit.min(6_000));
+    let mut cursor_end_ms: Option<i64> = None;
 
-    let resp = client
-        .get(&url)
-        .timeout(StdDuration::from_secs(6))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("HTTP {}", resp.status()));
-    }
+    for _ in 0..max_pages {
+        let remaining = limit.saturating_sub(candles.len());
+        if remaining == 0 {
+            break;
+        }
+        let page_lim = remaining.clamp(200, 1000);
+        let url = match cursor_end_ms {
+            Some(end_ms) => format!(
+                "https://data-api.binance.vision/api/v3/klines?symbol={pair}&interval={interval}&limit={page_lim}&endTime={end_ms}"
+            ),
+            None => format!(
+                "https://data-api.binance.vision/api/v3/klines?symbol={pair}&interval={interval}&limit={page_lim}"
+            ),
+        };
 
-    let rows: Vec<Vec<serde_json::Value>> = resp.json().await.map_err(|e| e.to_string())?;
-    let mut candles: Vec<Candle> = rows
-        .into_iter()
-        .filter_map(|r| {
+        let resp = client
+            .get(&url)
+            .timeout(StdDuration::from_secs(7))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            if candles.is_empty() {
+                return Err(format!("HTTP {}", resp.status()));
+            }
+            break;
+        }
+
+        let rows: Vec<Vec<serde_json::Value>> = resp.json().await.map_err(|e| e.to_string())?;
+        if rows.is_empty() {
+            break;
+        }
+        let earliest_ms = rows
+            .first()
+            .and_then(|r| r.first())
+            .and_then(|v| v.as_i64());
+        let row_count = rows.len();
+
+        candles.extend(rows.into_iter().filter_map(|r| {
             if r.len() < 6 {
                 return None;
             }
@@ -469,11 +547,19 @@ async fn fetch_binance_vision_candles(
                 close,
                 volume,
             })
-        })
-        .collect();
+        }));
+
+        match earliest_ms {
+            Some(ms) if row_count >= page_lim => cursor_end_ms = Some(ms - 1),
+            _ => break,
+        }
+    }
 
     candles.sort_by_key(|c| c.timestamp);
     candles.dedup_by_key(|c| c.timestamp);
+    if candles.len() > limit {
+        candles = candles.split_off(candles.len() - limit);
+    }
     Ok(candles)
 }
 
@@ -509,7 +595,7 @@ async fn fetch_coinbase_candles(
     let now = Utc::now();
     let mut all_rows: Vec<[f64; 6]> = Vec::with_capacity(fetch_target);
 
-    let batches = fetch_target.div_ceil(300).clamp(1, 5);
+    let batches = fetch_target.div_ceil(300).clamp(1, 12);
     for b in 0..batches {
         let batch_end = now - Duration::seconds(granularity * 300 * b as i64);
         let batch_start = batch_end - Duration::seconds(granularity * 300);

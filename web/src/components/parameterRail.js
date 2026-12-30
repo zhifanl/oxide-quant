@@ -82,8 +82,10 @@ export function mountParameterRail(sidebarEl, onRunBacktest) {
           <span class="field-label">Sample Window</span>
           <div class="seg-control" id="depth-group">
             <button type="button" class="seg-item ${state.limit === 252 ? "active" : ""}" data-limit="252">1Y</button>
-            <button type="button" class="seg-item ${state.limit === 400 ? "active" : ""}" data-limit="400">1.6Y</button>
-            <button type="button" class="seg-item ${state.limit === 750 ? "active" : ""}" data-limit="750">3Y</button>
+            <button type="button" class="seg-item ${state.limit === 756 ? "active" : ""}" data-limit="756">3Y</button>
+            <button type="button" class="seg-item ${state.limit === 1260 ? "active" : ""}" data-limit="1260">5Y</button>
+            <button type="button" class="seg-item ${state.limit === 2520 ? "active" : ""}" data-limit="2520">10Y</button>
+            <button type="button" class="seg-item ${state.limit >= 10000 ? "active" : ""}" data-limit="12000">MAX</button>
           </div>
         </div>
       </div>

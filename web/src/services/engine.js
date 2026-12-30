@@ -160,7 +160,7 @@ export async function initRuntimeEngine() {
     }
   } catch (_) {}
 
-  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=5.0.1", import.meta.url).href;
+  const wasmEntryUrl = new URL("../../pkg/oxide_wasm.js?v=5.1.0", import.meta.url).href;
   const [wasmMod, liveUni] = await Promise.all([
     import(wasmEntryUrl),
     fetchLiveMarketUniverse(),
@@ -198,6 +198,17 @@ export async function initRuntimeEngine() {
   state.liveSnapshot = JSON.parse(state.wasmBroker.snapshot_json());
 }
 
+function formatCandleHistorySpan(candles, unitLabel = "bars") {
+  if (!Array.isArray(candles) || candles.length === 0) return `0 ${unitLabel}`;
+  const firstYear = new Date(candles[0].timestamp * 1000).getUTCFullYear();
+  const lastYear = new Date(candles[candles.length - 1].timestamp * 1000).getUTCFullYear();
+  const span =
+    Number.isFinite(firstYear) && Number.isFinite(lastYear)
+      ? `${firstYear}–${lastYear} · `
+      : "";
+  return `${span}${candles.length.toLocaleString()} ${unitLabel}`;
+}
+
 export async function executeInvestorDossier() {
   const reqToken = nextRequestToken("dossier");
   const reqSymbol = state.symbol;
@@ -208,7 +219,7 @@ export async function executeInvestorDossier() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         symbol: state.symbol,
-        limit: 320,
+        limit: 12000,
         twelve_data_key: state.twelveDataKey || null,
         custom_candles: state.customCandles,
         custom_source: state.customSource,
@@ -222,7 +233,7 @@ export async function executeInvestorDossier() {
             source: state.customSource || "Imported OHLCV CSV",
             candles: state.customCandles,
           })
-        : loadWasmMarketDataset(state.symbol, "1d", 320),
+        : loadWasmMarketDataset(state.symbol, "1d", 12000),
       fetchWasmFundamentals(state.symbol),
       fetchWasmNews(state.symbol),
     ]);
@@ -242,7 +253,10 @@ export async function executeInvestorDossier() {
   if (!isCurrentRequest("dossier", reqToken) || state.symbol !== reqSymbol) return null;
   state.investorDossier = dossier;
   if ($("global-datasource")) {
-    $("global-datasource").textContent = `${dossier.data_source} (${dossier.candles.length} daily bars)`;
+    $("global-datasource").textContent = `${dossier.data_source} (${formatCandleHistorySpan(
+      dossier.candles,
+      "daily bars"
+    )})`;
   }
   if ($("header-regime-val")) {
     $("header-regime-val").textContent = dossier.regime_label || "Evaluated";
@@ -301,7 +315,10 @@ export async function executeBacktest() {
   if (!isCurrentRequest("backtest", reqToken) || state.symbol !== reqSymbol) return null;
   state.backtestResult = resData;
   if ($("global-datasource")) {
-    $("global-datasource").textContent = `${resData.data_source} (${resData.candles.length} bars)`;
+    $("global-datasource").textContent = `${resData.data_source} (${formatCandleHistorySpan(
+      resData.candles,
+      "bars"
+    )})`;
   }
   const lastInd = resData.indicators?.[resData.indicators.length - 1];
   if (lastInd && $("header-regime-val")) {

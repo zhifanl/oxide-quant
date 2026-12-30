@@ -243,22 +243,40 @@ export async function fetchCachedIntel(env, ctx, action, searchParams) {
   return { data, status, cacheStatus: "MISS", kvKey };
 }
 
+function aggregateBucketedCandles(candles, bucketSec) {
+  const byBucket = new Map();
+  for (const c of candles) {
+    const b = Math.floor(c.timestamp / bucketSec) * bucketSec;
+    const cur = byBucket.get(b);
+    if (!cur) {
+      byBucket.set(b, { ...c, timestamp: b });
+    } else {
+      cur.high = Math.max(cur.high, c.high);
+      cur.low = Math.min(cur.low, c.low);
+      cur.close = c.close;
+      cur.volume += c.volume || 0;
+    }
+  }
+  return Array.from(byBucket.values()).sort((a, b) => a.timestamp - b.timestamp);
+}
+
 export async function loadEdgeMarketCandles(
   wasm,
   symbol,
   timeframe = "1d",
-  limit = 400,
+  limit = 2520,
   seed = 0,
   ctx = null,
   twelveDataKey = "",
   skipEdgeCache = false
 ) {
+  const safeLimit = Math.max(60, Math.min(12_000, Number(limit) || 2_520));
   const upper = String(symbol || "").trim().toUpperCase() || "STRESS-REGIME";
   const nowSec = Math.floor(Date.now() / 1000);
 
   if (upper.startsWith("STRESS-")) {
     const candles = JSON.parse(
-      wasm.wasm_generate_stress_candles_json(upper, timeframe, limit, seed || 0, nowSec)
+      wasm.wasm_generate_stress_candles_json(upper, timeframe, safeLimit, seed || 0, nowSec)
     );
     return {
       symbol: upper,
@@ -271,7 +289,7 @@ export async function loadEdgeMarketCandles(
   const cacheReq = skipEdgeCache
     ? null
     : new Request(
-        `https://edge-cache.oxidequant.internal/ohlcv/${encodeURIComponent(upper)}/${timeframe}/${limit}`
+        `https://edge-cache.oxidequant.internal/ohlcv/v2/${encodeURIComponent(upper)}/${timeframe}/${safeLimit}`
       );
   if (cacheReq) {
     try {
@@ -295,33 +313,44 @@ export async function loadEdgeMarketCandles(
         ? "1w"
         : "1d";
     try {
-      const resp = await fetch(
-        `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=${interval}&limit=${Math.min(
-          1000,
-          limit
-        )}`,
-        { signal: AbortSignal.timeout(7_500) }
-      );
-      if (resp.ok) {
+      const maxPages = Math.min(6, Math.max(1, Math.ceil(safeLimit / 1000)));
+      const collected = [];
+      let cursorEndMs = null;
+
+      for (let page = 0; page < maxPages; page++) {
+        const remaining = safeLimit - collected.length;
+        if (remaining <= 0) break;
+        const pageLim = Math.min(1000, Math.max(200, remaining));
+        let bUrl = `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=${interval}&limit=${pageLim}`;
+        if (cursorEndMs != null) bUrl += `&endTime=${cursorEndMs}`;
+
+        const resp = await fetch(bUrl, { signal: AbortSignal.timeout(7_500) });
+        if (!resp.ok) break;
         const rows = await resp.json();
-        const candles = dedupSortCandles(
-          rows.map((r) => ({
+        if (!Array.isArray(rows) || rows.length === 0) break;
+        for (const r of rows) {
+          collected.push({
             timestamp: Math.floor(Number(r[0]) / 1000),
             open: parseFloat(r[1]),
             high: parseFloat(r[2]),
             low: parseFloat(r[3]),
             close: parseFloat(r[4]),
             volume: parseFloat(r[5]),
-          }))
-        );
-        if (candles.length >= 40) {
-          dataset = {
-            symbol: upper,
-            timeframe,
-            source: "Binance Vision Spot Market Feed",
-            candles,
-          };
+          });
         }
+        const firstMs = Number(rows[0]?.[0]);
+        if (!Number.isFinite(firstMs) || rows.length < pageLim) break;
+        cursorEndMs = firstMs - 1;
+      }
+
+      const candles = dedupSortCandles(collected).slice(-safeLimit);
+      if (candles.length >= 40) {
+        dataset = {
+          symbol: upper,
+          timeframe,
+          source: "Binance Vision Spot Market Feed",
+          candles,
+        };
       }
     } catch (_) {}
 
@@ -335,52 +364,55 @@ export async function loadEdgeMarketCandles(
             : timeframe === "1h" || timeframe === "4h"
             ? 3600
             : 86400;
-        const resp = await fetch(
-          `https://api.exchange.coinbase.com/products/${encodeURIComponent(
-            upper
-          )}/candles?granularity=${gran}`,
-          {
-            headers: { "User-Agent": "OxideQuant-Edge/5.0" },
-            signal: AbortSignal.timeout(7_500),
-          }
-        );
-        if (resp.ok) {
-          const rows = await resp.json();
-          let candles = dedupSortCandles(
-            rows.map((r) => ({
-              timestamp: Number(r[0]),
-              low: Number(r[1]),
-              high: Number(r[2]),
-              open: Number(r[3]),
-              close: Number(r[4]),
-              volume: Number(r[5]),
-            }))
-          );
-          if (timeframe === "4h") {
-            const byBucket = new Map();
-            for (const c of candles) {
-              const b = Math.floor(c.timestamp / 14400) * 14400;
-              const cur = byBucket.get(b);
-              if (!cur) {
-                byBucket.set(b, { ...c, timestamp: b });
-              } else {
-                cur.high = Math.max(cur.high, c.high);
-                cur.low = Math.min(cur.low, c.low);
-                cur.close = c.close;
-                cur.volume += c.volume || 0;
-              }
+        const fetchTarget = timeframe === "4h" ? safeLimit * 4 : safeLimit;
+        const batches = Math.min(12, Math.max(1, Math.ceil(fetchTarget / 300)));
+        const rawRows = [];
+        const nowMs = Date.now();
+
+        for (let b = 0; b < batches; b++) {
+          const endIso = new Date(nowMs - b * 300 * gran * 1000).toISOString();
+          const startIso = new Date(nowMs - (b + 1) * 300 * gran * 1000).toISOString();
+          const resp = await fetch(
+            `https://api.exchange.coinbase.com/products/${encodeURIComponent(
+              upper
+            )}/candles?granularity=${gran}&start=${encodeURIComponent(
+              startIso
+            )}&end=${encodeURIComponent(endIso)}`,
+            {
+              headers: { "User-Agent": "OxideQuant-Edge/5.1" },
+              signal: AbortSignal.timeout(7_500),
             }
-            candles = Array.from(byBucket.values()).sort((a, b) => a.timestamp - b.timestamp);
-          }
-          candles = candles.slice(-limit);
-          if (candles.length >= 35) {
-            dataset = {
-              symbol: upper,
-              timeframe,
-              source: "Coinbase Exchange Live Spot Feed",
-              candles,
-            };
-          }
+          );
+          if (!resp.ok) break;
+          const rows = await resp.json();
+          if (!Array.isArray(rows) || rows.length === 0) break;
+          rawRows.push(...rows);
+          if (rows.length < 250 && b > 0) break;
+        }
+
+        let candles = dedupSortCandles(
+          rawRows.map((r) => ({
+            timestamp: Number(r[0]),
+            low: Number(r[1]),
+            high: Number(r[2]),
+            open: Number(r[3]),
+            close: Number(r[4]),
+            volume: Number(r[5]),
+          }))
+        );
+        if (timeframe === "4h") {
+          candles = aggregateBucketedCandles(candles, 14_400);
+        } else if (timeframe === "1w") {
+          candles = aggregateBucketedCandles(candles, 604_800);
+        }
+        candles = candles.slice(-safeLimit);
+        if (candles.length >= 35) {
+          dataset = {
+            symbol: upper,
+            timeframe,
+            source: "Coinbase Exchange Live Spot Feed",
+            candles,
+          };
         }
       } catch (_) {}
     }
@@ -402,10 +434,10 @@ export async function loadEdgeMarketCandles(
         const tdResp = await fetch(
           `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(
             cleanSym
-          )}&interval=${tdIv}&outputsize=${Math.min(1000, limit)}&apikey=${encodeURIComponent(
+          )}&interval=${tdIv}&outputsize=${Math.min(5000, safeLimit)}&apikey=${encodeURIComponent(
             tdKey
           )}`,
-          { signal: AbortSignal.timeout(8_000) }
+          { signal: AbortSignal.timeout(9_000) }
         );
         if (tdResp.ok) {
           const tdJson = await tdResp.json();
@@ -423,7 +455,7 @@ export async function loadEdgeMarketCandles(
                 close: parseFloat(v.close),
                 volume: parseFloat(v.volume || 0),
               }))
-            ).slice(-limit);
+            ).slice(-safeLimit);
             if (candles.length >= 35) {
               dataset = {
                 symbol: upper,
@@ -443,30 +475,36 @@ export async function loadEdgeMarketCandles(
       const effectiveTf = isMutualFund && timeframe !== "1w" ? "1d" : timeframe;
       const iv =
         effectiveTf === "15m"
-          ? "15M"
+          ? "5M"
           : effectiveTf === "1h" || effectiveTf === "4h"
           ? "60M"
           : effectiveTf === "1w"
           ? "1W"
           : "1D";
-      const lookbackDays =
-        effectiveTf === "15m"
-          ? 35
-          : effectiveTf === "1h"
-          ? 130
-          : effectiveTf === "4h"
-          ? 360
-          : effectiveTf === "1w"
-          ? Math.max(1825, limit * 8)
-          : Math.max(540, Math.ceil((limit * 370) / 240));
       const fmtStamp = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
-      const startStr = `${fmtStamp(new Date(Date.now() - lookbackDays * 86400_000))}000000`;
+      let startStr;
+      if (effectiveTf === "1d" && safeLimit >= 5_000) {
+        startStr = "19700101000000";
+      } else if (effectiveTf === "1w" && safeLimit >= 1_500) {
+        startStr = "19700101000000";
+      } else {
+        const lookbackDays =
+          effectiveTf === "15m"
+            ? Math.min(95, Math.max(25, Math.ceil(safeLimit / 24)))
+            : effectiveTf === "1h" || effectiveTf === "4h"
+            ? 365
+            : effectiveTf === "1w"
+            ? Math.min(20_000, Math.max(1825, safeLimit * 8))
+            : Math.min(20_000, Math.max(540, Math.ceil((safeLimit * 375) / 240)));
+        const startMs = Math.max(0, Date.now() - lookbackDays * 86400_000);
+        startStr = `${fmtStamp(new Date(startMs))}000000`;
+      }
       const endStr = `${fmtStamp(new Date(Date.now() + 86400_000))}235959`;
       const resp = await fetch(
         `https://ts-api.cnbc.com/harmony/app/bars/${encodeURIComponent(
           cnbcSym
         )}/${iv}/${startStr}/${endStr}/adjusted/EST5EDT.json`,
-        { signal: AbortSignal.timeout(10_000) }
+        { signal: AbortSignal.timeout(14_000) }
       );
       if (resp.ok) {
         const json = await resp.json();
@@ -483,10 +521,12 @@ export async function loadEdgeMarketCandles(
             }))
             .filter((c) => Number.isFinite(c.close) && c.close > 0 && Number.isFinite(c.timestamp))
         );
-        if (effectiveTf === "4h") {
+        if (effectiveTf === "15m") {
+          candles = aggregateBucketedCandles(candles, 900);
+        } else if (effectiveTf === "4h") {
           candles = aggregateHourlyToSession4h(candles);
         }
-        candles = candles.slice(-limit);
+        candles = candles.slice(-safeLimit);
         if (candles.length >= 35) {
           const name = bd.companyName ? `${bd.companyName} · ` : "";
           dataset = {
@@ -502,7 +542,7 @@ export async function loadEdgeMarketCandles(
 
   if (!dataset) {
     const fallback = JSON.parse(
-      wasm.wasm_generate_stress_candles_json(upper, timeframe, limit, seed || 0, nowSec)
+      wasm.wasm_generate_stress_candles_json(upper, timeframe, safeLimit, seed || 0, nowSec)
     );
     dataset = {
       symbol: upper,
@@ -511,13 +551,14 @@ export async function loadEdgeMarketCandles(
       candles: fallback,
     };
   } else if (cacheReq) {
+    const ttlSec = timeframe === "1d" || timeframe === "1w" ? 120 : 45;
     const cachePut = caches.default
       .put(
         cacheReq,
         new Response(JSON.stringify(dataset), {
           headers: {
             "Content-Type": "application/json",
-            "Cache-Control": "public, max-age=45",
+            "Cache-Control": `public, max-age=${ttlSec}`,
           },
         })
       )

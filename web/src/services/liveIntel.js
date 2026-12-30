@@ -577,13 +577,37 @@ export async function fetchWasmNews(symbol) {
   return finalNews;
 }
 
+function aggregateFixedBucketCandles(candles, bucketSec) {
+  const byBucket = new Map();
+  for (const c of candles) {
+    const b = Math.floor(c.timestamp / bucketSec) * bucketSec;
+    const cur = byBucket.get(b);
+    if (!cur) {
+      byBucket.set(b, { ...c, timestamp: b });
+    } else {
+      cur.high = Math.max(cur.high, c.high);
+      cur.low = Math.min(cur.low, c.low);
+      cur.close = c.close;
+      cur.volume += c.volume || 0;
+    }
+  }
+  return Array.from(byBucket.values()).sort((a, b) => a.timestamp - b.timestamp);
+}
+
 export async function loadWasmMarketDataset(symbol, timeframe, limit) {
+  const safeLimit = Math.max(60, Math.min(12_000, Number(limit) || 2_520));
   const upper = symbol.trim().toUpperCase();
   const nowSec = Math.floor(Date.now() / 1000);
 
   if (upper.startsWith("STRESS-")) {
     const candles = JSON.parse(
-      state.wasm.wasm_generate_stress_candles_json(upper, timeframe, limit, state.seed || 0, nowSec)
+      state.wasm.wasm_generate_stress_candles_json(
+        upper,
+        timeframe,
+        safeLimit,
+        state.seed || 0,
+        nowSec
+      )
     );
     return {
       symbol: upper,
@@ -593,9 +617,9 @@ export async function loadWasmMarketDataset(symbol, timeframe, limit) {
     };
   }
 
-  const cacheKey = `${upper}:${timeframe}:${limit}:${state.twelveDataKey ? "td" : "pub"}`;
+  const cacheKey = `${upper}:${timeframe}:${safeLimit}:${state.twelveDataKey ? "td" : "pub"}`;
   const cached = state.wasmCandleCache.get(cacheKey);
-  if (cached && Date.now() - cached.fetchedAt < 60_000) {
+  if (cached && Date.now() - cached.fetchedAt < 90_000) {
     return cached.dataset;
   }
 
@@ -612,34 +636,45 @@ export async function loadWasmMarketDataset(symbol, timeframe, limit) {
           : timeframe === "1w"
           ? "1w"
           : "1d";
-      const resp = await fetch(
-        `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=${interval}&limit=${Math.min(
-          1000,
-          limit
-        )}`
-      );
-      if (resp.ok) {
+      const maxPages = Math.min(6, Math.max(1, Math.ceil(safeLimit / 1000)));
+      const collected = [];
+      let cursorEndMs = null;
+
+      for (let page = 0; page < maxPages; page++) {
+        const remaining = safeLimit - collected.length;
+        if (remaining <= 0) break;
+        const pageLim = Math.min(1000, Math.max(200, remaining));
+        let bUrl = `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=${interval}&limit=${pageLim}`;
+        if (cursorEndMs != null) bUrl += `&endTime=${cursorEndMs}`;
+        const resp = await fetch(bUrl);
+        if (!resp.ok) break;
         const rows = await resp.json();
-        let candles = dedupSortCandles(
-          rows.map((r) => ({
+        if (!Array.isArray(rows) || rows.length === 0) break;
+        for (const r of rows) {
+          collected.push({
             timestamp: Math.floor(r[0] / 1000),
             open: parseFloat(r[1]),
             high: parseFloat(r[2]),
             low: parseFloat(r[3]),
             close: parseFloat(r[4]),
             volume: parseFloat(r[5]),
-          }))
-        );
-        if (candles.length >= 50) {
-          const ds = {
-            symbol: upper,
-            timeframe,
-            source: "Binance Vision Spot Market Feed",
-            candles,
-          };
-          state.wasmCandleCache.set(cacheKey, { fetchedAt: Date.now(), dataset: ds });
-          return ds;
+          });
         }
+        const firstMs = Number(rows[0]?.[0]);
+        if (!Number.isFinite(firstMs) || rows.length < pageLim) break;
+        cursorEndMs = firstMs - 1;
+      }
+
+      const candles = dedupSortCandles(collected).slice(-safeLimit);
+      if (candles.length >= 50) {
+        const ds = {
+          symbol: upper,
+          timeframe,
+          source: "Binance Vision Spot Market Feed",
+          candles,
+        };
+        state.wasmCandleCache.set(cacheKey, { fetchedAt: Date.now(), dataset: ds });
+        return ds;
       }
     } catch (_) {}
   } else {
@@ -651,24 +686,30 @@ export async function loadWasmMarketDataset(symbol, timeframe, limit) {
       const effectiveTf = isMutualFund && timeframe !== "1w" ? "1d" : timeframe;
       const iv =
         effectiveTf === "15m"
-          ? "15M"
+          ? "5M"
           : effectiveTf === "1h" || effectiveTf === "4h"
           ? "60M"
           : effectiveTf === "1w"
           ? "1W"
           : "1D";
-      const lookbackDays =
-        effectiveTf === "15m"
-          ? 35
-          : effectiveTf === "1h"
-          ? 130
-          : effectiveTf === "4h"
-          ? 360
-          : effectiveTf === "1w"
-          ? Math.max(1825, limit * 8)
-          : Math.max(540, Math.ceil((limit * 370) / 240));
       const fmtStamp = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
-      const startStr = `${fmtStamp(new Date(Date.now() - lookbackDays * 86400_000))}000000`;
+      let startStr;
+      if (effectiveTf === "1d" && safeLimit >= 5_000) {
+        startStr = "19700101000000";
+      } else if (effectiveTf === "1w" && safeLimit >= 1_500) {
+        startStr = "19700101000000";
+      } else {
+        const lookbackDays =
+          effectiveTf === "15m"
+            ? Math.min(95, Math.max(25, Math.ceil(safeLimit / 24)))
+            : effectiveTf === "1h" || effectiveTf === "4h"
+            ? 365
+            : effectiveTf === "1w"
+            ? Math.min(20_000, Math.max(1825, safeLimit * 8))
+            : Math.min(20_000, Math.max(540, Math.ceil((safeLimit * 375) / 240)));
+        const startMs = Math.max(0, Date.now() - lookbackDays * 86400_000);
+        startStr = `${fmtStamp(new Date(startMs))}000000`;
+      }
       const endStr = `${fmtStamp(new Date(Date.now() + 86400_000))}235959`;
       const resp = await fetch(
         `https://ts-api.cnbc.com/harmony/app/bars/${encodeURIComponent(
@@ -691,10 +732,12 @@ export async function loadWasmMarketDataset(symbol, timeframe, limit) {
             }))
             .filter((c) => Number.isFinite(c.close) && c.close > 0 && Number.isFinite(c.timestamp))
         );
-        if (effectiveTf === "4h") {
+        if (effectiveTf === "15m") {
+          candles = aggregateFixedBucketCandles(candles, 900);
+        } else if (effectiveTf === "4h") {
           candles = aggregateHourlyToSession4h(candles);
         }
-        candles = candles.slice(-limit);
+        candles = candles.slice(-safeLimit);
 
         if (candles.length >= 40) {
           const name = bd.companyName ? `${bd.companyName} · ` : "";
@@ -712,7 +755,7 @@ export async function loadWasmMarketDataset(symbol, timeframe, limit) {
   }
 
   const fallback = JSON.parse(
-    state.wasm.wasm_generate_stress_candles_json(upper, timeframe, limit, 0, nowSec)
+    state.wasm.wasm_generate_stress_candles_json(upper, timeframe, safeLimit, 0, nowSec)
   );
   return {
     symbol: upper,

@@ -198,22 +198,7 @@ pub fn run_backtest_core_only(
     risk: &ExecutionRiskConfig,
 ) -> PerformanceMetrics {
     let indicators = build_indicators(candles, params, risk);
-    let (equity_curve, trades, max_dd, bars_in_mkt, fees_usd, cash_interest_usd, cb_hit) =
-        simulate_execution_loop_from(symbol, candles, &indicators, 0, strategy_id, params, risk);
-    let mut metrics = compute_performance_metrics(
-        symbol,
-        risk.initial_capital.max(100.0),
-        risk.risk_free_rate_pct,
-        candles,
-        &equity_curve,
-        &trades,
-        max_dd,
-        bars_in_mkt,
-        fees_usd,
-        cb_hit,
-    );
-    metrics.cash_interest_usd = round2(cash_interest_usd);
-    metrics
+    run_backtest_core_from_index(symbol, candles, &indicators, 0, strategy_id, params, risk)
 }
 
 /// Core-only run starting simulated execution at `start_idx` using causal indicators warmed up on `0..start_idx`.
