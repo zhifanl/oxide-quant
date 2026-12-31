@@ -730,14 +730,7 @@ async fn api_candles(
 ) -> Json<serde_json::Value> {
     let sym = resolve_symbol_or_live_default(&state.http_client, &q.symbol).await;
     let lim = q.limit.clamp(60, 12_000);
-    let ds = load_market_candles(
-        &state.http_client,
-        &sym,
-        &q.timeframe,
-        lim,
-        q.seed,
-    )
-    .await;
+    let ds = load_market_candles(&state.http_client, &sym, &q.timeframe, lim, q.seed).await;
     Json(serde_json::json!({
         "symbol": ds.symbol,
         "timeframe": ds.timeframe,
@@ -865,13 +858,7 @@ async fn api_investor_dossier(
     }
 
     let (dataset, fund) = tokio::join!(
-        load_market_candles(
-            &state.http_client,
-            &sym,
-            "1d",
-            lim,
-            None,
-        ),
+        load_market_candles(&state.http_client, &sym, "1d", lim, None,),
         fetch_fundamental_snapshot(&state.http_client, &sym),
     );
     let news = fetch_ticker_news(&state.http_client, &sym, fund.name.as_deref()).await;
@@ -1049,9 +1036,7 @@ async fn api_portfolio(
     let mut set = JoinSet::new();
     for sym in unique_syms.clone() {
         let client = state.http_client.clone();
-        set.spawn(async move {
-            load_market_candles(&client, &sym, "1d", limit, None).await
-        });
+        set.spawn(async move { load_market_candles(&client, &sym, "1d", limit, None).await });
     }
 
     let mut by_sym = HashMap::new();

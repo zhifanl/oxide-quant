@@ -130,16 +130,7 @@ pub async fn apply_desk_control(
             let need_reload = req.action == "reset" || next_sym != curr_sym || next_tf != curr_tf;
 
             let maybe_ds = if need_reload {
-                Some(
-                    load_market_candles(
-                        &state.http_client,
-                        &next_sym,
-                        &next_tf,
-                        200,
-                        None,
-                    )
-                    .await,
-                )
+                Some(load_market_candles(&state.http_client, &next_sym, &next_tf, 200, None).await)
             } else {
                 None
             };
