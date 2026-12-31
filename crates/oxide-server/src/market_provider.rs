@@ -679,11 +679,7 @@ async fn fetch_coinbase_candles(
         }
     };
     let safe_limit = limit.min(12_000);
-    let fetch_target = if is_4h {
-        safe_limit * 4
-    } else {
-        safe_limit
-    };
+    let fetch_target = if is_4h { safe_limit * 4 } else { safe_limit };
     let now = Utc::now();
     let mut all_rows: Vec<[f64; 6]> = Vec::new();
 
