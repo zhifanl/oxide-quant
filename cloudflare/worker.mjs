@@ -512,7 +512,7 @@ export default {
         const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
         const res = await createStripeCheckoutSession({
           userId: auth.userId,
-          userEmail: String(body?.email || "").trim(),
+          userEmail: auth.userEmail || "",
           userJwt: bearer,
           plan: body?.plan,
           request,

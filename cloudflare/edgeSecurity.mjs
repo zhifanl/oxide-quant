@@ -303,10 +303,12 @@ export async function verifyDeskAuth(request, env, fallbackDeskId) {
     }
     const sub = String(payload?.sub || "").trim();
     if (!sub) return { ok: false, status: 401, error: "missing_jwt_sub" };
+    const userEmail = String(payload?.email || "").trim();
     return {
       ok: true,
       deskId: withEnvironmentNamespace(env, `user_${sub}`),
       userId: sub,
+      userEmail,
       authenticated: true,
     };
   } catch (_) {

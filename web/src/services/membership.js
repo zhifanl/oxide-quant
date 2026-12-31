@@ -56,6 +56,23 @@ export function normalizeServerEntitlement(ent, nowMs = Date.now()) {
     };
   }
 
+  if ((rawTier === "member" || rawTier === "pro") && rawStatus === "past_due") {
+    const paidExpMs = paidExpiresAt ? Date.parse(paidExpiresAt) : NaN;
+    const withinGrace = Number.isFinite(paidExpMs) && paidExpMs > nowMs;
+    return {
+      tier: rawTier,
+      status: "past_due",
+      active: withinGrace,
+      isPaid: withinGrace,
+      isTrial: false,
+      trialExpired: false,
+      trialDaysLeft: 0,
+      trialExpiresAt,
+      paidExpiresAt,
+      inviteQuota: withinGrace ? inviteQuota : 0,
+    };
+  }
+
   if ((rawTier === "member" || rawTier === "pro") && rawStatus === "active") {
     const paidExpMs = paidExpiresAt ? Date.parse(paidExpiresAt) : NaN;
     if (Number.isFinite(paidExpMs) && paidExpMs <= nowMs) {
@@ -134,13 +151,12 @@ export function normalizeServerEntitlement(ent, nowMs = Date.now()) {
 export function getUserMembershipTier(user, serverEntitlement = null, nowMs = Date.now()) {
   const norm = normalizeServerEntitlement(serverEntitlement, nowMs);
   if (norm && norm.active) return norm.tier;
-  if (norm && (norm.status === "expired" || norm.status === "revoked")) return "guest";
+  if (norm && (norm.status === "expired" || norm.status === "revoked" || norm.status === "past_due")) {
+    return "guest";
+  }
   if (!user || typeof user !== "object") return "guest";
-  const raw = String(
-    user?.app_metadata?.membership_tier ??
-      user?.user_metadata?.membership_tier ??
-      ""
-  )
+  // Only trust admin-controlled app_metadata (never client-writable user_metadata)
+  const raw = String(user?.app_metadata?.membership_tier ?? "")
     .trim()
     .toLowerCase();
   if (PAID_MEMBERSHIP_TIERS.has(raw)) return raw;
@@ -249,10 +265,7 @@ export async function startStripeCheckout(plan, sb, fetchImpl = edgeFetch) {
         "Content-Type": "application/json",
         Authorization: `Bearer ${session.access_token}`,
       },
-      body: JSON.stringify({
-        plan,
-        email: session.user?.email || "",
-      }),
+      body: JSON.stringify({ plan }),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok || !data?.checkout_url) {

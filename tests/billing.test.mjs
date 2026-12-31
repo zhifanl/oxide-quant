@@ -164,8 +164,57 @@ test("createStripeCheckoutSession enforces plan allowlist, 50-seat founding cap,
   assert.equal(alreadyFounding.status, 409);
   assert.equal(alreadyFounding.error, "already_founding_member");
 
+  // Already active member cannot double-subscribe (409), but CAN upgrade to founding
+  const doubleSub = await createStripeCheckoutSession({
+    userId: TEST_USER_ID,
+    plan: "member_annual",
+    request: req,
+    env,
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify([{ tier: "member", status: "active", stripe_customer_id: "cus_existing_1" }]),
+        { status: 200 }
+      ),
+  });
+  assert.equal(doubleSub.status, 409);
+  assert.equal(doubleSub.error, "already_active_member");
+
+  // Active member upgrading to Founding reuses existing stripe_customer_id + sends Idempotency-Key
+  let upgradeBody = "";
+  let upgradeHeaders = {};
+  const upgradeOk = await createStripeCheckoutSession({
+    userId: TEST_USER_ID,
+    userEmail: "member@example.invalid",
+    plan: "founding",
+    request: req,
+    env,
+    fetchImpl: async (url, init) => {
+      if (String(url).includes("user_entitlements")) {
+        return new Response(
+          JSON.stringify([{ tier: "member", status: "active", stripe_customer_id: "cus_existing_1" }]),
+          { status: 200 }
+        );
+      }
+      if (String(url).includes("get_founding_seat_summary")) {
+        return new Response(JSON.stringify({ claimed: 10, limit: 50, remaining: 40 }), { status: 200 });
+      }
+      upgradeBody = String(init?.body || "");
+      upgradeHeaders = init?.headers || {};
+      return new Response(
+        JSON.stringify({ id: "cs_upgrade_1", url: "https://pay.invalid/cs_upgrade_1" }),
+        { status: 200 }
+      );
+    },
+  });
+  assert.equal(upgradeOk.ok, true);
+  assert.ok(upgradeBody.includes("customer=cus_existing_1"));
+  assert.ok(!upgradeBody.includes("customer_email="));
+  assert.ok(!upgradeBody.includes("customer_creation="));
+  assert.ok(String(upgradeHeaders["Idempotency-Key"] || "").startsWith(`checkout_${TEST_USER_ID}_founding_`));
+
   // Happy path annual subscription checkout
   let capturedStripeBody = "";
+  let capturedHeaders = {};
   const ok = await createStripeCheckoutSession({
     userId: TEST_USER_ID,
     userEmail: "member@example.invalid",
@@ -177,6 +226,7 @@ test("createStripeCheckoutSession enforces plan allowlist, 50-seat founding cap,
         return new Response(JSON.stringify([]), { status: 200 });
       }
       capturedStripeBody = String(init?.body || "");
+      capturedHeaders = init?.headers || {};
       return new Response(
         JSON.stringify({ id: "cs_test_123", url: "https://pay.invalid/cs_test_123" }),
         { status: 200 }
@@ -188,6 +238,7 @@ test("createStripeCheckoutSession enforces plan allowlist, 50-seat founding cap,
   assert.ok(capturedStripeBody.includes("mode=subscription"));
   assert.ok(capturedStripeBody.includes("price_annual_test"));
   assert.ok(capturedStripeBody.includes(`client_reference_id=${TEST_USER_ID}`));
+  assert.ok(String(capturedHeaders["Idempotency-Key"] || "").startsWith(`checkout_${TEST_USER_ID}_member_annual_`));
 });
 
 test("createStripeBillingPortalSession uses server-stored stripe_customer_id and blocks users without customer record", async () => {
@@ -244,7 +295,7 @@ test("End-to-end Stripe webhook event translation and idempotent fulfillment cov
   assert.equal(foundingAction.action, "activate_founding");
   assert.equal(foundingAction.user_id, TEST_USER_ID);
 
-  // 2. Invoice paid (renewal)
+  // 2. Invoice paid (legacy top-level subscription & Stripe 2026+ Basil/Endive nested parent.subscription_details)
   const renewAction = translateStripeEventToAction({
     type: "invoice.paid",
     data: {
@@ -257,6 +308,45 @@ test("End-to-end Stripe webhook event translation and idempotent fulfillment cov
   });
   assert.equal(renewAction.action, "renew_member");
   assert.ok(renewAction.period_end.startsWith("2027-"));
+
+  const endiveInvoiceAction = translateStripeEventToAction({
+    type: "invoice.paid",
+    data: {
+      object: {
+        customer: "cus_m2",
+        parent: {
+          type: "subscription_details",
+          subscription_details: {
+            subscription: "sub_endive_1",
+            metadata: { user_id: TEST_USER_ID, plan_id: "member_monthly" },
+          },
+        },
+        lines: { data: [{ period: { end: 1_830_000_000 } }] },
+      },
+    },
+  });
+  assert.equal(endiveInvoiceAction.action, "renew_member");
+  assert.equal(endiveInvoiceAction.subscription_id, "sub_endive_1");
+  assert.equal(endiveInvoiceAction.user_id, TEST_USER_ID);
+  assert.equal(endiveInvoiceAction.plan_id, "member_monthly");
+
+  // 2b. Invoice payment failed & subscription past_due -> mark_past_due
+  const failedInv = translateStripeEventToAction({
+    type: "invoice.payment_failed",
+    data: {
+      object: {
+        subscription: "sub_1",
+        customer: "cus_m1",
+        lines: { data: [{ period: { end: 1_830_000_000 } }] },
+      },
+    },
+  });
+  assert.equal(failedInv.action, "mark_past_due");
+  const pastDueSub = translateStripeEventToAction({
+    type: "customer.subscription.updated",
+    data: { object: { id: "sub_1", status: "past_due", customer: "cus_m1", current_period_end: 1_830_000_000 } },
+  });
+  assert.equal(pastDueSub.action, "mark_past_due");
 
   // 3. Subscription deleted -> expire_member
   const cancelAction = translateStripeEventToAction({

@@ -67,6 +67,21 @@ test("server-side entitlement takes precedence and enforces 14-day trial expiry 
   const spoofedMember = { id: "u5", app_metadata: { membership_tier: "member" } };
   assert.equal(hasPaidMembership(spoofedMember, revokedEnt, NOW), false);
 
+  // Client-writable user_metadata.membership_tier MUST NEVER grant paid access
+  const selfSpoofedUser = { id: "u6", user_metadata: { membership_tier: "founding" } };
+  assert.equal(getUserMembershipTier(selfSpoofedUser, null, NOW), "guest");
+  assert.equal(hasPaidMembership(selfSpoofedUser, null, NOW), false);
+  assert.equal(canAccessWheelLab(selfSpoofedUser, true, null, NOW), false);
+
+  // past_due keeps grace access only if paid_expires_at is still in the future
+  const pastDueExpired = { tier: "member", status: "past_due", paid_expires_at: "2026-12-01T00:00:00Z" };
+  assert.equal(normalizeServerEntitlement(pastDueExpired, NOW).status, "past_due");
+  assert.equal(hasPaidMembership(user, pastDueExpired, NOW), false);
+
+  const pastDueGrace = { tier: "member", status: "past_due", paid_expires_at: "2027-01-15T00:00:00Z" };
+  assert.equal(normalizeServerEntitlement(pastDueGrace, NOW).status, "past_due");
+  assert.equal(hasPaidMembership(user, pastDueGrace, NOW), true);
+
   const h = await hashMemberAccessCode("OXQ-CLUB-2027");
   assert.equal(h.length, 64);
   assert.equal(await fetchServerEntitlement(null), null);
