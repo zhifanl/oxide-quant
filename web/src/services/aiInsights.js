@@ -10,6 +10,7 @@
 import { ASSET_PREFIX, notifyStore, state } from "../store.js";
 import { fmtCompactUsd, fmtPct, fmtPrice, showToast } from "../utils/format.js";
 import { getLang, translatePhrase } from "../utils/i18n.js";
+import { build13fInterpretation } from "./filing13fBrief.js";
 
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 const AI_KEY_STORAGE = "oxide_free_ai_key_v1";
@@ -630,13 +631,72 @@ export function synthesizeDeterministicBrief(scope, raw, question = "", facts = 
   }
 
   if (scope === "institutions") {
+    const isZh = state.lang === "zh";
     const cm = raw.concentration_metrics || {};
     const fp = raw.empirical_factor_profile || {};
     const top3 = (raw.holdings || [])
       .slice(0, 3)
       .map((h) => `${h.symbol} (${h.weight_pct.toFixed(1)}%)`)
-      .join(", ");
+      .join(isZh ? "、" : ", ");
     const highConc = (cm.top5_weight_pct ?? 0) >= 45;
+
+    if (isZh) {
+      const interp = build13fInterpretation(raw, { lang: "zh" });
+      let summaryZh = `${interp.conviction.text} ${interp.moves.text}`;
+      if (
+        qLow.includes("new") ||
+        qLow.includes("buy") ||
+        qLow.includes("exit") ||
+        qLow.includes("qoq") ||
+        qLow.includes("change") ||
+        qLow.includes("新建") ||
+        qLow.includes("调仓") ||
+        qLow.includes("清仓")
+      ) {
+        summaryZh = interp.moves.text;
+      } else if (
+        qLow.includes("option") ||
+        qLow.includes("hedge") ||
+        qLow.includes("put") ||
+        qLow.includes("call") ||
+        qLow.includes("期权") ||
+        qLow.includes("对冲")
+      ) {
+        summaryZh = `${raw.institution_name || "该机构"} 在本季 13F 中披露了 ${raw.call_option_positions_count || 0} 笔 Call 与 ${raw.put_option_positions_count || 0} 笔 Put 期权仓位，并列 ${raw.total_positions_count || 0} 只美股正股持仓。可在下方「Options」标签页查看明细。`;
+      } else if (
+        qLow.includes("conc") ||
+        qLow.includes("factor") ||
+        qLow.includes("style") ||
+        qLow.includes("quality") ||
+        qLow.includes("集中") ||
+        qLow.includes("因子") ||
+        qLow.includes("估值") ||
+        qLow.includes("roe")
+      ) {
+        summaryZh = `${interp.conviction.text} ${interp.factors.text}`;
+      }
+      return {
+        scope,
+        source_mode: "quant_engine",
+        model: "SEC 13F 中文结构化解析引擎",
+        stance_badge: `${interp.conviction.styleLabel} · ${interp.lag.badgeText}`,
+        stance_tone: (raw.qoq_aum_change_pct ?? 0) >= 0 ? "bullish" : "neutral",
+        headline: `${raw.institution_name} 披露 ${fmtCompactUsd(raw.total_reported_value_usd || 0)} 美股多头持仓（共 ${raw.total_positions_count || 0} 只）`,
+        executive_summary: summaryZh,
+        key_drivers: [interp.conviction.text, interp.moves.text, interp.factors.text],
+        risk_watchpoints: [
+          interp.lag.explainerText,
+          raw.exited_positions?.length
+            ? `本季清仓原重仓：${raw.exited_positions[0].symbol}（原占比 ${Number(raw.exited_positions[0].prior_weight_pct ?? 0).toFixed(2)}%）。`
+            : `前 5 大重仓占比 ${(cm.top5_weight_pct ?? 0).toFixed(1)}%，需关注单一板块相关性集中度。`,
+        ],
+        action_plan:
+          "以上为 SEC Form 13F-HR 公开申报数据的客观统计与滞后说明；可点击上方「Load Top 8 to Portfolio」在组合实验室中测算风险分散与相关性表现，不构成买卖或跟单建议。",
+        citations: facts.map((x) => ({ ...x, label: translatePhrase(x.label), verified: true })),
+        verified_citations_count: facts.length,
+        total_citations_count: facts.length,
+      };
+    }
     let instSummary = `For period ${raw.report_period || "latest"}, Top-5 holdings account for ${(cm.top5_weight_pct ?? 0).toFixed(1)}% of equity AUM (HHI ${cm.hhi_index ?? 0}), led by ${top3 || "disclosed core holdings"}. Quarter-over-quarter activity shows +${raw.new_buys_count ?? 0} new initiations against -${raw.exited_positions_count ?? 0} complete exits${raw.call_option_positions_count || raw.put_option_positions_count ? `, plus ${raw.call_option_positions_count || 0} Call and ${raw.put_option_positions_count || 0} Put option lines` : ""}.`;
     if (qLow.includes("new") || qLow.includes("buy") || qLow.includes("exit") || qLow.includes("qoq") || qLow.includes("change")) {
       const nb = (raw.top_new_buys || []).slice(0, 3).map((x) => `${x.symbol} (${x.weight_pct.toFixed(2)}%)`).join(", ");

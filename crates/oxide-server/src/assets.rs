@@ -59,6 +59,9 @@ fn embedded_src_module(rel: &str) -> Option<&'static str> {
             Some(include_str!("../../../web/src/services/portfolioHealth.js"))
         }
         "services/roomTracker.js" => Some(include_str!("../../../web/src/services/roomTracker.js")),
+        "services/filing13fBrief.js" => {
+            Some(include_str!("../../../web/src/services/filing13fBrief.js"))
+        }
         "charts/theme.js" => Some(include_str!("../../../web/src/charts/theme.js")),
         "charts/gestures.js" => Some(include_str!("../../../web/src/charts/gestures.js")),
         "charts/canvases.js" => Some(include_str!("../../../web/src/charts/canvases.js")),

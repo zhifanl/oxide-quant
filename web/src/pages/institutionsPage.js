@@ -2,6 +2,7 @@ import { mountAiBriefCard } from "../components/aiBriefCard.js";
 import { syncPortfolioCountBadges } from "../components/shell.js";
 import { togglePinActiveInstitution } from "../services/cloudSync.js";
 import { executeScreener } from "../services/engine.js";
+import { build13fInterpretation } from "../services/filing13fBrief.js";
 import {
   fetchDiscoveredInstitutions,
   fetchInstitution13FReport,
@@ -193,6 +194,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               </div>
 
               <div class="inst-kpi-grid" id="inst-13f-fingerprint"></div>
+
+              <div id="inst-13f-lag-card" style="padding:10px 16px 0;"></div>
 
               <div id="inst-ai-brief-slot" style="padding:10px 16px 0;"></div>
 
@@ -432,9 +435,58 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     return `<span class="mono-val" style="color:var(--text-muted);font-size:11px">Reported</span>`;
   }
 
+  function render13fLagAndBriefCard(rep) {
+    const slot = $("inst-13f-lag-card");
+    if (!slot || !rep) return;
+    const isZh = state.lang === "zh";
+    const interp = build13fInterpretation(rep, { lang: isZh ? "zh" : "en" });
+    const bandCls =
+      interp.lag.band === "fresh"
+        ? "badge-pass"
+        : interp.lag.band === "aging"
+        ? "badge-warn"
+        : interp.lag.band === "stale"
+        ? "badge-fail"
+        : "";
+    const titleText = isZh
+      ? "SEC 13F 45 天滞后窗口与中文结构化解读"
+      : "SEC 13F 45-Day Reporting Lag & Structured Brief";
+    const copyLabel = isZh ? "复制 13F 解读" : "Copy 13F Brief";
+    slot.innerHTML = `
+      <div class="surface-card" style="padding:12px 14px;border:1px solid var(--border-subtle);">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong style="font-size:13px;">${escapeHtml(titleText)}</strong>
+            <span class="badge ${bandCls}">${escapeHtml(interp.lag.badgeText)}</span>
+          </div>
+          <button type="button" class="btn-outline xs" id="btn-copy-13f-brief">${escapeHtml(copyLabel)}</button>
+        </div>
+        <ul style="margin:0 0 8px 18px;padding:0;display:grid;gap:4px;font-size:12.5px;line-height:1.5;color:var(--text-secondary);">
+          <li>${escapeHtml(interp.conviction.text)}</li>
+          <li>${escapeHtml(interp.moves.text)}</li>
+          <li>${escapeHtml(interp.factors.text)}</li>
+        </ul>
+        <div style="font-size:11.5px;line-height:1.45;color:var(--text-muted);">${escapeHtml(interp.lag.explainerText)}</div>
+      </div>
+    `;
+    $("btn-copy-13f-brief")?.addEventListener("click", async () => {
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(interp.markdownBrief);
+          showToast(isZh ? "已复制 13F 中文解读到剪贴板" : "Copied 13F brief to clipboard", { tone: "success" });
+        } else {
+          showToast(isZh ? "当前浏览器不支持剪贴板写入" : "Clipboard unavailable in this browser", { tone: "warn" });
+        }
+      } catch (_) {
+        showToast(isZh ? "复制失败，请检查剪贴板权限" : "Copy failed — check clipboard permissions", { tone: "warn" });
+      }
+    });
+  }
+
   function renderActive13F() {
     const rep = state.active13fReport;
     if (!rep || !$("inst-13f-name")) return;
+    render13fLagAndBriefCard(rep);
 
     const holdings = rep.holdings || [];
     const conc = rep.concentration_metrics || {};
@@ -919,6 +971,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       unsubStore = subscribeStore((topic) => {
         if (topic === "institutions") {
           renderInstitutionList();
+          renderActive13F();
+        }
+        if (topic === "lang") {
           renderActive13F();
         }
         if (topic === "edge_cache" && $("edge-kv-cache-pill")) {
