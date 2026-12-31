@@ -1,6 +1,29 @@
 // Single source of truth for membership tiers. Prices are display/config
 // only until payment + server entitlement land; never gate paid features
 // on client state alone. All prices USD.
+export const PAID_MEMBERSHIP_TIERS = new Set(["member", "founding", "pro"]);
+
+export function getUserMembershipTier(user) {
+  if (!user || typeof user !== "object") return "guest";
+  const raw = String(
+    user?.app_metadata?.membership_tier ??
+      user?.user_metadata?.membership_tier ??
+      ""
+  )
+    .trim()
+    .toLowerCase();
+  if (PAID_MEMBERSHIP_TIERS.has(raw)) return raw;
+  return "guest";
+}
+
+export function hasPaidMembership(user) {
+  return PAID_MEMBERSHIP_TIERS.has(getUserMembershipTier(user));
+}
+
+export function canAccessWheelLab(user, optedIn) {
+  return hasPaidMembership(user) && Boolean(optedIn);
+}
+
 export const MEMBERSHIP_TIERS = [
   {
     id: "guest",
@@ -32,14 +55,14 @@ export const MEMBERSHIP_TIERS = [
       "Stock dossier, backtest with Validation Badge, walk-forward optimizer",
       "Live SEC 13F explorer and sector rotation heatmap",
       "Paper trading desk, web and mobile, one membership",
-      "Roadmap (not live yet): non-expiring alerts, wheel cash-flow tools",
+      "Non-expiring alerts & Members-only opt-in Wheel Income & Risk-Reward Lab",
     ],
     featuresZh: [
       "Trade Coach：加拿大 ACB / 美国 FIFO 成本 + 心理偏差审计",
       "个股 dossier、带 Validation Badge 的回测、walk-forward 优化",
       "实时 SEC 13F 探索与板块轮动热力图",
       "Paper 交易台，网页与移动端一个会员",
-      "路线图（尚未上线）：不过期提醒、wheel 现金流工具",
+      "永不过期预警 & 会员专属 Opt-in：Wheel 收租与风险回报实验室",
     ],
   },
   {

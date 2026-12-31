@@ -969,6 +969,8 @@ const ZH_EXACT = new Map([
   ["Presets & Method Guide", "预设模板与算法说明"],
   ["Hide Presets & Guide", "收起预设与说明"],
   ["Health Check & Cash Flow", "组合体检与现金流"],
+  ["Portfolio Health Check", "组合健康体检"],
+  ["Wheel Income & Risk-Reward", "Wheel 收租与风险回报"],
   ["Non-Expiring Alerts (Price, IV/Vol & Earnings)", "永不过期预警（价格 / 波动率 / 财报）"],
   ["IV / Vol Above (%)", "隐含/实现波动率高于 (%)"],
   ["IV / Vol Below (%)", "隐含/实现波动率低于 (%)"],

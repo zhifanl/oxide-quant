@@ -15,7 +15,9 @@ import {
   executePortfolioDisciplines,
 } from "../services/engine.js";
 import { fetchWatchlistQuotes, getInstrumentMeta } from "../services/liveIntel.js";
+import { canAccessWheelLab } from "../services/membership.js";
 import { bindPortfolioHealthEvents, renderPortfolioHealthShell } from "./portfolioHealthPanel.js";
+import { bindWheelLabEvents, renderWheelLabShell } from "./wheelLabPanel.js";
 import { ALLOC_LABELS, saveJsonStorage, state, subscribeStore } from "../store.js";
 import { renderTickerIconHtml } from "../utils/entityIcons.js";
 import {
@@ -171,12 +173,19 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   let attrSortCol = "weight_pct";
   let attrSortDir = "desc";
 
+  function wheelUnlocked() {
+    return canAccessWheelLab(state.user, state.wheelLabOptedIn);
+  }
+
   function activeTab() {
-    return state.portfolioActiveSubtab || "optimizer";
+    const raw = state.portfolioActiveSubtab || "optimizer";
+    if (raw === "wheel" && !wheelUnlocked()) return "health";
+    return raw;
   }
 
   function template() {
     const tab = activeTab();
+    const showWheel = wheelUnlocked();
     const builderOpen = Boolean(state.portfolioBuilderExpanded);
     const modeLabel = ALLOC_LABELS[state.portfolioMode] || state.portfolioMode;
     const lotsCount = (state.portfolioLots || []).length;
@@ -208,12 +217,17 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           </div>
         </div>
 
-        <!-- 4 Clean Portfolio Hub Sub-Tabs -->
+        <!-- Clean Portfolio Hub Sub-Tabs (Wheel tab hidden unless paid member + opted in) -->
         <div class="page-subtabs" id="port-subtabs" role="tablist">
           <button type="button" class="subtab-btn ${tab === "optimizer" ? "active" : ""}" data-ptab="optimizer">Optimizer, Frontier &amp; Crisis Replay</button>
           <button type="button" class="subtab-btn ${tab === "holdings" ? "active" : ""}" data-ptab="holdings">My Holdings, P&amp;L &amp; Tax-Loss (${lotsCount})</button>
           <button type="button" class="subtab-btn ${tab === "income" ? "active" : ""}" data-ptab="income">Dividends &amp; DRIP Income Lab</button>
-          <button type="button" class="subtab-btn ${tab === "health" ? "active" : ""}" data-ptab="health">Health Check &amp; Cash Flow</button>
+          <button type="button" class="subtab-btn ${tab === "health" ? "active" : ""}" data-ptab="health">Portfolio Health Check</button>
+          ${
+            showWheel
+              ? `<button type="button" class="subtab-btn ${tab === "wheel" ? "active" : ""}" data-ptab="wheel">Wheel Income &amp; Risk-Reward</button>`
+              : ""
+          }
         </div>
 
         <!-- ==================== TAB 1: OPTIMIZER, FRONTIER & CRISIS REPLAY ==================== -->
@@ -724,10 +738,19 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           </div>
         </div>
 
-        <!-- ==================== TAB 4: PORTFOLIO HEALTH CHECK & WHEEL CALENDAR ==================== -->
+        <!-- ==================== TAB 4: PORTFOLIO HEALTH CHECK ==================== -->
         <div data-ptab-pane="health" style="display:${tab === "health" ? "flex" : "none"};flex-direction:column;gap:14px;">
           ${renderPortfolioHealthShell()}
         </div>
+
+        ${
+          showWheel
+            ? `<!-- ==================== TAB 5: WHEEL INCOME & RISK-REWARD (MEMBERS OPT-IN) ==================== -->
+        <div data-ptab-pane="wheel" style="display:${tab === "wheel" ? "flex" : "none"};flex-direction:column;gap:14px;">
+          ${renderWheelLabShell()}
+        </div>`
+            : ""
+        }
       </section>
     `;
   }
@@ -755,24 +778,28 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   }
 
   let healthCtrl = null;
+  let wheelCtrl = null;
 
   function switchSubtab(nextTab) {
-    state.portfolioActiveSubtab = nextTab;
+    const resolvedTab = nextTab === "wheel" && !wheelUnlocked() ? "health" : nextTab;
+    state.portfolioActiveSubtab = resolvedTab;
     document.querySelectorAll("#port-subtabs .subtab-btn").forEach((b) => {
-      b.classList.toggle("active", b.dataset.ptab === nextTab);
+      b.classList.toggle("active", b.dataset.ptab === resolvedTab);
     });
     document.querySelectorAll("[data-ptab-pane]").forEach((p) => {
-      p.style.display = p.dataset.ptabPane === nextTab ? "flex" : "none";
+      p.style.display = p.dataset.ptabPane === resolvedTab ? "flex" : "none";
     });
-    if (nextTab === "optimizer") {
+    if (resolvedTab === "optimizer") {
       requestAnimationFrame(() => onResize?.());
-    } else if (nextTab === "holdings") {
+    } else if (resolvedTab === "holdings") {
       refreshHoldingsView();
-    } else if (nextTab === "income") {
+    } else if (resolvedTab === "income") {
       syncDripFromHoldings();
       recomputeDrip();
-    } else if (nextTab === "health") {
+    } else if (resolvedTab === "health") {
       healthCtrl?.refreshHealthPanel(false);
+    } else if (resolvedTab === "wheel") {
+      wheelCtrl?.refreshWheelPanel();
     }
   }
 
@@ -1799,6 +1826,28 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       }
 
       healthCtrl = bindPortfolioHealthEvents(navigateTo);
+      if (wheelUnlocked()) {
+        wheelCtrl = bindWheelLabEvents();
+      }
+
+      async function rerenderLocalizedSubpanels() {
+        const healthPane = outlet.querySelector('[data-ptab-pane="health"]');
+        if (healthPane) {
+          healthPane.innerHTML = renderPortfolioHealthShell();
+          healthCtrl = bindPortfolioHealthEvents(navigateTo);
+          if (activeTab() === "health") {
+            await healthCtrl.refreshHealthPanel(false);
+          }
+        }
+        const wheelPane = outlet.querySelector('[data-ptab-pane="wheel"]');
+        if (wheelPane && wheelUnlocked()) {
+          wheelPane.innerHTML = renderWheelLabShell();
+          wheelCtrl = bindWheelLabEvents();
+          if (activeTab() === "wheel") {
+            wheelCtrl.refreshWheelPanel();
+          }
+        }
+      }
 
       unsubStore = subscribeStore(async (topic) => {
         if (topic === "portfolio_symbols") {
@@ -1811,11 +1860,14 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         if (topic === "portfolio_lots" && activeTab() === "holdings") {
           await refreshHoldingsView();
         }
-        if (
-          (topic === "portfolio_lots" || topic === "synced_trades" || topic === "option_contracts") &&
-          activeTab() === "health"
-        ) {
+        if ((topic === "portfolio_lots" || topic === "synced_trades") && activeTab() === "health") {
           await healthCtrl?.refreshHealthPanel(false);
+        }
+        if (topic === "option_contracts" && activeTab() === "wheel" && wheelUnlocked()) {
+          wheelCtrl?.refreshWheelPanel();
+        }
+        if (topic === "lang") {
+          await rerenderLocalizedSubpanels();
         }
         if (topic === "portfolio_disciplines" && $("port-style-check-details")?.open) {
           renderStyleCheck();
@@ -1833,6 +1885,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         await recomputeDrip();
       } else if (activeTab() === "health") {
         await healthCtrl?.refreshHealthPanel(false);
+      } else if (activeTab() === "wheel" && wheelUnlocked()) {
+        wheelCtrl?.refreshWheelPanel();
       }
 
       if (state.portfolioReport) {

@@ -213,6 +213,7 @@ export const state = {
   portfolioBuilderExpanded: false,
   portfolioLots: loadJsonStorage("oxide_portfolio_lots_v6", []),
   optionContracts: loadJsonStorage("oxide_option_contracts_v1", []),
+  wheelLabOptedIn: safeGetStorage("oxide_wheel_lab_optin_v1") === "1",
   syncedTrades: loadJsonStorage("oxide_synced_trades_v61", []),
   psychologyReport: null,
   taxReport: null,
