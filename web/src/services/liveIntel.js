@@ -1129,7 +1129,7 @@ export async function loadWasmMarketDataset(
     };
   }
 
-  const cacheKey = `${upper}:${timeframe}:${safeLimit}:${state.twelveDataKey ? "td" : "pub"}`;
+  const cacheKey = `${upper}:${timeframe}:${safeLimit}`;
   const cached = state.wasmCandleCache.get(cacheKey);
   if (cached && Date.now() - cached.fetchedAt < 90_000) {
     return cached.dataset;

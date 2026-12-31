@@ -1,17 +1,9 @@
 /**
- * Reusable Grounded Gemini AI Co-Analyst Research Card.
- * Renders verified metric citation pills, upside drivers vs. risk watchpoints,
- * follow-up prompt chips + custom question input, and a 1-click $0 Free Google AI Studio
- * key & live `/v1beta/models` model picker drawer.
+ * AI analysis card. Numbers in the brief are checked against the data
+ * shown on the page. Analysis runs through the server-side AI service,
+ * with a local quant summary as fallback.
  */
-import {
-  discoverLiveGeminiModelsClient,
-  generateGroundedAiInsight,
-  getSelectedAiModelPref,
-  getStoredFreeAiKey,
-  setSelectedAiModelPref,
-  setStoredFreeAiKey,
-} from "../services/aiInsights.js";
+import { generateGroundedAiInsight } from "../services/aiInsights.js";
 import { subscribeStore } from "../store.js";
 import { escapeHtml, showToast } from "../utils/format.js";
 import { t } from "../utils/i18n.js";
@@ -34,9 +26,7 @@ export function mountAiBriefCard(
   let destroyed = false;
   let reqCounter = 0;
   let activeQuestion = "";
-  let drawerOpen = false;
   let expanded = false;
-  let cachedModels = [];
 
   const isCoach = scope === "psychology";
   const expandClosedLabel = () =>
@@ -56,60 +46,31 @@ export function mountAiBriefCard(
             <span class="route-breadcrumb" style="margin:0;" data-ai-role="kicker">${escapeHtml(
               isCoach
                 ? t("ONE-LINE VERDICT · YOUR NUMBERS", "一句话结论 · 您的交易数据")
-                : t("AI CO-ANALYST", "AI 联合分析师")
+                : t("AI ANALYSIS", "AI 分析")
             )}</span>
             <span class="badge" data-ai-role="stance-badge">ANALYZING</span>
             <span class="pill-tag mono-val" data-ai-role="engine-pill">Evaluating...</span>
-            <span class="pill-tag mono-val" data-ai-role="grounding-pill">Grounded Telemetry</span>
+            <span class="pill-tag mono-val" data-ai-role="grounding-pill">Checked Against Data</span>
           </div>
-          <div style="margin-top:5px;font-size:13.5px;font-weight:600;color:var(--text-primary);line-height:1.45;" data-ai-role="headline">Synthesizing live telemetry...</div>
+          <div style="margin-top:5px;font-size:13.5px;font-weight:600;color:var(--text-primary);line-height:1.45;" data-ai-role="headline">Analyzing current data...</div>
           <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:7px;" data-ai-role="compact-citations"></div>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <button type="button" class="btn-tonal compact" data-ai-role="btn-toggle-expand">
             <span data-ai-role="expand-label">${escapeHtml(expandClosedLabel())}</span>
           </button>
-          <button type="button" class="btn-outline compact" data-ai-role="btn-toggle-drawer">
-            <svg class="icon-13"><use href="#ic-sliders"></use></svg>
-            <span data-ai-role="drawer-btn-label">Gemini Key</span>
-          </button>
-          <button type="button" class="btn-outline compact" data-ai-role="btn-refresh" title="Refresh AI Synthesis">
+          <button type="button" class="btn-outline compact" data-ai-role="btn-refresh" title="Refresh analysis">
             <svg class="icon-13"><use href="#ic-refresh"></use></svg>
           </button>
         </div>
       </div>
 
-      <div data-ai-role="settings-drawer" hidden style="padding:12px 16px;border-bottom:1px solid var(--border-subtle);background:var(--bg-elevated);">
-        <div style="display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;">
-          <div style="flex:2;min-width:240px;">
-            <label class="field-label">Free Google AI Studio Key ($0.00 Free Tier · Stored in Browser Only)</label>
-            <input type="password" class="text-input mono-val" data-ai-role="input-key" placeholder="Paste AIza... free key from aistudio.google.com/apikey" autocomplete="off" />
-          </div>
-          <div style="flex:1;min-width:200px;">
-            <label class="field-label">Live Discovered Gemini Model</label>
-            <select class="text-input select-input" data-ai-role="select-model">
-              <option value="auto">Auto (Best Free Flash Model)</option>
-            </select>
-          </div>
-          <div style="display:flex;gap:8px;">
-            <button type="button" class="btn-primary compact" data-ai-role="btn-save-key">Verify &amp; Connect</button>
-            <button type="button" class="btn-outline compact" data-ai-role="btn-clear-key">Disconnect</button>
-          </div>
-        </div>
-        <div style="margin-top:8px;font-size:11.5px;color:var(--text-secondary);display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;">
-          <span>Models are discovered dynamically from Google AI Studio <code>/v1beta/models</code> — zero hardcoded stale model IDs and $0.00 cost.</span>
-          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" style="color:var(--accent-primary);text-decoration:none;display:inline-flex;align-items:center;gap:4px;">
-            <span>Get a free Google AI Studio key</span>
-            <svg class="icon-13"><use href="#ic-external"></use></svg>
-          </a>
-        </div>
-      </div>
 
       <div style="padding:14px 16px;display:flex;flex-direction:column;gap:12px;" data-ai-role="body" hidden>
         <div style="font-size:11.5px;color:var(--text-secondary);">${escapeHtml(title)} — ${escapeHtml(subtitle)}</div>
 
         <p style="margin:0;font-size:13px;line-height:1.6;color:var(--text-primary);" data-ai-role="summary">
-          Reading verified numbers from the quantitative engine...
+          Reading the numbers...
         </p>
 
         <div style="display:flex;flex-wrap:wrap;gap:6px;" data-ai-role="citations"></div>
@@ -145,7 +106,7 @@ export function mountAiBriefCard(
               .join("")}
           </div>
           <form data-ai-role="ask-form" style="display:flex;gap:6px;flex:1;min-width:220px;max-width:440px;">
-            <input type="text" class="text-input" data-ai-role="ask-input" placeholder="Ask a follow-up question grounded in live data..." maxlength="240" style="padding:5px 10px;font-size:12px;" />
+            <input type="text" class="text-input" data-ai-role="ask-input" placeholder="Ask a follow-up question about this data..." maxlength="240" style="padding:5px 10px;font-size:12px;" />
             <button type="button" class="btn-outline compact" data-ai-role="ask-reset" hidden title="Reset to overview">Reset</button>
             <button type="submit" class="btn-tonal compact">Ask AI</button>
           </form>
@@ -163,41 +124,6 @@ export function mountAiBriefCard(
     if (body) body.hidden = !expanded;
     if (compactCits) compactCits.hidden = expanded;
     if (lbl) lbl.textContent = expanded ? expandOpenLabel() : expandClosedLabel();
-  }
-
-  async function syncDrawerModels() {
-    const keyInput = qEl("input-key");
-    const sel = qEl("select-model");
-    const btnLbl = qEl("drawer-btn-label");
-    const storedKey = getStoredFreeAiKey();
-    if (keyInput && document.activeElement !== keyInput) {
-      keyInput.value = storedKey;
-    }
-    if (btnLbl) {
-      btnLbl.textContent = storedKey ? "Gemini Connected" : "Connect Free Gemini Key";
-    }
-    try {
-      cachedModels = await discoverLiveGeminiModelsClient();
-    } catch (_) {
-      cachedModels = [];
-    }
-    if (!sel || destroyed) return;
-    const pref = getSelectedAiModelPref();
-    const topLabel = cachedModels[0]?.id ? ` (${cachedModels[0].id})` : "";
-    const opts = [`<option value="auto">Auto — Best Free Flash${escapeHtml(topLabel)}</option>`];
-    for (const m of cachedModels) {
-      opts.push(
-        `<option value="${escapeHtml(m.id)}" ${pref === m.id ? "selected" : ""}>${escapeHtml(
-          m.display_name || m.id
-        )} (${escapeHtml(m.id)})</option>`
-      );
-    }
-    sel.innerHTML = opts.join("");
-    if (pref !== "auto" && cachedModels.some((m) => m.id === pref)) {
-      sel.value = pref;
-    } else {
-      sel.value = "auto";
-    }
   }
 
   function renderResult(res) {
@@ -220,7 +146,7 @@ export function mountAiBriefCard(
     if (kickerEl) {
       kickerEl.textContent = isCoach
         ? t("ONE-LINE VERDICT · YOUR NUMBERS", "一句话结论 · 您的交易数据")
-        : t("AI CO-ANALYST", "AI 联合分析师");
+        : t("AI ANALYSIS", "AI 分析");
     }
     if (drvHeadEl) {
       drvHeadEl.textContent = isCoach
@@ -239,14 +165,14 @@ export function mountAiBriefCard(
     if (enginePill) {
       enginePill.textContent =
         res.source_mode === "gemini_live"
-          ? `Gemini Live · ${res.model}`
-          : t("Quant Synthesis · $0 Gemini Ready", "量化审计合成 · $0 Gemini 就绪");
+          ? `AI Analysis · ${res.model}`
+          : t("Quant Model Summary", "量化模型摘要");
     }
     if (groundPill) {
       const cnt = res.verified_citations_count ?? (res.citations?.length || 0);
       groundPill.textContent = t(
-        `Grounded: ${cnt} Verified Metrics`,
-        `已核验：${cnt} 项实测指标`
+        `Checked: ${cnt} Metrics`,
+        `已核对 ${cnt} 项指标`
       );
     }
     if (stanceEl) {
@@ -286,7 +212,7 @@ export function mountAiBriefCard(
               return;
             }
           }
-          showToast(`Verified against live telemetry: ${cit.label} = ${cit.value}`);
+          showToast(`${cit.label} = ${cit.value}`);
         });
       });
     };
@@ -319,7 +245,7 @@ export function mountAiBriefCard(
     const mySeq = ++reqCounter;
     const enginePill = qEl("engine-pill");
     const sumEl = qEl("summary");
-    if (enginePill) enginePill.textContent = "Synthesizing...";
+    if (enginePill) enginePill.textContent = "Analyzing...";
     if (sumEl && expanded) {
       sumEl.innerHTML = `<span class="skeleton-bar" style="width:92%;margin-bottom:6px;"></span><span class="skeleton-bar" style="width:68%;"></span>`;
     }
@@ -343,55 +269,10 @@ export function mountAiBriefCard(
     setExpanded(!expanded);
   });
 
-  qEl("btn-toggle-drawer")?.addEventListener("click", async (e) => {
-    e.stopPropagation();
-    drawerOpen = !drawerOpen;
-    const dr = qEl("settings-drawer");
-    if (dr) dr.hidden = !drawerOpen;
-    if (drawerOpen) await syncDrawerModels();
-  });
-
   qEl("btn-refresh")?.addEventListener("click", (e) => {
     e.stopPropagation();
     setExpanded(true);
     refresh({ force: true });
-  });
-
-  qEl("btn-save-key")?.addEventListener("click", async () => {
-    const raw = qEl("input-key")?.value?.trim() || "";
-    if (!raw) {
-      showToast("Paste your free Google AI Studio key first");
-      return;
-    }
-    const btn = qEl("btn-save-key");
-    if (btn) btn.disabled = true;
-    try {
-      const models = await discoverLiveGeminiModelsClient(raw);
-      if (!models.length) {
-        throw new Error("Key valid, but no generateContent Gemini models returned");
-      }
-      setStoredFreeAiKey(raw);
-      await syncDrawerModels();
-      showToast(`Connected live Gemini (${models[0].id}) — $0 free tier active`);
-      await refresh({ force: true });
-    } catch (err) {
-      showToast(err?.message || "Could not verify Google AI Studio key");
-    } finally {
-      if (btn) btn.disabled = false;
-    }
-  });
-
-  qEl("btn-clear-key")?.addEventListener("click", async () => {
-    setStoredFreeAiKey("");
-    if (qEl("input-key")) qEl("input-key").value = "";
-    await syncDrawerModels();
-    showToast("Cleared browser Gemini key — using built-in quantitative synthesis");
-    await refresh({ force: true });
-  });
-
-  qEl("select-model")?.addEventListener("change", async (e) => {
-    setSelectedAiModelPref(e.target.value);
-    await refresh({ force: true });
   });
 
   slotEl.querySelectorAll("[data-ai-chip]").forEach((chip) => {
@@ -428,13 +309,11 @@ export function mountAiBriefCard(
   });
 
   const unsub = subscribeStore((topic) => {
-    if (topic === "ai_config" || topic === "lang") {
-      syncDrawerModels();
+    if (topic === "lang") {
       refresh({ force: false });
     }
   });
 
-  syncDrawerModels();
   refresh({ force: false });
 
   return {

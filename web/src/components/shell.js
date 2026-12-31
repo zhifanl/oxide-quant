@@ -232,8 +232,8 @@ export function syncActiveSecurityChrome() {
     const secCount = state.liveUniverse?.total_sec_equities_indexed || 0;
     countLabel.textContent =
       secCount > 1000
-        ? `Search ${secCount.toLocaleString("en-US")}+ Live Securities`
-        : "Search Live Universe";
+        ? `Search ${secCount.toLocaleString("en-US")}+ securities`
+        : "Search securities";
   }
 }
 

@@ -224,7 +224,6 @@ async function fetchEdgeCandlesForOffload(symbol, timeframe, limit) {
     limit: String(limit),
   });
   if (state.seed) qs.set("seed", String(state.seed));
-  if (state.twelveDataKey) qs.set("twelve_data_key", state.twelveDataKey);
   return fetchJson(`${ASSET_PREFIX}api/candles?${qs.toString()}`);
 }
 
@@ -312,7 +311,6 @@ export async function executeInvestorDossier() {
       body: JSON.stringify({
         symbol: state.symbol,
         limit: 12000,
-        twelve_data_key: state.twelveDataKey || null,
         custom_candles: state.customCandles,
         custom_source: state.customSource,
       }),
@@ -372,7 +370,6 @@ export async function executeBacktest() {
         timeframe: state.timeframe,
         limit: state.limit,
         seed: state.seed,
-        twelve_data_key: state.twelveDataKey || null,
         custom_candles: state.customCandles,
         custom_source: state.customSource,
         strategy_id: state.strategyId,
@@ -438,7 +435,6 @@ export async function executeArenaComparison() {
         symbol: state.symbol,
         timeframe: state.timeframe,
         limit: state.limit,
-        twelve_data_key: state.twelveDataKey || null,
         custom_candles: state.customCandles,
         custom_source: state.customSource,
         params,
@@ -488,7 +484,6 @@ export async function executeOptimizer() {
         symbol: state.symbol,
         timeframe: state.timeframe,
         limit: state.limit,
-        twelve_data_key: state.twelveDataKey || null,
         custom_candles: state.customCandles,
         strategy_id: state.strategyId,
         objective: state.optimizerObjective,
@@ -660,7 +655,6 @@ export async function executeScreener(opts = {}) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           symbols: syms.length ? syms : undefined,
-          twelve_data_key: state.twelveDataKey || null,
           strategy_id: state.strategyId,
           params,
           risk,
@@ -702,7 +696,6 @@ export async function executeScreener(opts = {}) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               symbols: syms.slice(0, 75),
-              twelve_data_key: state.twelveDataKey || null,
               strategy_id: state.strategyId,
               params,
               risk,
@@ -750,7 +743,6 @@ export async function executePortfolio() {
       body: JSON.stringify({
         symbols: state.portfolioSymbols,
         limit: state.limit,
-        twelve_data_key: state.twelveDataKey || null,
         allocation_mode: state.portfolioMode,
         rebalance_cadence: state.portfolioCadence,
         custom_weights: customWeights,
@@ -892,7 +884,6 @@ export async function sendBrokerControl(payload) {
     const fullPayload = {
       ...payload,
       desk_id: deskId,
-      twelve_data_key: state.twelveDataKey || null,
       params: buildParamsPayload(),
       risk: buildRiskPayload(),
     };
@@ -1043,7 +1034,6 @@ export async function executeRelativeComparator(symbols, limit = 1260) {
         symbols: unique,
         limit,
         risk_free_rate_pct: rf,
-        twelve_data_key: state.twelveDataKey || null,
       }),
     });
   }

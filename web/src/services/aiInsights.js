@@ -1,13 +1,10 @@
 /**
- * OxideQuant $0.00 Free-Tier Google Gemini Co-Analyst Client & Grounding Engine.
- * - Dynamically discovers active `generateContent` Gemini models via live
- *   `GET https://generativelanguage.googleapis.com/v1beta/models` (zero hardcoded stale model IDs).
- * - Supports 1-click free Google AI Studio browser key (`localStorage` only, never sent to third-party DBs),
- *   optional server-side free-tier `/api/ai/insight` Edge-cached gateway, and instant deterministic
- *   quantitative synthesis fallback when unkeyed or cooling down.
- * - Verifies every returned numeric citation against the live Rust/SEC JSON telemetry.
+ * AI analysis client. Analysis runs through the server-side AI service
+ * (/api/ai/insight); when it is unavailable, a local quant summary built
+ * from the same numbers is shown instead. No user API key is involved.
+ * Numbers returned by the AI are checked against the page data before display.
  */
-import { ASSET_PREFIX, notifyStore, state } from "../store.js";
+import { ASSET_PREFIX, state } from "../store.js";
 import { fmtCompactUsd, fmtPct, fmtPrice, showToast } from "../utils/format.js";
 import { getLang, translatePhrase } from "../utils/i18n.js";
 import {
@@ -18,69 +15,15 @@ import {
 } from "./coachBrief.js";
 import { build13fInterpretation } from "./filing13fBrief.js";
 
-const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
-const AI_KEY_STORAGE = "oxide_free_ai_key_v1";
-const AI_MODEL_STORAGE = "oxide_free_ai_model_v1";
-const SPECIALIST_EXCLUDE_RE =
-  /(embedding|imagen|veo|tts|audio|live|robotics|computer-use|aqa|learnlm|gemma|medlm)/i;
+// Purge keys stored by the removed bring-your-own-key feature.
+try {
+  localStorage.removeItem("oxide_free_ai_key_v1");
+  localStorage.removeItem("oxide_free_ai_model_v1");
+} catch (_) {}
 
 const insightMemo = new Map();
-let discoveredModelsCache = { keySig: "", ts: 0, models: [] };
 let serverStatusChecked = false;
 let serverStatusBox = { server_key_configured: false, default_model: null };
-
-export function getStoredFreeAiKey() {
-  try {
-    return (localStorage.getItem(AI_KEY_STORAGE) || "").trim();
-  } catch (_) {
-    return "";
-  }
-}
-
-export function setStoredFreeAiKey(rawKey) {
-  const clean = String(rawKey || "").trim();
-  try {
-    if (clean) {
-      localStorage.setItem(AI_KEY_STORAGE, clean);
-    } else {
-      localStorage.removeItem(AI_KEY_STORAGE);
-    }
-  } catch (_) {}
-  discoveredModelsCache = { keySig: "", ts: 0, models: [] };
-  insightMemo.clear();
-  notifyStore("ai_config");
-}
-
-export function getSelectedAiModelPref() {
-  try {
-    return (localStorage.getItem(AI_MODEL_STORAGE) || "auto").trim() || "auto";
-  } catch (_) {
-    return "auto";
-  }
-}
-
-export function setSelectedAiModelPref(modelId) {
-  const clean = String(modelId || "auto").trim() || "auto";
-  try {
-    localStorage.setItem(AI_MODEL_STORAGE, clean);
-  } catch (_) {}
-  insightMemo.clear();
-  notifyStore("ai_config");
-}
-
-function parseGeminiVersionScore(modelId) {
-  const m = modelId.match(/gemini-(\d+(?:\.\d+)?)/i);
-  const ver = m ? Number(m[1]) : 1.5;
-  const isFlash = /flash/i.test(modelId);
-  const isLite = /lite/i.test(modelId);
-  const isExp = /(exp|preview)/i.test(modelId);
-  return (
-    (Number.isFinite(ver) ? ver * 100 : 150) +
-    (isFlash ? 35 : 0) +
-    (isLite ? 8 : 0) -
-    (isExp ? 6 : 0)
-  );
-}
 
 function stripEmojis(str) {
   return String(str || "")
@@ -105,127 +48,6 @@ export async function checkServerAiStatus() {
   } catch (_) {}
   return serverStatusBox;
 }
-
-export async function discoverLiveGeminiModelsClient(overrideKey = null) {
-  const key = overrideKey != null ? String(overrideKey).trim() : getStoredFreeAiKey();
-  if (key) {
-    const sig = key.slice(0, 8) + ":" + key.length;
-    if (
-      discoveredModelsCache.keySig === sig &&
-      Date.now() - discoveredModelsCache.ts < 30 * 60_000 &&
-      discoveredModelsCache.models.length > 0
-    ) {
-      return discoveredModelsCache.models;
-    }
-    const resp = await fetch(`${GEMINI_API_BASE}/models?pageSize=100`, {
-      headers: {
-        "x-goog-api-key": key,
-        Accept: "application/json",
-      },
-    });
-    if (!resp.ok) {
-      throw new Error(`Google AI Studio key check failed (HTTP ${resp.status})`);
-    }
-    const json = await resp.json();
-    const raw = Array.isArray(json?.models) ? json.models : [];
-    const list = [];
-    for (const item of raw) {
-      const id = String(item?.name || "").replace(/^models\//, "");
-      if (!id.startsWith("gemini-") || SPECIALIST_EXCLUDE_RE.test(id)) continue;
-      const methods = Array.isArray(item?.supportedGenerationMethods)
-        ? item.supportedGenerationMethods
-        : [];
-      if (!methods.includes("generateContent")) continue;
-      list.push({
-        id,
-        display_name: String(item?.displayName || id),
-        score: parseGeminiVersionScore(id),
-      });
-    }
-    list.sort((a, b) => b.score - a.score);
-    const models = list.slice(0, 12).map(({ score: _s, ...rest }) => rest);
-    discoveredModelsCache = { keySig: sig, ts: Date.now(), models };
-    return models;
-  }
-
-  const srv = await checkServerAiStatus();
-  if (srv.server_key_configured && state.runtimeMode === "server") {
-    try {
-      const resp = await fetch(`${ASSET_PREFIX}api/ai/models`);
-      if (resp.ok) {
-        const json = await resp.json();
-        return Array.isArray(json?.models) ? json.models : [];
-      }
-    } catch (_) {}
-  }
-  return [];
-}
-
-const INSIGHT_SCHEMA = {
-  type: "OBJECT",
-  required: [
-    "stance_badge",
-    "stance_tone",
-    "headline",
-    "executive_summary",
-    "key_drivers",
-    "risk_watchpoints",
-    "action_plan",
-    "citations",
-  ],
-  properties: {
-    stance_badge: { type: "STRING" },
-    stance_tone: {
-      type: "STRING",
-      enum: ["bullish", "neutral", "cautious", "bearish"],
-    },
-    headline: { type: "STRING" },
-    executive_summary: { type: "STRING" },
-    key_drivers: { type: "ARRAY", items: { type: "STRING" } },
-    risk_watchpoints: { type: "ARRAY", items: { type: "STRING" } },
-    action_plan: { type: "STRING" },
-    citations: {
-      type: "ARRAY",
-      items: {
-        type: "OBJECT",
-        required: ["label", "value"],
-        properties: {
-          label: { type: "STRING" },
-          value: { type: "STRING" },
-        },
-      },
-    },
-  },
-};
-
-const NL_SCREENER_SCHEMA = {
-  type: "OBJECT",
-  required: ["summary", "filters"],
-  properties: {
-    summary: { type: "STRING" },
-    filters: {
-      type: "OBJECT",
-      properties: {
-        universe: { type: "STRING" },
-        max_forward_pe: { type: "NUMBER" },
-        min_roe_pct: { type: "NUMBER" },
-        min_dividend_yield_pct: { type: "NUMBER" },
-        max_volatility_pct: { type: "NUMBER" },
-        min_rsi: { type: "NUMBER" },
-        max_rsi: { type: "NUMBER" },
-        min_hurst: { type: "NUMBER" },
-        max_hurst: { type: "NUMBER" },
-        min_return_20d_pct: { type: "NUMBER" },
-        min_return_60d_pct: { type: "NUMBER" },
-        regime: { type: "STRING" },
-        squeeze_only: { type: "BOOLEAN" },
-        actionable_only: { type: "BOOLEAN" },
-        sort_by: { type: "STRING" },
-        sort_dir: { type: "STRING" },
-      },
-    },
-  },
-};
 
 export function buildGroundedTelemetry(scope, raw) {
   if (!raw) return { context: {}, facts: [] };
@@ -823,13 +645,11 @@ export async function generateGroundedAiInsight({
 }) {
   const { context, facts } = buildGroundedTelemetry(scope, rawData);
   const contextStr = JSON.stringify(context);
-  const modelPref = getSelectedAiModelPref();
-  const browserKey = getStoredFreeAiKey();
   const srvStatus = await checkServerAiStatus();
-  const hasLiveAi = Boolean(browserKey) || (state.runtimeMode === "server" && srvStatus.server_key_configured);
+  const hasLiveAi = state.runtimeMode === "server" && srvStatus.server_key_configured;
 
   const lang = state.lang === "zh" ? "zh" : "en";
-  const memoKey = `${lang}:${scope}:${browserKey ? "bkey" : srvStatus.server_key_configured ? "skey" : "det"}:${modelPref}:${question}:${contextStr.slice(0, 640)}:${contextStr.length}`;
+  const memoKey = `${lang}:${scope}:${srvStatus.server_key_configured ? "skey" : "det"}:${question}:${contextStr.slice(0, 640)}:${contextStr.length}`;
   if (!forceRefresh && insightMemo.has(memoKey)) {
     return insightMemo.get(memoKey);
   }
@@ -840,97 +660,7 @@ export async function generateGroundedAiInsight({
     return det;
   }
 
-  const langDirective =
-    lang === "zh"
-      ? " Respond entirely in clear, natural, professional Simplified Chinese (简体中文), keeping ticker symbols, standard financial abbreviations (P/E, EPS, RSI, MACD, ATR, DCF, MFE, MAE, ACB, FIFO), and exact figures accurate."
-      : "";
-
-  // Path A: Browser-direct free Google AI Studio key (works on Edge, native server, and static GitHub Pages)
-  if (browserKey) {
-    try {
-      const models = await discoverLiveGeminiModelsClient(browserKey);
-      if (!models.length) throw new Error("No compatible Gemini text models discovered");
-      const chosenModel =
-        (modelPref !== "auto" && models.find((m) => m.id === modelPref)?.id) || models[0].id;
-
-      const systemText =
-        (scope === "psychology"
-          ? "You are an institutional behavioral finance & trading ledger auditor. Analyze strictly the audited trade-history & behavioral metrics JSON provided. Rules: (1) headline MUST be a single crisp one-line verdict citing at least two of the user's own exact audited numbers from the JSON (such as net P&L, largest dollar leak, closed trade count, win rate, worst/best ticker, or Active vs Zero-Churn delta). (2) Every percentage, dollar leak, hold-day ratio, win rate, ticker, date, or MFE/MAE figure you state MUST match the supplied JSON — never invent numbers. (3) Diagnose behavioral patterns (Disposition Effect, Revenge/Tilt, FOMO chasing, Panic Selling, Overtrading vs Zero-Churn Hold, Position Sizing) using data and calculations only; never give personalized buy/sell/hold investment advice. (4) Provide concrete, measurable audit checkpoints in action_plan. (5) Zero emojis, zero internal software jargon, 4 to 6 exact citations."
-          : "You are an institutional quantitative & buy-side equity research co-analyst. Analyze strictly the live JSON telemetry provided. Rules: (1) Every number, price, percentage, ratio, Sharpe, or holding you mention MUST match the provided JSON telemetry — never invent or extrapolate unstated figures. (2) Keep prose crisp, objective, and decision-oriented; zero emojis and zero internal software jargon. (3) Provide balanced upside drivers, concrete risk watchpoints, and a clear risk-managed action framework referencing support/stop/risk metrics when present. (4) Populate 4 to 6 exact metric citations from the JSON.") + langDirective;
-      const userPrompt = `Scope: ${scope}\n${
-        question
-          ? `Specific Analyst Question: "${question}"\nAnswer the question directly in executive_summary while grounding every figure in the JSON.`
-          : "Produce a comprehensive grounded research synthesis from the live telemetry."
-      }\nLive Telemetry JSON:\n${contextStr.slice(0, 18000)}`;
-
-      const candidateIds = [
-        chosenModel,
-        ...models.map((m) => m.id).filter((id) => id !== chosenModel),
-      ].slice(0, 2);
-
-      for (const mId of candidateIds) {
-        const resp = await fetch(
-          `${GEMINI_API_BASE}/models/${encodeURIComponent(mId)}:generateContent`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "x-goog-api-key": browserKey,
-            },
-            body: JSON.stringify({
-              systemInstruction: { parts: [{ text: systemText }] },
-              contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-              generationConfig: {
-                temperature: 0.2,
-                maxOutputTokens: 900,
-                responseMimeType: "application/json",
-                responseSchema: INSIGHT_SCHEMA,
-              },
-            }),
-          }
-        );
-        if (!resp.ok) {
-          if (resp.status === 429 || resp.status >= 500) continue;
-          throw new Error(`Gemini HTTP ${resp.status}`);
-        }
-        const rawJson = await resp.json();
-        const text = rawJson?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-        const parsed = JSON.parse(text);
-        const citations = groundAndVerifyCitations(parsed, facts, contextStr);
-        let out = {
-          scope,
-          source_mode: "gemini_live",
-          model: mId,
-          stance_badge: stripEmojis(parsed.stance_badge || "EVALUATED"),
-          stance_tone: ["bullish", "neutral", "cautious", "bearish"].includes(parsed.stance_tone)
-            ? parsed.stance_tone
-            : "neutral",
-          headline: stripEmojis(parsed.headline),
-          executive_summary: stripEmojis(parsed.executive_summary),
-          key_drivers: (parsed.key_drivers || []).slice(0, 4).map(stripEmojis).filter(Boolean),
-          risk_watchpoints: (parsed.risk_watchpoints || [])
-            .slice(0, 4)
-            .map(stripEmojis)
-            .filter(Boolean),
-          action_plan: stripEmojis(parsed.action_plan),
-          citations,
-          verified_citations_count: citations.length,
-          total_citations_count: citations.length,
-        };
-        if (scope === "psychology") {
-          out = enforceCoachBriefGrounding(out, rawData, lang);
-        }
-        insightMemo.set(memoKey, out);
-        return out;
-      }
-    } catch (err) {
-      const fallback = synthesizeDeterministicBrief(scope, rawData, question, facts);
-      fallback.fallback_reason = err?.message || "Free Gemini RPM cooldown — showing live quant synthesis";
-      return fallback;
-    }
-  }
-
-  // Path B: Server-side Edge-cached Gemini gateway (only when backed by live server/edge)
+  // Server-side AI service (only when backed by live server/edge)
   if (state.runtimeMode === "server") {
     try {
       const resp = await fetch(`${ASSET_PREFIX}api/ai/insight`, {
@@ -940,13 +670,13 @@ export async function generateGroundedAiInsight({
           scope,
           lang,
           question,
-          model: modelPref === "auto" ? "" : modelPref,
+          model: "",
           context,
         }),
       });
       if (resp.status === 429) {
         const retrySec = Number(resp.headers.get("Retry-After") || 30);
-        showToast(`AI Co-Analyst rate limit reached — cooling down (${retrySec}s). Showing live quant synthesis.`);
+        showToast(`AI analysis rate limit reached — try again in ${retrySec}s. Showing the quant summary.`);
       } else if (resp.ok) {
         const parsed = await resp.json();
         const citations = groundAndVerifyCitations(parsed, facts, contextStr);
@@ -1081,51 +811,9 @@ export async function translateScreenerNaturalLanguage(rawQuery) {
   const q = String(rawQuery || "").trim();
   if (!q) return { summary: "", filters: {} };
 
-  const browserKey = getStoredFreeAiKey();
   const srv = await checkServerAiStatus();
 
-  if (browserKey) {
-    try {
-      const models = await discoverLiveGeminiModelsClient(browserKey);
-      if (models.length > 0) {
-        const mId = models[0].id;
-        const sys =
-          "Translate the user's stock/ETF/crypto screener query into structured filter thresholds. Only populate fields implied by the query. Valid universe values: EQUITIES, TECH_SEMIS, HEALTH_FIN, REAL_CONS_IND, Passive ETFs, Bond & Commodity ETFs, Mutual Funds, Crypto Spot. Valid regime values: trending_bull, volatility_squeeze, ranging, trending_bear. Valid sort_by values: composite_alpha_score, forward_pe, roe_pct, dividend_yield_pct, return_20d_pct, return_60d_pct, annualized_volatility_pct, rsi_14, hurst_exponent. Never use emojis.";
-        const resp = await fetch(
-          `${GEMINI_API_BASE}/models/${encodeURIComponent(mId)}:generateContent`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "x-goog-api-key": browserKey,
-            },
-            body: JSON.stringify({
-              systemInstruction: { parts: [{ text: sys }] },
-              contents: [{ role: "user", parts: [{ text: `Query: "${q}"` }] }],
-              generationConfig: {
-                temperature: 0.1,
-                maxOutputTokens: 300,
-                responseMimeType: "application/json",
-                responseSchema: NL_SCREENER_SCHEMA,
-              },
-            }),
-          }
-        );
-        if (resp.ok) {
-          const raw = await resp.json();
-          const parsed = JSON.parse(raw?.candidates?.[0]?.content?.parts?.[0]?.text || "{}");
-          if (parsed && typeof parsed.filters === "object") {
-            return {
-              summary: stripEmojis(parsed.summary || "AI filter criteria applied"),
-              filters: parsed.filters,
-              model: mId,
-              source_mode: "gemini_live",
-            };
-          }
-        }
-      }
-    } catch (_) {}
-  } else if (state.runtimeMode === "server" && srv.server_key_configured) {
+  if (state.runtimeMode === "server" && srv.server_key_configured) {
     try {
       const resp = await fetch(`${ASSET_PREFIX}api/ai/insight`, {
         method: "POST",

@@ -574,7 +574,7 @@ test("i18n translates exact phrases, dynamic callback patterns, t(), and lossles
   assert.equal(translatePhrase("CustomMetric ↑"), "CustomMetric ↑");
   assert.equal(translatePhrase("Manage Alerts"), "管理预警");
   assert.equal(translatePhrase("Dismiss"), "忽略");
-  assert.equal(translatePhrase("Runtime & Service Guardrails"), "运行状态与免费额度护栏");
+  assert.equal(translatePhrase("Service Status & Limits"), "服务状态与限额");
   assert.equal(translatePhrase("32 Sectors · 18 Up / 14 Down (5D)"), "32 个板块 · 18 涨 / 14 跌 (5D)");
   assert.equal(translatePhrase("11 Sectors · 6 Up / 5 Down"), "11 个板块 · 6 涨 / 5 跌");
   assert.equal(translatePhrase("ALERT TRIGGERED (3)"), "已触发预警 (3)");

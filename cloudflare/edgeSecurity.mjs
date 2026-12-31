@@ -17,7 +17,7 @@ export const SECURITY_HEADERS = {
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: https:",
     "frame-src https://challenges.cloudflare.com",
-    "connect-src 'self' ws: wss: https://oxide-quant.zhifanli2000.workers.dev https://ocelzaeagahhwmreothi.supabase.co wss://ocelzaeagahhwmreothi.supabase.co https://challenges.cloudflare.com https://generativelanguage.googleapis.com https://quote.cnbc.com https://ts-api.cnbc.com https://symlookup.cnbc.com https://api.queryly.com https://api.rss2json.com https://data-api.binance.vision https://api.exchange.coinbase.com https://api.coinbase.com https://api.twelvedata.com https://www.bankofcanada.ca",
+    "connect-src 'self' ws: wss: https://oxide-quant.zhifanli2000.workers.dev https://ocelzaeagahhwmreothi.supabase.co wss://ocelzaeagahhwmreothi.supabase.co https://challenges.cloudflare.com https://generativelanguage.googleapis.com https://quote.cnbc.com https://ts-api.cnbc.com https://symlookup.cnbc.com https://api.queryly.com https://api.rss2json.com https://data-api.binance.vision https://api.exchange.coinbase.com https://api.coinbase.com https://www.bankofcanada.ca",
     "object-src 'none'",
     "base-uri 'self'",
     "frame-ancestors 'none'",
@@ -88,7 +88,7 @@ export function buildCorsHeaders(request, env) {
   const headers = {
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers":
-      "Content-Type, Authorization, X-Oxide-Desk, X-Oxide-AI-Key, X-Oxide-Invite-Token, X-Turnstile-Token",
+      "Content-Type, Authorization, X-Oxide-Desk, X-Oxide-Invite-Token, X-Turnstile-Token",
     "Access-Control-Expose-Headers":
       "X-Oxide-Colo, X-Oxide-Edge-Cache, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Retry-After",
     Vary: "Origin",

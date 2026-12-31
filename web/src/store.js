@@ -295,7 +295,6 @@ export const state = {
   seed: null,
   customCandles: null,
   customSource: null,
-  twelveDataKey: "",
   strategyId: savedPrefs?.default_strategy || "regime_ensemble",
   params: {
     fast_ema_period: 20,

@@ -1,7 +1,7 @@
 use crate::state::AppState;
 use axum::{
     extract::State,
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
@@ -173,20 +173,11 @@ async fn discover_live_gemini_models(
     Ok(models)
 }
 
-fn resolve_active_key(headers: &HeaderMap) -> (Option<String>, bool) {
-    if let Some(hdr) = headers
-        .get("X-Oxide-AI-Key")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return (Some(hdr.to_string()), false);
-    }
-    let env_key = std::env::var("GEMINI_API_KEY")
+fn resolve_server_key() -> Option<String> {
+    std::env::var("GEMINI_API_KEY")
         .ok()
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    (env_key, true)
+        .filter(|s| !s.is_empty())
 }
 
 pub async fn api_ai_status(State(state): State<AppState>) -> Json<serde_json::Value> {
@@ -207,15 +198,11 @@ pub async fn api_ai_status(State(state): State<AppState>) -> Json<serde_json::Va
     }))
 }
 
-pub async fn api_ai_models(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Json<serde_json::Value> {
-    let (key_opt, is_server_key) = resolve_active_key(&headers);
-    let Some(key) = key_opt else {
+pub async fn api_ai_models(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let Some(key) = resolve_server_key() else {
         return Json(serde_json::json!({ "models": [], "configured": false }));
     };
-    match discover_live_gemini_models(&state, &key, is_server_key).await {
+    match discover_live_gemini_models(&state, &key, true).await {
         Ok(models) => Json(serde_json::json!({ "models": models, "configured": true })),
         Err(err) => Json(serde_json::json!({ "models": [], "configured": false, "error": err })),
     }
@@ -223,11 +210,9 @@ pub async fn api_ai_models(
 
 pub async fn api_ai_insight(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(req): Json<AiInsightRequest>,
 ) -> Response {
-    let (key_opt, is_server_key) = resolve_active_key(&headers);
-    let Some(key) = key_opt else {
+    let Some(key) = resolve_server_key() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({ "error": "no_ai_key_configured" })),
@@ -256,13 +241,11 @@ pub async fn api_ai_insight(
         question,
         fnv
     );
-    if is_server_key {
-        if let Some(hit) = state.intel_cache.get(&cache_key).await {
-            return (StatusCode::OK, Json(hit)).into_response();
-        }
+    if let Some(hit) = state.intel_cache.get(&cache_key).await {
+        return (StatusCode::OK, Json(hit)).into_response();
     }
 
-    let Ok(models) = discover_live_gemini_models(&state, &key, is_server_key).await else {
+    let Ok(models) = discover_live_gemini_models(&state, &key, true).await else {
         return (
             StatusCode::BAD_GATEWAY,
             Json(serde_json::json!({ "error": "gemini_model_discovery_failed" })),
@@ -427,12 +410,10 @@ pub async fn api_ai_insight(
         );
     }
 
-    if is_server_key {
-        state
-            .intel_cache
-            .put(cache_key, parsed.clone(), Duration::from_secs(1800))
-            .await;
-    }
+    state
+        .intel_cache
+        .put(cache_key, parsed.clone(), Duration::from_secs(1800))
+        .await;
 
     (StatusCode::OK, Json(parsed)).into_response()
 }

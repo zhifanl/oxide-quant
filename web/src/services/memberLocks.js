@@ -72,17 +72,17 @@ export const MEMBER_LOCK_SURFACES = Object.freeze({
   morning_brief_holdings: {
     key: "morning_brief_holdings",
     badgeEn: "MEMBER LAYER",
-    badgeZh: "会员持仓层",
+    badgeZh: "会员持仓",
     sampleTagEn: "SAMPLE PREVIEW · ILLUSTRATIVE DATA",
     sampleTagZh: "示例预览 · 仅作展示",
-    titleEn: "Unlock Morning Brief Holdings Layer",
-    titleZh: "解锁盘前简报·个人持仓叠加层",
+    titleEn: "Your Holdings in the Morning Brief",
+    titleZh: "晨报里直接看持仓今天受什么影响",
     valuePropEn:
       "Overlay your real portfolio's pre-market P&L impact, 7-day earnings/ex-dividend risk, and concentration alerts directly inside your daily brief.",
     valuePropZh:
       "在每日盘前简报中直接叠加你真实持仓的盘前盈亏影响、7 日财报/除息催化与仓位风险提示。",
-    ctaEn: "Unlock Holdings Layer",
-    ctaZh: "开通会员解锁持仓层",
+    ctaEn: "Unlock Holdings View",
+    ctaZh: "开通会员查看",
     sampleMetrics: [
       {
         labelEn: "Sample 1D Impact",

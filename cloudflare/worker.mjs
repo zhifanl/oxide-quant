@@ -651,8 +651,7 @@ export default {
         const tf = url.searchParams.get("timeframe") || "1d";
         const limit = Math.max(60, Math.min(12_000, Number(url.searchParams.get("limit")) || 2_520));
         const seed = Number(url.searchParams.get("seed")) || 0;
-        const tdKey = url.searchParams.get("twelve_data_key") || "";
-        const ds = await loadEdgeMarketCandles(wasm, symbol, tf, limit, seed, ctx, tdKey, false);
+        const ds = await loadEdgeMarketCandles(wasm, symbol, tf, limit, seed, ctx, env, false);
         return replyJson(ds, 200, {
           "X-Oxide-Colo": colo,
           "Cache-Control": "public, max-age=60",
@@ -831,7 +830,7 @@ export default {
         const limit = Math.max(60, Math.min(5_000, Number(req.limit) || 1_260));
         const { map } = await getLiveUniverseMap(env, ctx);
         const datasets = await Promise.all(
-          syms.map((s) => loadEdgeMarketCandles(wasm, s, "1d", limit, 0, ctx, req.twelve_data_key))
+          syms.map((s) => loadEdgeMarketCandles(wasm, s, "1d", limit, 0, ctx, env))
         );
         const cmpJson = wasm.wasm_run_comparator_json(
           JSON.stringify({
@@ -871,7 +870,7 @@ export default {
                 source: req.custom_source || "Imported OHLCV CSV",
                 candles: req.custom_candles.slice(-12_000),
               })
-            : loadEdgeMarketCandles(wasm, symbol, "1d", limit, 0, ctx, req.twelve_data_key),
+            : loadEdgeMarketCandles(wasm, symbol, "1d", limit, 0, ctx, env),
           fetchEdgeFundamentals(symbol, ctx),
         ]);
         const news = await fetchEdgeNews(symbol, fundamentals?.name || "", ctx);
@@ -900,7 +899,7 @@ export default {
               source: req.custom_source || "Imported OHLCV CSV",
               candles: req.custom_candles.slice(-12_000),
             }
-          : await loadEdgeMarketCandles(wasm, symbol, tf, limit, req.seed || 0, ctx, req.twelve_data_key);
+          : await loadEdgeMarketCandles(wasm, symbol, tf, limit, req.seed || 0, ctx, env);
 
         const resJson = wasm.wasm_run_backtest_json(
           JSON.stringify({
@@ -929,7 +928,7 @@ export default {
               source: req.custom_source || "Imported OHLCV CSV",
               candles: req.custom_candles.slice(-12_000),
             }
-          : await loadEdgeMarketCandles(wasm, symbol, tf, limit, req.seed || 0, ctx, req.twelve_data_key);
+          : await loadEdgeMarketCandles(wasm, symbol, tf, limit, req.seed || 0, ctx, env);
 
         const cmpJson = wasm.wasm_compare_strategies_json(
           JSON.stringify({
@@ -952,7 +951,7 @@ export default {
         const candles =
           Array.isArray(req.custom_candles) && req.custom_candles.length >= 50
             ? req.custom_candles.slice(-2_520)
-            : (await loadEdgeMarketCandles(wasm, symbol, tf, limit, 0, ctx, req.twelve_data_key)).candles;
+            : (await loadEdgeMarketCandles(wasm, symbol, tf, limit, 0, ctx, env)).candles;
 
         const reportJson = wasm.wasm_optimize_strategy_json(
           JSON.stringify({
@@ -980,7 +979,7 @@ export default {
         const [datasets, fundMap] = await Promise.all([
           Promise.all(
             syms.map((s) =>
-              loadEdgeMarketCandles(wasm, s, "1d", 160, 0, ctx, req.twelve_data_key, false)
+              loadEdgeMarketCandles(wasm, s, "1d", 160, 0, ctx, env, false)
             )
           ),
           fetchEdgeBatchFundamentals(syms),
@@ -1030,7 +1029,7 @@ export default {
         const [datasets, fundMap] = await Promise.all([
           Promise.all(
             uniqueSyms.map((s) =>
-              loadEdgeMarketCandles(wasm, s, "1d", limit, 0, ctx, req.twelve_data_key)
+              loadEdgeMarketCandles(wasm, s, "1d", limit, 0, ctx, env)
             )
           ),
           fetchEdgeBatchFundamentals(uniqueSyms),

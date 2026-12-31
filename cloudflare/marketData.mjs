@@ -700,7 +700,7 @@ export async function loadEdgeMarketCandles(
   limit = 2520,
   seed = 0,
   ctx = null,
-  twelveDataKey = "",
+  env = null,
   skipEdgeCache = false
 ) {
   const safeLimit = Math.max(60, Math.min(12_000, Number(limit) || 2_520));
@@ -924,7 +924,8 @@ export async function loadEdgeMarketCandles(
       } catch (_) {}
     }
   } else {
-    const tdKey = String(twelveDataKey || "").trim();
+    // Server-side key only; user-supplied keys are never accepted.
+    const tdKey = String(env?.TWELVE_DATA_API_KEY || "").trim();
     if (tdKey) {
       try {
         const cleanSym = normalizeCnbcEquitySymbol(upper);
@@ -2006,7 +2007,7 @@ export async function fetchEdgeWatchlistQuotes(wasm, symbols, includeSparklines 
     await Promise.all(
       sparkSyms.map(async (sym) => {
         try {
-          const ds = await loadEdgeMarketCandles(wasm, sym, "1d", 40, 0, ctx, "", false);
+          const ds = await loadEdgeMarketCandles(wasm, sym, "1d", 40, 0, ctx, null, false);
           if (Array.isArray(ds?.candles) && ds.candles.length >= 5) {
             sparkMap.set(
               sym,

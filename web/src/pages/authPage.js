@@ -523,7 +523,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           <div class="surface-card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">Portable Workspace Backup &amp; Optional Market Key</h2>
+                <h2 class="card-title">Portable Workspace Backup</h2>
                 <span class="card-subtitle">Export or restore your full watchlists, 13F pins, portfolios, and settings anytime as JSON</span>
               </div>
             </div>
@@ -540,15 +540,6 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                 </label>
               </div>
 
-              <div class="mt-12" style="padding-top:12px;border-top:1px solid var(--border-subtle);">
-                <label class="field-label" for="prof-td-key">Optional Twelve Data API Key (Current Session Only)</label>
-                <div class="basket-add-row">
-                  <input type="password" id="prof-td-key" class="text-input mono-val" value="${escapeHtml(
-                    state.twelveDataKey || ""
-                  )}" placeholder="Optional — public feeds work out of the box at $0" autocomplete="off" />
-                  <button type="button" class="btn-outline compact" id="btn-prof-save-td">Save Key</button>
-                </div>
-              </div>
             </div>
           </div>
         </div>
@@ -698,14 +689,6 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       setTimeout(() => $("prof-new-password")?.focus(), 40);
     }
 
-    $("btn-prof-save-td")?.addEventListener("click", () => {
-      const key = ($("prof-td-key")?.value || "").trim();
-      state.twelveDataKey = key;
-      try {
-        localStorage.removeItem("oxide_td_api_key");
-      } catch (_) {}
-      showToast(key ? "Applied Twelve Data key for this session" : "Cleared Twelve Data key");
-    });
   }
 
   function renderAuthState() {

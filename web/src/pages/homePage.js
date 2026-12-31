@@ -137,14 +137,15 @@ export function createPageController({ navigateTo }) {
   const prevWlPrices = new Map();
 
   function template() {
+    const isZh = getLang() === "zh";
     const savedWls = state.savedWatchlists || [];
     return `
       <section class="route-view active">
         <div class="section-hero hero-with-pulse-art">
           <div>
-            <div class="route-breadcrumb">ONE-STOP MARKET COMMAND CENTER</div>
-            <h2>Morning Market Pulse, Watchlist Radar &amp; Catalyst Calendar</h2>
-            <p>Live cross-asset benchmarks, U.S. Treasury par yield curve, dynamically discovered 11-sector rotation heatmap, live sparkline watchlist, real portfolio P&amp;L, and upcoming earnings &amp; ex-dividend catalysts.</p>
+            <div class="route-breadcrumb">MORNING MARKET PULSE</div>
+            <h2>Morning Market Overview</h2>
+            <p>Benchmarks, sectors, watchlist, holdings and upcoming events in one view.</p>
           </div>
           <div class="hero-actions">
             <button type="button" class="btn-outline" id="btn-home-search">
@@ -171,13 +172,13 @@ export function createPageController({ navigateTo }) {
           if (doneCount === ACTIVATION_STEPS.length) return "";
           return `<div class="surface-card" id="activation-card">
             <div class="card-header"><div>
-              <h2 class="card-title">Start in 60 Seconds (${doneCount}/${ACTIVATION_STEPS.length})</h2>
-              <span class="card-subtitle">Members: audit a strategy, check the Validation Badge, then paper-trade it.</span>
+              <h2 class="card-title">${isZh ? `60 秒上手 (${doneCount}/${ACTIVATION_STEPS.length})` : `Start in 60 Seconds (${doneCount}/${ACTIVATION_STEPS.length})`}</h2>
+              <span class="card-subtitle">${isZh ? "先审策略，再看证据，最后模拟跟踪。" : "Audit a strategy, check the evidence, then paper-trade it."}</span>
             </div></div>
             <div class="legend-strip" style="padding:0 15px 14px;">
               ${ACTIVATION_STEPS.map(
                 (s) =>
-                  `<button type="button" class="btn-outline xs" data-activation-route="${s.route}" ${done[s.id] ? "disabled" : ""}>${done[s.id] ? "Done: " : ""}${s.label}</button>`
+                  `<button type="button" class="btn-outline xs" data-activation-route="${s.route}" ${done[s.id] ? "disabled" : ""}>${done[s.id] ? (isZh ? "已完成：" : "Done: ") : ""}${isZh ? s.labelZh || s.label : s.label}</button>`
               ).join("")}
             </div>
           </div>`;
@@ -201,8 +202,8 @@ export function createPageController({ navigateTo }) {
           <div class="surface-card">
             <div class="card-header" style="align-items:flex-start;">
               <div>
-                <h2 class="card-title">Live Sector &amp; Thematic Rotation Heatmap</h2>
-                <span class="card-subtitle">30+ dynamically discovered S&amp;P GICS sectors, industry groups &amp; themes across 1D–YTD — click any tile to inspect</span>
+                <h2 class="card-title">Sector Rotation Heatmap</h2>
+                <span class="card-subtitle">S&amp;P sectors, industry groups and themes across 1D–YTD — click any tile to inspect</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <span class="pill-tag mono-val" id="home-sector-breadth">Loading Sectors</span>
@@ -234,7 +235,7 @@ export function createPageController({ navigateTo }) {
             <div class="card-header">
               <div>
                 <h2 class="card-title">U.S. Treasury Yield Curve (1M &rarr; 30Y)</h2>
-                <span class="card-subtitle" id="home-yc-sub">Live par yields · Auto-feeds Risk-Free Rate into Sharpe &amp; DCF</span>
+                <span class="card-subtitle" id="home-yc-sub">3M Treasury yield is used as the risk-free rate in Sharpe and DCF</span>
               </div>
               <span class="badge mono-val" id="home-yc-spread-badge">10Y–2Y: —</span>
             </div>
@@ -248,7 +249,7 @@ export function createPageController({ navigateTo }) {
           <div class="surface-card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">Live Watchlist Matrix &amp; 20-Day Sparklines</h2>
+                <h2 class="card-title">Watchlist &amp; 20-Day Sparklines</h2>
                 <span class="card-subtitle">Real-time quotes, extended hours, forward multiples &amp; 52-week range — click any ticker for full dossier</span>
               </div>
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -297,8 +298,8 @@ export function createPageController({ navigateTo }) {
             <div class="surface-card">
               <div class="card-header">
                 <div>
-                  <h2 class="card-title">My Portfolio Snapshot</h2>
-                  <span class="card-subtitle">Real cost-basis holdings &amp; forward annual dividend estimate</span>
+                  <h2 class="card-title">Portfolio Snapshot</h2>
+                  <span class="card-subtitle">Holdings, cost basis and estimated annual dividends</span>
                 </div>
                 <button type="button" class="btn-tonal xs" id="btn-home-manage-lots">Manage Holdings</button>
               </div>
@@ -308,10 +309,10 @@ export function createPageController({ navigateTo }) {
             <div class="surface-card">
               <div class="card-header">
                 <div>
-                  <h2 class="card-title">Upcoming Earnings &amp; Ex-Dividend Catalysts</h2>
-                  <span class="card-subtitle">Live event calendar across your Watchlist &amp; Portfolio</span>
+                  <h2 class="card-title">Upcoming Earnings &amp; Ex-Dividend Dates</h2>
+                  <span class="card-subtitle">Earnings and ex-dividend dates for your watchlist and holdings</span>
                 </div>
-                <span class="pill-tag mono-val" id="home-catalyst-count">0 Events</span>
+                <span class="pill-tag mono-val" id="home-catalyst-count">0 Upcoming</span>
               </div>
               <div style="padding:10px 14px;display:flex;flex-direction:column;gap:7px;max-height:240px;overflow-y:auto;" id="home-catalyst-list">
                 <div class="empty-cell">Scanning live earnings &amp; ex-dividend dates...</div>
@@ -321,8 +322,8 @@ export function createPageController({ navigateTo }) {
             <div class="surface-card">
               <div class="card-header">
                 <div>
-                  <h2 class="card-title">Superstar Funds &amp; Live SEC 13F</h2>
-                  <span class="card-subtitle">Latest Form 13F-HR disclosures from legendary investors &amp; flagship funds</span>
+                  <h2 class="card-title">Institutional 13F Filings</h2>
+                  <span class="card-subtitle">Quarterly disclosures, filed with a lag</span>
                 </div>
                 <a href="${buildRouteHref("institutions")}" class="btn-outline xs" data-route="institutions">Explore All 13F</a>
               </div>
@@ -351,7 +352,7 @@ export function createPageController({ navigateTo }) {
     });
 
     const tempBadge = brief.temperature.score != null
-      ? `<span class="badge ${brief.temperature.regime === "cold" ? "badge-fail" : brief.temperature.regime === "warm" ? "badge-pass" : "badge-warn"} mono-val">${isZh ? "温度代理" : "Temp Proxy"} ${brief.temperature.score}/100 · ${escapeHtml(isZh ? brief.temperature.labelZh : brief.temperature.labelEn)}</span>`
+      ? `<span class="badge ${brief.temperature.regime === "cold" ? "badge-fail" : brief.temperature.regime === "warm" ? "badge-pass" : "badge-warn"} mono-val">${isZh ? "市场温度（估算）" : "Market Temperature (estimate)"} ${brief.temperature.score}/100 · ${escapeHtml(isZh ? brief.temperature.labelZh : brief.temperature.labelEn)}</span>`
       : `<span class="badge mono-val">${escapeHtml(isZh ? brief.temperature.labelZh : brief.temperature.labelEn)}</span>`;
 
     const moversHtml = brief.movers.length
@@ -390,7 +391,7 @@ export function createPageController({ navigateTo }) {
             <div class="mb-holdings-panel">
               <div class="mb-holdings-head">
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <strong style="font-size:12.5px;">${isZh ? "会员个人持仓叠加层" : "Member Holdings Overlay"}</strong>
+                  <strong style="font-size:12.5px;">${isZh ? "持仓今日影响" : "Holdings Today"}</strong>
                   ${renderGoldLockBadgeHtml(lang)}
                 </div>
                 <button type="button" class="btn-outline xs" id="btn-mb-add-holdings">${isZh ? "前往持仓录入" : "Add Holdings"}</button>
@@ -418,7 +419,7 @@ export function createPageController({ navigateTo }) {
             <div class="mb-holdings-panel">
               <div class="mb-holdings-head">
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <strong style="font-size:12.5px;">${isZh ? "会员个人持仓叠加层" : "Member Holdings Overlay"}</strong>
+                  <strong style="font-size:12.5px;">${isZh ? "持仓今日影响" : "Holdings Today"}</strong>
                   <span class="pill-tag mono-val">${overlay.holdingsCount} ${isZh ? "只持仓" : "Holdings"}</span>
                 </div>
                 <button type="button" class="btn-outline xs" id="btn-mb-add-holdings">${isZh ? "管理持仓" : "Manage Holdings"}</button>
@@ -426,7 +427,7 @@ export function createPageController({ navigateTo }) {
               <div class="mb-holdings-kpi-row">
                 <div class="kpi-card" style="padding:9px 11px;"><div class="kpi-label">${isZh ? "持仓市值" : "Holdings Value"}</div><div class="kpi-value" style="font-size:15px;">${fmtUsd(overlay.totalMarketValue, 0)}</div></div>
                 <div class="kpi-card" style="padding:9px 11px;"><div class="kpi-label">${isZh ? "估算单日影响" : "Est. 1D Impact"}</div><div class="kpi-value ${pnlCls}" style="font-size:15px;">${overlay.estDailyPnl >= 0 ? "+" : ""}${fmtUsd(overlay.estDailyPnl, 0)}${overlay.estDailyPct != null ? ` (${fmtPct(overlay.estDailyPct)})` : ""}</div></div>
-                <div class="kpi-card" style="padding:9px 11px;"><div class="kpi-label">${isZh ? "7 日持仓催化" : "7D Holdings Catalysts"}</div><div class="kpi-value" style="font-size:15px;">${overlay.catalysts.length}</div></div>
+                <div class="kpi-card" style="padding:9px 11px;"><div class="kpi-label">${isZh ? "7 日持仓事件" : "7D Holdings Events"}</div><div class="kpi-value" style="font-size:15px;">${overlay.catalysts.length}</div></div>
               </div>
               <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">${topHoldingsHtml}</div>
               <div style="display:flex;flex-wrap:wrap;gap:6px;">${holdCatHtml}</div>
@@ -713,6 +714,7 @@ export function createPageController({ navigateTo }) {
   }
 
   function renderWatchlistAndCatalysts() {
+    const isZh = getLang() === "zh";
     const tbody = $("home-wl-tbody");
     if (!tbody) return;
 
@@ -808,7 +810,7 @@ export function createPageController({ navigateTo }) {
       if (!s) {
         snapEl.innerHTML = `
           <div style="font-size:12.5px;color:var(--text-secondary);line-height:1.5;">
-            Track your real buy/sell/DRIP lots to see live daily P&amp;L, unrealized capital gains (ST vs. LT), Tax-Loss Harvesting opportunities, and projected dividend income right here.
+            Track your buy/sell/DRIP lots to see daily P&amp;L, unrealized capital gains (ST vs. LT), possible tax-loss review items, and projected dividend income right here.
           </div>
           <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
             <button type="button" class="btn-primary compact" id="btn-home-add-first-lot">Add First Holding Lot</button>
@@ -829,22 +831,22 @@ export function createPageController({ navigateTo }) {
             <div class="kpi-card">
               <div class="kpi-label">Portfolio Market Value</div>
               <div class="kpi-value">${fmtUsd(s.marketVal, 2)}</div>
-              <div class="kpi-sub">${s.positions} active holding${s.positions === 1 ? "" : "s"} · Cost ${fmtUsd(s.totalCost, 0)}</div>
+              <div class="kpi-sub">${isZh ? `${s.positions} 只持仓 · 成本 ${fmtUsd(s.totalCost, 0)}` : `${s.positions} active holding${s.positions === 1 ? "" : "s"} · Cost ${fmtUsd(s.totalCost, 0)}`}</div>
             </div>
             <div class="kpi-card">
               <div class="kpi-label">Today's Live P&amp;L</div>
               <div class="kpi-value ${s.dayPnl >= 0 ? "positive" : "negative"}">${s.dayPnl >= 0 ? "+" : ""}${fmtUsd(s.dayPnl, 2)}</div>
-              <div class="kpi-sub">${fmtPct(s.dayPct)} intraday estimate</div>
+              <div class="kpi-sub">${fmtPct(s.dayPct)} ${isZh ? "日内估算" : "intraday estimate"}</div>
             </div>
             <div class="kpi-card">
               <div class="kpi-label">Total Unrealized Gain</div>
               <div class="kpi-value ${s.unreal >= 0 ? "positive" : "negative"}">${s.unreal >= 0 ? "+" : ""}${fmtUsd(s.unreal, 2)}</div>
-              <div class="kpi-sub">${fmtPct(s.unrealPct)} vs. cost basis</div>
+              <div class="kpi-sub">${fmtPct(s.unrealPct)} ${isZh ? "相对成本" : "vs. cost basis"}</div>
             </div>
             <div class="kpi-card">
               <div class="kpi-label">Est. Annual Dividends</div>
               <div class="kpi-value positive">${fmtUsd(s.annualDivEst, 0)}/yr</div>
-              <div class="kpi-sub">${fmtUsd(s.annualDivEst / 12, 0)}/mo passive income</div>
+              <div class="kpi-sub">${isZh ? `税前预计约 ${fmtUsd(s.annualDivEst / 12, 0)}/月` : `Est. ${fmtUsd(s.annualDivEst / 12, 0)}/mo before tax`}</div>
             </div>
           </div>
         `;
@@ -870,7 +872,7 @@ export function createPageController({ navigateTo }) {
           if (d != null && d >= -3 && d <= 120) {
             events.push({
               symbol: sym,
-              kind: "Earnings",
+              kind: isZh ? "财报" : "Earnings",
               date: q.next_earnings_date,
               days: d,
               tone: "badge-warn",
@@ -882,7 +884,7 @@ export function createPageController({ navigateTo }) {
           if (d != null && d >= -3 && d <= 120) {
             events.push({
               symbol: sym,
-              kind: q.dividend_yield_pct ? `Ex-Div (${q.dividend_yield_pct.toFixed(2)}%)` : "Ex-Div",
+              kind: q.dividend_yield_pct ? `${isZh ? "除息" : "Ex-Div"} (${q.dividend_yield_pct.toFixed(2)}%)` : isZh ? "除息" : "Ex-Div",
               date: q.div_ex_date,
               days: d,
               tone: "badge-pass",
@@ -891,7 +893,7 @@ export function createPageController({ navigateTo }) {
         }
       }
       events.sort((a, b) => a.days - b.days);
-      if (calCount) calCount.textContent = `${events.length} Upcoming`;
+      if (calCount) calCount.textContent = isZh ? `${events.length} 项近期日程` : `${events.length} Upcoming`;
       if (!events.length) {
         calEl.innerHTML = `<div class="empty-cell">No scheduled earnings or ex-dividend dates within 120 days for current watchlist tickers.</div>`;
       } else {
@@ -907,7 +909,7 @@ export function createPageController({ navigateTo }) {
               </div>
               <span class="mono-val" style="font-size:11.5px;color:var(--text-secondary)">${escapeHtml(
                 ev.date
-              )} (${ev.days <= 0 ? "Now" : `in ${ev.days}d`})</span>
+              )} (${ev.days <= 0 ? (isZh ? "今天" : "Now") : isZh ? `${ev.days} 天后` : `in ${ev.days}d`})</span>
             </div>`
           )
           .join("");
@@ -921,6 +923,7 @@ export function createPageController({ navigateTo }) {
   }
 
   function render13fPulse() {
+    const isZh = getLang() === "zh";
     const wrap = $("home-13f-pulse");
     if (!wrap) return;
     const list = (state.discoveredInstitutions || []).slice(0, 5);
@@ -936,8 +939,8 @@ export function createPageController({ navigateTo }) {
             ${renderInstitutionIconHtml(inst, { size: 26 })}
             <div class="saved-wl-meta" style="min-width:0;">
               <strong style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(inst.name)}</strong>
-              <span>${escapeHtml(inst.category_label || `CIK ${inst.cik}`)} · Filed ${escapeHtml(
-          inst.latest_filing_date || inst.filing_date || "Recent"
+              <span>${escapeHtml(inst.category_label || `CIK ${inst.cik}`)} · ${isZh ? "披露" : "Filed"} ${escapeHtml(
+          inst.latest_filing_date || inst.filing_date || (isZh ? "近期" : "Recent")
         )}</span>
             </div>
           </div>
@@ -990,9 +993,9 @@ export function createPageController({ navigateTo }) {
       renderPulse();
       renderWatchlistAndCatalysts();
       render13fPulse();
-      if (force) showToast("Refreshed live Market Pulse & watchlist sparklines");
+      if (force) showToast(getLang() === "zh" ? "已刷新市场脉搏与自选股走势" : "Refreshed market pulse & watchlist sparklines");
     } catch (err) {
-      showToast(`Market Pulse refresh warning: ${err?.message || err}`);
+      showToast(getLang() === "zh" ? `市场脉搏刷新提醒：${err?.message || err}` : `Market pulse refresh warning: ${err?.message || err}`);
     } finally {
       loadingPulse = false;
       if ($("btn-home-refresh")) $("btn-home-refresh").disabled = false;
@@ -1016,7 +1019,7 @@ export function createPageController({ navigateTo }) {
         const sym = state.symbol || state.watchlist?.[0] || "";
         if ((route === "terminal" || route === "investor") && !sym) {
           openCommandModal("primary");
-          showToast("Pick any ticker first — the audit runs on it, no sign-up needed.");
+          showToast(getLang() === "zh" ? "先选一只标的，审计就跑在它上面，不用注册。" : "Pick any ticker first — the audit runs on it, no sign-up needed.");
           return;
         }
         navigateTo(route, sym ? { symbol: sym } : {});

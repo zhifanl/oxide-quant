@@ -175,8 +175,11 @@ function walkFiles(relDir, filterFn) {
   if (/\brequest\.json\(\)/.test(workerSrc)) {
     issues.push("cloudflare/worker.mjs still calls unbounded request.json()");
   }
-  if (!combinedEdgeSec.includes("X-Oxide-AI-Key")) {
-    issues.push("cloudflare edge CORS missing X-Oxide-AI-Key allow header");
+  if (combinedEdgeSec.includes("X-Oxide-AI-Key")) {
+    issues.push("cloudflare edge CORS still allows user-supplied X-Oxide-AI-Key header");
+  }
+  if (combinedEdgeSec.includes("twelve_data_key") || doSrc.includes("twelve_data_key")) {
+    issues.push("cloudflare edge still accepts user-supplied twelve_data_key");
   }
   if (!doSrc.includes('offeredProtocols.includes("oxide-auth")')) {
     issues.push("cloudflare/brokerDO.mjs missing conditional RFC 6455 Sec-WebSocket-Protocol check");
@@ -191,7 +194,7 @@ function walkFiles(relDir, filterFn) {
     "RFC 6455 WebSocket negotiation, ES256 JWKS verification & 2 MB stream bounds",
     issues.length === 0,
     issues.length === 0
-      ? "Verified conditional oxide-auth subprotocol, ES256 JWKS + HS256 auth, X-Oxide-AI-Key CORS, and readBoundedJson"
+      ? "Verified conditional oxide-auth subprotocol, ES256 JWKS + HS256 auth, server-only AI key, and readBoundedJson"
       : issues.join("; ")
   );
 }

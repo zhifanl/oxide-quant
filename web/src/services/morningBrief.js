@@ -392,8 +392,8 @@ export function classifyPreMarketVolumeQuality(quote = {}) {
       tier: "real_money",
       volume: Math.round(vol),
       dollarVolume: dollarVol,
-      labelEn: "Real Money",
-      labelZh: "真实资金量",
+      labelEn: "High Volume",
+      labelZh: "成交量较高",
     };
   }
   if (vol >= 100_000 || (dollarVol != null && dollarVol >= 5_000_000)) {
@@ -409,8 +409,8 @@ export function classifyPreMarketVolumeQuality(quote = {}) {
     tier: "thin_noise",
     volume: Math.round(vol),
     dollarVolume: dollarVol,
-    labelEn: "Thin Book",
-    labelZh: "薄盘噪音",
+    labelEn: "Low Volume",
+    labelZh: "成交量较低",
   };
 }
 
@@ -550,16 +550,16 @@ export function computeMarketTemperatureProxy(marketPulse) {
   let labelZh = "中性均衡";
   if (score >= 70) {
     regime = "warm";
-    labelEn = "Risk-On / Warm";
-    labelZh = "偏热 / 风险偏好";
+    labelEn = "Warm";
+    labelZh = "偏热";
   } else if (score <= 35) {
     regime = "cold";
-    labelEn = "Risk-Off / Fear";
-    labelZh = "偏冷 / 避险承压";
+    labelEn = "Cold";
+    labelZh = "偏冷";
   } else if (score < 48) {
     regime = "cool";
-    labelEn = "Cautious / Cool";
-    labelZh = "谨慎偏冷";
+    labelEn = "Cool";
+    labelZh = "偏凉";
   }
 
   return {
@@ -741,16 +741,8 @@ export function buildMorningBrief({
   const basketCount = Array.isArray(basketSymbols) ? basketSymbols.length : GENERAL_MARKET_BASKET.length;
   const dataGaps = [
     {
-      en: "Benchmarks use live index/ETF tape when continuous CME overnight futures ticks are unavailable.",
-      zh: "基准行情在无连续 CME 隔夜期货流时采用实时指数/ETF 报价。",
-    },
-    {
-      en: "Market Temperature is a live proxy (VIX + sector breadth + 10Y-2Y spread); Put/Call, HY OAS, and NAAIM feeds are pending #21.",
-      zh: "市场温度为实时代理值（VIX + 板块宽度 + 10Y-2Y 利差）；Put/Call、高收益利差与 NAAIM 待接入。",
-    },
-    {
-      en: `Movers & calendar track the curated ${basketCount}-ticker U.S. equity basket (${BASKET_BENCHMARKS.length} benchmarks, ${TOP_CAP_LEADERS.length} top-cap leaders, ${HIGH_BETA_LEADERS.length} liquid high-beta names; micro-caps excluded); live macro release & Fed speaker API feed is not yet connected.`,
-      zh: `异动与日历追踪 ${basketCount} 只高流动性美股通用篮子（${BASKET_BENCHMARKS.length} 大指数 + ${TOP_CAP_LEADERS.length} 只巨头蓝筹 + ${HIGH_BETA_LEADERS.length} 只高贝塔活跃股，已剔除低流动性微盘）；美国宏观数据与美联储官员日程 API 尚未接入。`,
+      en: "Some feeds are estimates or delayed. See details.",
+      zh: "部分数据为估算或延迟，详情见说明。",
     },
   ];
 
@@ -802,8 +794,8 @@ export function formatMorningBriefShareText(brief, lang = brief?.lang || "en") {
   if (brief.temperature?.score != null) {
     lines.push(
       isZh
-        ? `市场温度代理: ${brief.temperature.score}/100 (${brief.temperature.labelZh})`
-        : `Market Temp Proxy: ${brief.temperature.score}/100 (${brief.temperature.labelEn})`
+        ? `市场温度（估算）: ${brief.temperature.score}/100 (${brief.temperature.labelZh})`
+        : `Market Temperature (estimate): ${brief.temperature.score}/100 (${brief.temperature.labelEn})`
     );
   }
 
@@ -843,7 +835,7 @@ export function formatMorningBriefShareText(brief, lang = brief?.lang || "en") {
       .slice(0, 4)
       .map((c) => `${c.symbol} ${isZh ? c.labelZh : c.labelEn} (${c.date})`)
       .join(" | ");
-    lines.push(isZh ? `近期催化: ${cal}` : `Upcoming Catalysts: ${cal}`);
+    lines.push(isZh ? `近期事件: ${cal}` : `Upcoming Events: ${cal}`);
   }
 
   lines.push(isZh ? brief.complianceNote.zh : brief.complianceNote.en);

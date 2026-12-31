@@ -108,7 +108,7 @@ test("CORS enforces https:// on workers.dev previews, custom ALLOWED_ORIGINS, an
   });
   const cors = buildCorsHeaders(okReq, {});
   assert.equal(cors["Access-Control-Allow-Origin"], "https://pr-12.zhifanli2000.workers.dev");
-  assert.ok(cors["Access-Control-Allow-Headers"].includes("X-Oxide-AI-Key"));
+  assert.ok(!cors["Access-Control-Allow-Headers"].includes("X-Oxide-AI-Key"));
   assert.ok(cors["Access-Control-Allow-Headers"].includes("X-Oxide-Invite-Token"));
   assert.ok(cors["Access-Control-Allow-Headers"].includes("X-Turnstile-Token"));
 

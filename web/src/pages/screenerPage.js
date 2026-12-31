@@ -99,9 +99,9 @@ export function createPageController({ navigateTo }) {
     strip.hidden = false;
     const modeTag =
       activeAiMode === "gemini_live"
-        ? `<span class="pill-tag mono-val">Gemini AI Filter</span>`
+        ? `<span class="pill-tag mono-val">AI Filter</span>`
         : activeAiSummary
-        ? `<span class="pill-tag mono-val">Quant Rule Filter</span>`
+        ? `<span class="pill-tag mono-val">Rule Filter</span>`
         : "";
     strip.innerHTML = `
       ${modeTag}

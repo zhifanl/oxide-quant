@@ -2671,7 +2671,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     $("inv-52w-fill").style.width = `${d.range_52w_pct.toFixed(1)}%`;
     $("inv-52w-thumb").style.left = `${d.range_52w_pct.toFixed(1)}%`;
 
-    const isBuy = d.overall_verdict.includes("BUY");
+    const isBuy = d.overall_verdict.includes("ACCUMULATE");
     const isBad = d.overall_verdict === "CAUTIOUS" || d.overall_verdict === "AVOID";
     $("inv-verdict-card").className = `dossier-verdict-box ${isBuy ? "verdict-buy" : isBad ? "verdict-cautious" : "verdict-hold"}`;
     $("inv-overall-score").textContent = `${d.overall_score.toFixed(0)} / 100`;
