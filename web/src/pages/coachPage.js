@@ -13,6 +13,7 @@ import {
   updateSyncedTradeEmotion,
 } from "../services/cloudSync.js";
 import { executeTradingPsychologyAnalysis } from "../services/engine.js";
+import { mountCoachRoomPanel } from "./coachRoomPanel.js";
 import { mountCoachTaxPanel } from "./coachTaxPanel.js";
 import { state, subscribeStore } from "../store.js";
 import { renderTickerIconHtml } from "../utils/entityIcons.js";
@@ -55,6 +56,7 @@ export function createPageController({ navigateTo }) {
   let equityHoverIdx = -1;
   let onResize = null;
   let taxPanel = null;
+  let roomPanel = null;
 
   function activeTab() {
     if ((state.syncedTrades || []).length === 0 && state.coachActiveSubtab === "overview") {
@@ -101,6 +103,7 @@ export function createPageController({ navigateTo }) {
           <button type="button" class="subtab-btn ${tab === "import" ? "active" : ""}" data-ctab="import">Connect &amp; Import Brokers (${fillsCount} Fills)</button>
           <button type="button" class="subtab-btn ${tab === "ledger" ? "active" : ""}" data-ctab="ledger">Audited Trade Ledger &amp; Emotions</button>
           <button type="button" class="subtab-btn ${tab === "tax" ? "active" : ""}" data-ctab="tax">Tax Report (ACB &amp; Superficial Loss)</button>
+          <button type="button" class="subtab-btn ${tab === "room" ? "active" : ""}" data-ctab="room">Room Tracker (TFSA / RRSP / FHSA)</button>
         </div>
 
         <!-- ==================== TAB 1: PSYCHOLOGY AUDIT & AI COACH ==================== -->
@@ -527,6 +530,11 @@ export function createPageController({ navigateTo }) {
         <div data-ctab-pane="tax" style="display:${tab === "tax" ? "flex" : "none"};flex-direction:column;gap:14px;">
           <div id="coach-tax-panel" style="display:flex;flex-direction:column;gap:14px;"></div>
         </div>
+
+        <!-- ==================== TAB 5: CONTRIBUTION ROOM TRACKER (TFSA / RRSP / FHSA) ==================== -->
+        <div data-ctab-pane="room" style="display:${tab === "room" ? "flex" : "none"};flex-direction:column;gap:14px;">
+          <div id="coach-room-panel" style="display:flex;flex-direction:column;gap:14px;"></div>
+        </div>
       </section>
     `;
   }
@@ -545,6 +553,9 @@ export function createPageController({ navigateTo }) {
     if (nextTab === "tax") {
       if (state.taxReport) taxPanel?.render();
       else taxPanel?.refresh();
+    }
+    if (nextTab === "room") {
+      roomPanel?.render();
     }
   }
 
@@ -997,9 +1008,13 @@ export function createPageController({ navigateTo }) {
       outlet.innerHTML = template();
       renderBrokerGuide();
       taxPanel = mountCoachTaxPanel($("coach-tax-panel"));
+      roomPanel = mountCoachRoomPanel($("coach-room-panel"));
       if (activeTab() === "tax") {
         if (state.taxReport) taxPanel.render();
         else taxPanel.refresh();
+      }
+      if (activeTab() === "room") {
+        roomPanel.render();
       }
 
       aiBriefCtrl = mountAiBriefCard($("coach-ai-brief-slot"), {
@@ -1261,8 +1276,10 @@ export function createPageController({ navigateTo }) {
           state.taxReport = null;
           state.taxSelectedYear = 0;
           if (activeTab() === "tax") taxPanel?.refresh();
+          if (activeTab() === "room") roomPanel?.render();
         }
         if (topic === "lang" && activeTab() === "tax") taxPanel?.render();
+        if (topic === "lang" && activeTab() === "room") roomPanel?.render();
         if (topic === "cloud_synced") {
           renderSourcesList();
           renderRawFillsTable();

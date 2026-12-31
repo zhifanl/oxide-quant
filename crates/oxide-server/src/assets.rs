@@ -54,6 +54,9 @@ fn embedded_src_module(rel: &str) -> Option<&'static str> {
         "services/brokerImporter.js" => {
             Some(include_str!("../../../web/src/services/brokerImporter.js"))
         }
+        "services/roomTracker.js" => {
+            Some(include_str!("../../../web/src/services/roomTracker.js"))
+        }
         "charts/theme.js" => Some(include_str!("../../../web/src/charts/theme.js")),
         "charts/gestures.js" => Some(include_str!("../../../web/src/charts/gestures.js")),
         "charts/canvases.js" => Some(include_str!("../../../web/src/charts/canvases.js")),
@@ -92,6 +95,7 @@ fn embedded_src_module(rel: &str) -> Option<&'static str> {
         "pages/portfolioPage.js" => Some(include_str!("../../../web/src/pages/portfolioPage.js")),
         "pages/coachPage.js" => Some(include_str!("../../../web/src/pages/coachPage.js")),
         "pages/coachTaxPanel.js" => Some(include_str!("../../../web/src/pages/coachTaxPanel.js")),
+        "pages/coachRoomPanel.js" => Some(include_str!("../../../web/src/pages/coachRoomPanel.js")),
         "pages/terminalPage.js" => Some(include_str!("../../../web/src/pages/terminalPage.js")),
         "pages/researchPage.js" => Some(include_str!("../../../web/src/pages/researchPage.js")),
         "pages/brokerPage.js" => Some(include_str!("../../../web/src/pages/brokerPage.js")),
