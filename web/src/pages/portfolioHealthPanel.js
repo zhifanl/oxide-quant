@@ -1,7 +1,7 @@
 /**
  * Portfolio Health Check & Wheel Cash-Flow Panel (4th subtab in Portfolio Hub).
  * Pure client-side diagnostics: concentration (HHI / Effective N), currency & account
- * exposure, option expiry countdown, ITM assignment watch, and monthly Wheel cash-flow calendar.
+ * exposure, and monthly Wheel cash-flow calendar.
  * Displays factual calculations only — zero buy/sell directives.
  */
 
@@ -18,7 +18,7 @@ import { $, escapeHtml, fmtPrice, fmtUsd, showToast } from "../utils/format.js";
 const OPTION_STORAGE_KEY = "oxide_option_contracts_v1";
 
 function isZh() {
-  return state.locale === "zh";
+  return state.lang === "zh" || state.locale === "zh";
 }
 
 function tr(en, zh) {
@@ -31,34 +31,8 @@ function persistOptionContracts(list) {
   notifyStore("option_contracts");
 }
 
-function nextStatus(cur) {
-  if (cur === "open") return "expired";
-  if (cur === "expired") return "assigned";
-  if (cur === "assigned") return "closed";
-  return "open";
-}
-
-function statusBadgeClass(st) {
-  if (st === "open") return "badge-pass";
-  if (st === "assigned") return "badge-warn";
-  return "";
-}
-
-function moneynessBadgeClass(m, isShort) {
-  if (m === "ITM") return isShort ? "badge-fail" : "badge-pass";
-  if (m === "ATM") return "badge-warn";
-  if (m === "OTM") return isShort ? "badge-pass" : "";
-  return "";
-}
-
-function dteBadgeClass(urgency) {
-  if (urgency === "expired_unsettled" || urgency === "urgent") return "badge-fail";
-  if (urgency === "upcoming") return "badge-warn";
-  return "badge-pass";
-}
-
 export function renderPortfolioHealthShell() {
-  const defaultExpiry = new Date(Date.now() + 21 * 86_400_000).toISOString().slice(0, 10);
+  const defaultDate = new Date().toISOString().slice(0, 10);
   return `
     <div id="port-health-root" style="display:flex;flex-direction:column;gap:14px;">
       <div class="kpi-grid four-col">
@@ -73,9 +47,9 @@ export function renderPortfolioHealthShell() {
           <div class="kpi-sub" id="ph-kpi-source">—</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">${tr("Option Expiries (<=14D)", "期权到期预警（<=14天）")}</div>
-          <div class="kpi-value" id="ph-kpi-exp">0</div>
-          <div class="kpi-sub" id="ph-kpi-itm">Open: 0 · Short ITM: 0</div>
+          <div class="kpi-label">${tr("Currency & Account Mix", "币种与账户结构")}</div>
+          <div class="kpi-value" id="ph-kpi-ccy">—</div>
+          <div class="kpi-sub" id="ph-kpi-acct">—</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">${tr("Wheel Premium Collected", "Wheel 累计权利金")}</div>
@@ -88,10 +62,10 @@ export function renderPortfolioHealthShell() {
         <div class="card-header" style="flex-wrap:wrap;gap:8px;">
           <div>
             <div class="route-breadcrumb">${tr("WEEKLY & ON-DEMAND PORTFOLIO DIAGNOSTICS", "每周 / 即时组合体检")}</div>
-            <h2 class="card-title">${tr("Concentration, Option Expiry & Assignment Watch", "集中度、期权到期与行权风险观察")}</h2>
+            <h2 class="card-title">${tr("Concentration & Portfolio Risk Checks", "持仓集中度与结构体检")}</h2>
             <span class="card-subtitle">${tr(
-              "Factual threshold checks calculated from your holdings, synced broker trades, and recorded option contracts — data only, not advice",
-              "基于你的持仓、同步券商成交与期权合约自动计算的客观阈值提示——仅供数据核对，不构成买卖建议"
+              "Factual threshold checks calculated from your holdings and synced broker trades — data only, not advice",
+              "基于你的持仓与同步券商成交自动计算的客观阈值提示——仅供数据核对，不构成买卖建议"
             )}</span>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -140,8 +114,8 @@ export function renderPortfolioHealthShell() {
       <div class="surface-card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">${tr("Record Option / Wheel Contract (CSP / Covered Call)", "登记期权 / Wheel 合约（CSP / 备兑 Call）")}</h2>
-            <span class="card-subtitle">${tr("Stored locally on your device for expiry countdowns, ITM watch, and monthly premium tracking", "保存在本机，用于到期倒计时、ITM 监控与月度权利金日历")}</span>
+            <h2 class="card-title">${tr("Record Wheel Cash-Flow Entry (CSP / Covered Call)", "登记 Wheel 权利金收入（CSP / 备兑 Call）")}</h2>
+            <span class="card-subtitle">${tr("Stored locally on your device to aggregate monthly CSP & Covered Call cash flow", "保存在本机，用于按月汇总卖 Put 与备兑 Call 权利金现金流")}</span>
           </div>
         </div>
         <form id="form-add-option" style="padding:14px 16px;" class="holdings-form-grid">
@@ -154,8 +128,6 @@ export function renderPortfolioHealthShell() {
             <select id="opt-strat" class="select-input" style="width:100%;">
               <option value="csp">CSP (Short Put)</option>
               <option value="cc">CC (Covered Call)</option>
-              <option value="long_call">Long Call</option>
-              <option value="long_put">Long Put</option>
             </select>
           </div>
           <div>
@@ -163,8 +135,8 @@ export function renderPortfolioHealthShell() {
             <input type="number" id="opt-strike" class="text-input mono-val" step="0.5" min="0.5" placeholder="200" required />
           </div>
           <div>
-            <label class="field-label" for="opt-expiry">${tr("Expiry", "到期日")}</label>
-            <input type="date" id="opt-expiry" class="text-input mono-val" value="${defaultExpiry}" required />
+            <label class="field-label" for="opt-expiry">${tr("Income Date", "计入日期")}</label>
+            <input type="date" id="opt-expiry" class="text-input mono-val" value="${defaultDate}" required />
           </div>
           <div>
             <label class="field-label" for="opt-contracts">${tr("Contracts", "张数")}</label>
@@ -175,7 +147,7 @@ export function renderPortfolioHealthShell() {
             <input type="number" id="opt-prem" class="text-input mono-val" step="0.01" min="0" placeholder="2.45" required />
           </div>
           <div>
-            <button type="submit" class="btn-primary full-width">${tr("Add Contract", "添加合约")}</button>
+            <button type="submit" class="btn-primary full-width">${tr("Add Entry", "添加记录")}</button>
           </div>
         </form>
       </div>
@@ -184,32 +156,8 @@ export function renderPortfolioHealthShell() {
         <div class="surface-card">
           <div class="card-header">
             <div>
-              <h2 class="card-title">${tr("Option Expiry Radar & Assignment Watch", "期权到期雷达与行权观察")}</h2>
-              <span class="card-subtitle">${tr("Sorted by nearest expiry · Click status badge to cycle Open -> Expired -> Assigned -> Closed", "按最近到期排序 · 点击状态标签可切换 Open -> Expired -> Assigned -> Closed")}</span>
-            </div>
-          </div>
-          <div class="table-scroll compact">
-            <table class="quant-table">
-              <thead>
-                <tr>
-                  <th>${tr("Contract", "合约")}</th>
-                  <th>${tr("Expiry / DTE", "到期 / 剩余天")}</th>
-                  <th class="num-col">${tr("Spot / Money", "现价 / 虚实")}</th>
-                  <th class="num-col">${tr("Premium", "权利金")}</th>
-                  <th>${tr("Status", "状态")}</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody id="ph-options-tbody"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="surface-card">
-          <div class="card-header">
-            <div>
               <h2 class="card-title">${tr("Wheel Cash-Flow Calendar (Monthly)", "Wheel 现金流月度日历")}</h2>
-              <span class="card-subtitle">${tr("Aggregates short CSP & Covered Call premiums by expiration month", "按到期月份汇总卖 Put（CSP）与备兑 Call（CC）权利金收入")}</span>
+              <span class="card-subtitle">${tr("Aggregates short CSP & Covered Call premiums by month", "按月份汇总卖 Put（CSP）与备兑 Call（CC）权利金收入")}</span>
             </div>
           </div>
           <div class="table-scroll compact">
@@ -224,6 +172,29 @@ export function renderPortfolioHealthShell() {
                 </tr>
               </thead>
               <tbody id="ph-wheel-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="surface-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">${tr("Recorded Wheel Premium Ledger", "Wheel 权利金明细台账")}</h2>
+              <span class="card-subtitle">${tr("Manage recorded CSP & Covered Call income entries", "管理已登记的卖 Put 与备兑 Call 权利金记录")}</span>
+            </div>
+          </div>
+          <div class="table-scroll compact">
+            <table class="quant-table">
+              <thead>
+                <tr>
+                  <th>${tr("Date", "日期")}</th>
+                  <th>${tr("Strategy", "策略")}</th>
+                  <th class="num-col">${tr("Strike", "行权价")}</th>
+                  <th class="num-col">${tr("Premium", "权利金")}</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="ph-wheel-ledger-tbody"></tbody>
             </table>
           </div>
         </div>
@@ -244,9 +215,6 @@ export function bindPortfolioHealthEvents(onNavigate) {
       for (const t of state.syncedTrades || []) {
         if (t?.symbol) syms.add(String(t.symbol).toUpperCase());
       }
-    }
-    for (const c of state.optionContracts || []) {
-      if (c?.symbol) syms.add(String(c.symbol).toUpperCase());
     }
     if (syms.size > 0) {
       await fetchWatchlistQuotes(Array.from(syms).slice(0, 25), forceQuotes).catch(() => {});
@@ -288,15 +256,20 @@ export function bindPortfolioHealthEvents(onNavigate) {
           : tr("No holdings found yet", "暂无持仓记录");
       $("ph-kpi-source").textContent = srcLabel;
     }
-    if ($("ph-kpi-exp")) {
-      $("ph-kpi-exp").textContent = String(o.expiringWithinWarn);
-      $("ph-kpi-exp").className = `kpi-value ${o.urgentExpiries > 0 ? "negative" : ""}`;
+    if ($("ph-kpi-ccy")) {
+      const topCcy = c.currencyBreakdown?.[0];
+      $("ph-kpi-ccy").textContent = topCcy
+        ? `${topCcy.currency} ${topCcy.weightPct.toFixed(0)}%`
+        : "—";
     }
-    if ($("ph-kpi-itm")) {
-      $("ph-kpi-itm").textContent = tr(
-        `Open: ${o.openCount} · Urgent (<=7D): ${o.urgentExpiries} · Short ITM: ${o.itmShortCount}`,
-        `未平仓：${o.openCount} · 紧急(<=7天)：${o.urgentExpiries} · 卖方实值：${o.itmShortCount}`
-      );
+    if ($("ph-kpi-acct")) {
+      const topAcct = c.accountBreakdown?.[0];
+      $("ph-kpi-acct").textContent = topAcct
+        ? tr(
+            `Primary account: ${topAcct.bucket} (${topAcct.weightPct.toFixed(0)}%)`,
+            `主账户：${topAcct.bucket}（${topAcct.weightPct.toFixed(0)}%）`
+          )
+        : tr("Currency & account mix appears with holdings", "录入持仓后自动展示币种与账户结构");
     }
     if ($("ph-kpi-prem")) {
       $("ph-kpi-prem").textContent = fmtUsd(o.totalWheelPremium, 0);
@@ -308,15 +281,19 @@ export function bindPortfolioHealthEvents(onNavigate) {
       );
     }
 
+    // Filter out option expiry / assignment alerts per user preference
+    const filteredAlerts = (report.alerts || []).filter(
+      (a) => a.type !== "option_expiry" && a.type !== "assignment"
+    );
     const alertsEl = $("ph-alerts-list");
     if (alertsEl) {
-      if (!report.alerts.length) {
+      if (!filteredAlerts.length) {
         alertsEl.innerHTML = `<div class="empty-cell">${tr(
-          "No concentration, expiry, or assignment flags triggered under current thresholds (20% single-name / 55% top-3 / 14D expiry).",
-          "当前阈值（单票 20% / 前三 55% / 14 天到期）下未触发任何集中度或期权预警。"
+          "No concentration flags triggered under current thresholds (20% single-name / 55% top-3).",
+          "当前阈值（单票 20% / 前三大 55%）下未触发任何集中度预警。"
         )}</div>`;
       } else {
-        alertsEl.innerHTML = report.alerts
+        alertsEl.innerHTML = filteredAlerts
           .map(
             (a) => `
             <div class="pc-verdict-card">
@@ -392,59 +369,6 @@ export function bindPortfolioHealthEvents(onNavigate) {
       }
     }
 
-    const optTbody = $("ph-options-tbody");
-    if (optTbody) {
-      const allContracts = state.optionContracts || [];
-      const openById = new Map(o.openPositions.map((x) => [x.id, x]));
-      if (!allContracts.length) {
-        optTbody.innerHTML = `<tr><td colspan="6" class="empty-cell">${tr(
-          "No option or Wheel contracts recorded yet. Add a CSP or Covered Call above to track expiry & cash flow.",
-          "暂无期权或 Wheel 合约。请在上方添加 CSP 或备兑 Call 以追踪到期日与权利金。"
-        )}</td></tr>`;
-      } else {
-        optTbody.innerHTML = "";
-        const ordered = [...allContracts].sort((a, b) =>
-          String(a.expiry || "").localeCompare(String(b.expiry || ""))
-        );
-        for (const raw of ordered) {
-          const live = openById.get(raw.id);
-          const isShort = raw.strategy === "csp" || raw.strategy === "cc";
-          const grossPrem = Number(raw.premium_per_share || 0) * 100 * Number(raw.contracts || 1);
-          const row = document.createElement("tr");
-          row.innerHTML = `
-            <td class="mono-val"><strong>${escapeHtml(raw.symbol)}</strong> ${escapeHtml(String(raw.strategy).toUpperCase())} ${fmtPrice(raw.strike)} x${raw.contracts}</td>
-            <td class="mono-val">${escapeHtml(raw.expiry)}${
-              live && live.dte != null
-                ? ` <span class="badge ${dteBadgeClass(live.urgency)}">${live.dte < 0 ? `${Math.abs(live.dte)}d past` : `${live.dte}d`}</span>`
-                : ""
-            }</td>
-            <td class="num-col mono-val">${
-              live?.spot != null
-                ? `${fmtPrice(live.spot)} <span class="badge ${moneynessBadgeClass(live.moneyness, isShort)}">${escapeHtml(live.moneyness)}</span>`
-                : "—"
-            }</td>
-            <td class="num-col mono-val">${fmtUsd(grossPrem, 0)}</td>
-            <td><button type="button" class="badge ${statusBadgeClass(raw.status)} btn-ph-status" style="cursor:pointer;border:none;" title="Click to change status">${escapeHtml(String(raw.status || "open").toUpperCase())}</button></td>
-            <td><button type="button" class="icon-btn xs btn-ph-del" title="Delete contract"><svg class="icon-13"><use href="#ic-trash"></use></svg></button></td>
-          `;
-          row.querySelector(".btn-ph-status").addEventListener("click", () => {
-            const updated = (state.optionContracts || []).map((item) =>
-              item.id === raw.id ? { ...item, status: nextStatus(item.status) } : item
-            );
-            persistOptionContracts(updated);
-            refreshHealthPanel(false);
-          });
-          row.querySelector(".btn-ph-del").addEventListener("click", () => {
-            const updated = (state.optionContracts || []).filter((item) => item.id !== raw.id);
-            persistOptionContracts(updated);
-            showToast(tr(`Removed ${raw.symbol} contract`, `已删除 ${raw.symbol} 合约`), { tone: "info" });
-            refreshHealthPanel(false);
-          });
-          optTbody.appendChild(row);
-        }
-      }
-    }
-
     const wheelTbody = $("ph-wheel-tbody");
     if (wheelTbody) {
       if (!o.monthlyCalendar.length) {
@@ -467,6 +391,42 @@ export function bindPortfolioHealthEvents(onNavigate) {
           .join("");
       }
     }
+
+    const ledgerTbody = $("ph-wheel-ledger-tbody");
+    if (ledgerTbody) {
+      const wheelItems = (state.optionContracts || []).filter(
+        (x) => x.strategy === "csp" || x.strategy === "cc"
+      );
+      if (!wheelItems.length) {
+        ledgerTbody.innerHTML = `<tr><td colspan="5" class="empty-cell">${tr(
+          "No Wheel entries recorded yet. Add a CSP or Covered Call above.",
+          "暂无 Wheel 权利金记录。请在上方登记卖 Put 或备兑 Call。"
+        )}</td></tr>`;
+      } else {
+        ledgerTbody.innerHTML = "";
+        const ordered = [...wheelItems].sort((a, b) =>
+          String(b.expiry || "").localeCompare(String(a.expiry || ""))
+        );
+        for (const raw of ordered) {
+          const grossPrem = Number(raw.premium_per_share || 0) * 100 * Number(raw.contracts || 1);
+          const row = document.createElement("tr");
+          row.innerHTML = `
+            <td class="mono-val">${escapeHtml(raw.expiry)}</td>
+            <td class="mono-val"><strong>${escapeHtml(raw.symbol)}</strong> <span class="badge">${escapeHtml(String(raw.strategy).toUpperCase())}</span> x${raw.contracts}</td>
+            <td class="num-col mono-val">${fmtPrice(raw.strike)}</td>
+            <td class="num-col mono-val positive" style="font-weight:600">${fmtUsd(grossPrem, 0)}</td>
+            <td><button type="button" class="icon-btn xs btn-ph-del" title="Delete entry"><svg class="icon-13"><use href="#ic-trash"></use></svg></button></td>
+          `;
+          row.querySelector(".btn-ph-del").addEventListener("click", () => {
+            const updated = (state.optionContracts || []).filter((item) => item.id !== raw.id);
+            persistOptionContracts(updated);
+            showToast(tr(`Removed ${raw.symbol} entry`, `已删除 ${raw.symbol} 记录`), { tone: "info" });
+            refreshHealthPanel(false);
+          });
+          ledgerTbody.appendChild(row);
+        }
+      }
+    }
   }
 
   $("form-add-option")?.addEventListener("submit", async (e) => {
@@ -482,7 +442,7 @@ export function bindPortfolioHealthEvents(onNavigate) {
       opened_at: new Date().toISOString().slice(0, 10),
     });
     if (!res.ok) {
-      showToast(res.errors[0] || "Invalid contract", { tone: "error" });
+      showToast(res.errors[0] || "Invalid entry", { tone: "error" });
       return;
     }
     const next = [res.contract, ...(state.optionContracts || [])];
@@ -524,7 +484,7 @@ export function bindPortfolioHealthEvents(onNavigate) {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast(tr("Exported Portfolio Health & Wheel CSV", "已导出组合体检与 Wheel 现金流 CSV"), { tone: "success" });
+    showToast(tr("Exported Portfolio Health CSV", "已导出组合体检 CSV"), { tone: "success" });
   });
 
   return { refreshHealthPanel };

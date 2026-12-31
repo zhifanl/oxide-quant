@@ -208,33 +208,100 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           </div>
         </div>
 
-        <!-- 3 Clean Portfolio Hub Sub-Tabs -->
+        <!-- 4 Clean Portfolio Hub Sub-Tabs -->
         <div class="page-subtabs" id="port-subtabs" role="tablist">
           <button type="button" class="subtab-btn ${tab === "optimizer" ? "active" : ""}" data-ptab="optimizer">Optimizer, Frontier &amp; Crisis Replay</button>
           <button type="button" class="subtab-btn ${tab === "holdings" ? "active" : ""}" data-ptab="holdings">My Holdings, P&amp;L &amp; Tax-Loss (${lotsCount})</button>
           <button type="button" class="subtab-btn ${tab === "income" ? "active" : ""}" data-ptab="income">Dividends &amp; DRIP Income Lab</button>
-          <button type="button" class="subtab-btn ${tab === "health" ? "active" : ""}" data-ptab="health">Health Check &amp; Wheel</button>
+          <button type="button" class="subtab-btn ${tab === "health" ? "active" : ""}" data-ptab="health">Health Check &amp; Cash Flow</button>
         </div>
 
         <!-- ==================== TAB 1: OPTIMIZER, FRONTIER & CRISIS REPLAY ==================== -->
         <div data-ptab-pane="optimizer" style="display:${tab === "optimizer" ? "flex" : "none"};flex-direction:column;gap:14px;">
-          <!-- Collapsible Compact Summary Bar so KPIs + Chart sit IMMEDIATELY Above the Fold -->
-          <div class="surface-card">
-            <div class="collapsible-bar">
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <span class="pill-tag mono-val" id="port-summary-mode">${escapeHtml(modeLabel)}</span>
-                <span class="mono-val" id="port-summary-syms" style="font-size:12px;font-weight:600;">${escapeHtml(
-                  (state.portfolioSymbols || []).join(" · ")
-                )}</span>
-                <span style="font-size:11.5px;color:var(--text-muted);" id="port-summary-meta">Rebalance: ${escapeHtml(
-                  state.portfolioCadence
-                )} · Horizon: ${state.limit >= 10000 ? "MAX" : `${Math.round((state.limit || 2520) / 252)}Y`}</span>
+          <!-- Always-Visible Inline Portfolio Editor Bar (1-click edit tickers, method, rebalance, horizon) -->
+          <div class="surface-card port-editor-card">
+            <div class="port-editor-bar">
+              <div class="port-editor-row">
+                <div class="port-editor-basket-head">
+                  <span class="port-editor-kicker">PORTFOLIO BASKET</span>
+                  <span class="pill-tag mono-val" id="port-basket-count">${(state.portfolioSymbols || []).length} / 10</span>
+                </div>
+                <div class="port-inline-chips" id="port-inline-chips"></div>
+                <div class="port-inline-add">
+                  <input type="text" id="input-portfolio-add-inline" class="text-input mono-val" placeholder="Add ticker (e.g. NVDA)..." maxlength="16" />
+                  <button type="button" class="btn-tonal xs" id="btn-portfolio-add-inline">Add</button>
+                  <button type="button" class="btn-outline xs" id="btn-portfolio-pick-catalog-top">
+                    <svg class="icon-13"><use href="#ic-search"></use></svg>
+                    <span>Search &amp; Add</span>
+                  </button>
+                </div>
               </div>
-              <div style="display:flex;align-items:center;gap:7px;">
-                <button type="button" class="btn-outline xs" id="btn-portfolio-pick-catalog-top">+ Add Ticker</button>
-                <button type="button" class="btn-tonal xs" id="btn-toggle-port-builder">${
-                  builderOpen ? "Hide Basket & Method Builder" : "Configure Basket & Methodology"
-                }</button>
+
+              <div class="port-editor-row port-editor-controls-row">
+                <div class="port-quick-controls">
+                  <label class="port-quick-field">
+                    <span>Method</span>
+                    <select id="sel-port-mode" class="select-input">
+                      ${ALLOC_CARDS.map(
+                        ([key, title]) =>
+                          `<option value="${key}" ${state.portfolioMode === key ? "selected" : ""}>${escapeHtml(title)}</option>`
+                      ).join("")}
+                    </select>
+                  </label>
+                  <label class="port-quick-field">
+                    <span>Rebalance</span>
+                    <select id="sel-port-cadence" class="select-input">
+                      ${[
+                        ["monthly", "Monthly (21D)"],
+                        ["quarterly", "Quarterly (63D)"],
+                        ["drift_threshold", "5% Drift Band"],
+                        ["daily", "Daily"],
+                      ]
+                        .map(
+                          ([val, label]) =>
+                            `<option value="${val}" ${state.portfolioCadence === val ? "selected" : ""}>${label}</option>`
+                        )
+                        .join("")}
+                    </select>
+                  </label>
+                  <label class="port-quick-field">
+                    <span>Horizon</span>
+                    <select id="sel-port-limit" class="select-input">
+                      ${[
+                        [252, "1Y"],
+                        [756, "3Y"],
+                        [1260, "5Y"],
+                        [2520, "10Y"],
+                        [12000, "MAX"],
+                      ]
+                        .map(
+                          ([lim, label]) =>
+                            `<option value="${lim}" ${
+                              (lim === 12000 ? state.limit >= 10000 : state.limit === lim) ? "selected" : ""
+                            }>${label}</option>`
+                        )
+                        .join("")}
+                    </select>
+                  </label>
+                </div>
+                <button type="button" class="btn-tonal xs" id="btn-toggle-port-builder">
+                  <svg class="icon-13"><use href="#ic-sliders"></use></svg>
+                  <span>${builderOpen ? "Hide Presets & Guide" : "Presets & Method Guide"}</span>
+                </button>
+              </div>
+
+              <div id="portfolio-custom-weights-box" ${
+                state.portfolioMode === "custom_weights" ? "" : "hidden"
+              } class="port-custom-weights-strip">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+                  <span class="field-label" style="margin:0">CUSTOM TARGET WEIGHTS (AUTO-NORMALIZED TO 100%)</span>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span class="mono-val" id="port-custom-sum-pill" style="font-size:11px;color:var(--accent-primary)">Sum: 100%</span>
+                    <button type="button" class="btn-outline xs" id="btn-port-equalize-custom">Equalize</button>
+                    <button type="button" class="btn-tonal xs" id="btn-port-apply-custom">Apply Weights</button>
+                  </div>
+                </div>
+                <div id="portfolio-custom-weights-inputs" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;"></div>
               </div>
             </div>
 
@@ -252,20 +319,6 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                   <input type="text" id="input-portfolio-add" class="text-input" placeholder="Add any live symbol..." maxlength="16" />
                   <button type="button" class="btn-tonal" id="btn-portfolio-add-sym">Add Security</button>
                   <button type="button" class="btn-outline" id="btn-portfolio-pick-catalog">Search Universe</button>
-                </div>
-
-                <div class="mt-12" id="portfolio-custom-weights-box" ${
-                  state.portfolioMode === "custom_weights" ? "" : "hidden"
-                } style="padding:11px 12px;border-radius:var(--radius-sm);background:var(--bg-elevated);border:1px solid var(--border-subtle);">
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
-                    <span class="field-label" style="margin:0">CUSTOM TARGET WEIGHTS (AUTO-NORMALIZED TO 100%)</span>
-                    <div style="display:flex;align-items:center;gap:6px;">
-                      <span class="mono-val" id="port-custom-sum-pill" style="font-size:11px;color:var(--accent-primary)">Sum: 100%</span>
-                      <button type="button" class="btn-outline xs" id="btn-port-equalize-custom">Equalize</button>
-                      <button type="button" class="btn-tonal xs" id="btn-port-apply-custom">Apply Weights</button>
-                    </div>
-                  </div>
-                  <div id="portfolio-custom-weights-inputs" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;"></div>
                 </div>
 
                 <div class="mt-12">
@@ -680,16 +733,25 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   }
 
   function syncSummaryBar() {
-    if ($("port-summary-mode")) {
-      $("port-summary-mode").textContent = ALLOC_LABELS[state.portfolioMode] || state.portfolioMode;
+    if ($("port-basket-count")) {
+      $("port-basket-count").textContent = `${(state.portfolioSymbols || []).length} / 10`;
     }
-    if ($("port-summary-syms")) {
-      $("port-summary-syms").textContent = (state.portfolioSymbols || []).join(" · ");
+    if ($("sel-port-mode")) $("sel-port-mode").value = state.portfolioMode;
+    if ($("sel-port-cadence")) $("sel-port-cadence").value = state.portfolioCadence;
+    if ($("sel-port-limit")) {
+      $("sel-port-limit").value = String(state.limit >= 10000 ? 12000 : state.limit || 2520);
     }
-    if ($("port-summary-meta")) {
-      const hLbl = state.limit >= 10000 ? "MAX" : `${Math.round((state.limit || 2520) / 252)}Y`;
-      $("port-summary-meta").textContent = `Rebalance: ${state.portfolioCadence} · Horizon: ${hLbl}`;
-    }
+    document.querySelectorAll("#portfolio-mode-cards .alloc-card").forEach((c) => {
+      c.classList.toggle("active", c.dataset.alloc === state.portfolioMode);
+    });
+    document.querySelectorAll("#portfolio-cadence-group .seg-item").forEach((b) => {
+      b.classList.toggle("active", b.dataset.cadence === state.portfolioCadence);
+    });
+    document.querySelectorAll("#portfolio-depth-group .seg-item").forEach((b) => {
+      const lim = Number(b.dataset.plimit);
+      const isAct = lim === 12000 ? state.limit >= 10000 : state.limit === lim;
+      b.classList.toggle("active", isAct);
+    });
   }
 
   let healthCtrl = null;
@@ -778,7 +840,39 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     }
   }
 
+  async function removeSymbolFromBasket(sym) {
+    if (state.portfolioSymbols.length <= 2) {
+      showToast("Keep at least 2 securities in the portfolio solver", { tone: "warn" });
+      return;
+    }
+    setPortfolioSymbols(
+      state.portfolioSymbols.filter((s) => s !== sym),
+      { pulse: false }
+    );
+    renderPresets();
+    renderBasketTags();
+    renderCustomWeightInputs();
+    syncSummaryBar();
+    showToast(`Removed ${sym} from Portfolio Studio`, { tone: "info" });
+    await runSolver();
+  }
+
   function renderBasketTags() {
+    const inlineWrap = $("port-inline-chips");
+    if (inlineWrap) {
+      inlineWrap.innerHTML = "";
+      for (const sym of state.portfolioSymbols) {
+        const chip = document.createElement("div");
+        chip.className = "port-inline-chip";
+        chip.innerHTML = `
+          ${renderTickerIconHtml(sym, { size: 16 })}
+          <strong class="mono-val">${escapeHtml(sym)}</strong>
+          <button type="button" class="port-inline-chip-rm" title="Remove ${escapeHtml(sym)}" aria-label="Remove ${escapeHtml(sym)}"><svg class="icon-13"><use href="#ic-close"></use></svg></button>
+        `;
+        chip.querySelector(".port-inline-chip-rm").addEventListener("click", () => removeSymbolFromBasket(sym));
+        inlineWrap.appendChild(chip);
+      }
+    }
     const wrap = $("portfolio-basket-tags");
     if (!wrap) return;
     wrap.innerHTML = "";
@@ -791,22 +885,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         <span>${escapeHtml(meta.universe)}</span>
         <button type="button" class="basket-remove" title="Remove ${escapeHtml(sym)}"><svg class="icon-13"><use href="#ic-close"></use></svg></button>
       `;
-      tag.querySelector(".basket-remove").addEventListener("click", async () => {
-        if (state.portfolioSymbols.length <= 2) {
-          showToast("Keep at least 2 securities in the portfolio solver", { tone: "warn" });
-          return;
-        }
-        setPortfolioSymbols(
-          state.portfolioSymbols.filter((s) => s !== sym),
-          { pulse: false }
-        );
-        renderPresets();
-        renderBasketTags();
-        renderCustomWeightInputs();
-        syncSummaryBar();
-        showToast(`Removed ${sym} from Portfolio Studio`, { tone: "info" });
-        await runSolver();
-      });
+      tag.querySelector(".basket-remove").addEventListener("click", () => removeSymbolFromBasket(sym));
       wrap.appendChild(tag);
     }
   }
@@ -1444,12 +1523,34 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       $("btn-toggle-port-builder")?.addEventListener("click", () => {
         state.portfolioBuilderExpanded = !state.portfolioBuilderExpanded;
         if ($("portfolio-builder-drawer")) $("portfolio-builder-drawer").hidden = !state.portfolioBuilderExpanded;
-        $("btn-toggle-port-builder").textContent = state.portfolioBuilderExpanded
-          ? "Hide Basket & Method Builder"
-          : "Configure Basket & Methodology";
+        const lbl = $("btn-toggle-port-builder")?.querySelector("span");
+        if (lbl) {
+          lbl.textContent = state.portfolioBuilderExpanded
+            ? "Hide Presets & Guide"
+            : "Presets & Method Guide";
+        }
       });
 
       $("btn-portfolio-pick-catalog-top")?.addEventListener("click", () => openCommandModal("portfolio"));
+
+      $("sel-port-mode")?.addEventListener("change", async (e) => {
+        state.portfolioMode = e.target.value;
+        renderCustomWeightInputs();
+        syncSummaryBar();
+        await runSolver();
+      });
+
+      $("sel-port-cadence")?.addEventListener("change", async (e) => {
+        state.portfolioCadence = e.target.value;
+        syncSummaryBar();
+        await runSolver();
+      });
+
+      $("sel-port-limit")?.addEventListener("change", async (e) => {
+        state.limit = Number(e.target.value) || 2520;
+        syncSummaryBar();
+        await runSolver();
+      });
       $("input-rebal-capital")?.addEventListener("input", () => {
         if (state.portfolioReport) renderRebalanceSheet(state.portfolioReport);
       });
@@ -1572,22 +1673,27 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       });
       $("btn-portfolio-pick-catalog").addEventListener("click", () => openCommandModal("portfolio"));
 
-      const handleManualAdd = () => {
-        const val = ($("input-portfolio-add")?.value || "").trim().toUpperCase();
+      const handleManualAddFrom = (inputId) => {
+        const el = $(inputId);
+        const val = (el?.value || "").trim().toUpperCase();
         if (!val) {
           showToast("Enter a ticker symbol first (e.g. NVDA, SPY, BTC-USD)", { tone: "warn" });
-          $("input-portfolio-add")?.focus();
+          el?.focus();
           return;
         }
-        $("input-portfolio-add").value = "";
+        if (el) el.value = "";
         const res = addSymbolToPortfolio(val);
         if (res.status === "duplicate") showToast(`${val} is already in the portfolio basket`, { tone: "info" });
         else if (res.status === "evicted") showToast(`Added ${val} to Portfolio Studio (replaced ${res.evicted})`, { tone: "success" });
         else if (res.status === "added") showToast(`Added ${val} to Portfolio Studio`, { tone: "success" });
       };
-      $("btn-portfolio-add-sym").addEventListener("click", handleManualAdd);
-      $("input-portfolio-add").addEventListener("keydown", (e) => {
-        if (e.key === "Enter") handleManualAdd();
+      $("btn-portfolio-add-sym")?.addEventListener("click", () => handleManualAddFrom("input-portfolio-add"));
+      $("input-portfolio-add")?.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") handleManualAddFrom("input-portfolio-add");
+      });
+      $("btn-portfolio-add-inline")?.addEventListener("click", () => handleManualAddFrom("input-portfolio-add-inline"));
+      $("input-portfolio-add-inline")?.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") handleManualAddFrom("input-portfolio-add-inline");
       });
 
       outlet.querySelectorAll("#portfolio-mode-cards .alloc-card").forEach((card) => {
