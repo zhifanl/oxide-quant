@@ -2,9 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   canAccessWheelLab,
+  fetchServerEntitlement,
+  getEffectiveMembership,
   getUserMembershipTier,
+  hasActiveTerminalAccess,
   hasPaidMembership,
+  hashMemberAccessCode,
+  normalizeServerEntitlement,
+  redeemMemberAccessCode,
 } from "../web/src/services/membership.js";
+
+const NOW = Date.parse("2026-12-30T12:00:00Z");
 
 test("membership entitlement gating blocks guests and requires explicit opt-in for Wheel Lab", () => {
   assert.equal(getUserMembershipTier(null), "guest");
@@ -25,4 +33,42 @@ test("membership entitlement gating blocks guests and requires explicit opt-in f
   const foundingUser = { id: "u3", app_metadata: { membership_tier: "founding" } };
   assert.equal(hasPaidMembership(foundingUser), true);
   assert.equal(canAccessWheelLab(foundingUser, true), true);
+});
+
+test("server-side entitlement takes precedence and enforces 14-day trial expiry & Wheel Lab paid gate", async () => {
+  const user = { id: "u4", app_metadata: { membership_tier: "guest" } };
+  const trialEnt = {
+    tier: "trial",
+    status: "trialing",
+    trial_expires_at: "2027-01-13T12:00:00Z",
+    invite_quota: 0,
+  };
+  const effTrial = getEffectiveMembership(user, trialEnt, NOW);
+  assert.equal(effTrial.tier, "trial");
+  assert.equal(effTrial.trialDaysLeft, 14);
+  assert.equal(hasActiveTerminalAccess(user, trialEnt, NOW), true);
+  // Trial users have terminal access, but Wheel Lab still requires paid member/founding
+  assert.equal(hasPaidMembership(user, trialEnt, NOW), false);
+  assert.equal(canAccessWheelLab(user, true, trialEnt, NOW), false);
+
+  const expiredEnt = {
+    tier: "trial",
+    status: "trialing",
+    trial_expires_at: "2026-12-20T00:00:00Z",
+  };
+  assert.equal(hasActiveTerminalAccess(user, expiredEnt, NOW), false);
+  assert.equal(normalizeServerEntitlement(expiredEnt, NOW).trialExpired, true);
+
+  const paidEnt = { tier: "member", status: "active", invite_quota: 2 };
+  assert.equal(hasPaidMembership(user, paidEnt, NOW), true);
+  assert.equal(canAccessWheelLab(user, true, paidEnt, NOW), true);
+
+  const revokedEnt = { tier: "member", status: "revoked" };
+  const spoofedMember = { id: "u5", app_metadata: { membership_tier: "member" } };
+  assert.equal(hasPaidMembership(spoofedMember, revokedEnt, NOW), false);
+
+  const h = await hashMemberAccessCode("OXQ-CLUB-2027");
+  assert.equal(h.length, 64);
+  assert.equal(await fetchServerEntitlement(null), null);
+  assert.equal((await redeemMemberAccessCode("OXQ-CLUB-2027", null)).error, "authentication_required");
 });

@@ -2,7 +2,10 @@ import {
   MEMBERSHIP_RULES,
   MEMBERSHIP_RULES_ZH,
   MEMBERSHIP_TIERS,
+  fetchServerEntitlement,
+  getEffectiveMembership,
   hasPaidMembership,
+  redeemMemberAccessCode,
 } from "../services/membership.js";
 import { notifyStore, state, subscribeStore } from "../store.js";
 import { t } from "../utils/i18n.js";
@@ -10,14 +13,106 @@ import { escapeHtml, showToast } from "../utils/format.js";
 
 const WHEEL_OPTIN_STORAGE_KEY = "oxide_wheel_lab_optin_v1";
 
+function formatEntitlementStatus(eff) {
+  if (eff.tier === "founding" && eff.active) {
+    return {
+      cls: "badge-pass",
+      label: t("FOUNDING MEMBER · LIFETIME", "创始会员 · 终身有效"),
+      detail: t(
+        `Full private terminal active with ${eff.inviteQuota} member invite codes available.`,
+        `已激活完整终端权限，当前包含 ${eff.inviteQuota} 个可分享邀请名额。`
+      ),
+    };
+  }
+  if ((eff.tier === "member" || eff.tier === "pro") && eff.active) {
+    return {
+      cls: "badge-pass",
+      label: t("ACTIVE MEMBER", "正式会员 · 有效"),
+      detail: t(
+        `Full private terminal active with ${eff.inviteQuota} member invite codes available.`,
+        `已激活完整终端权限，当前包含 ${eff.inviteQuota} 个可分享邀请名额。`
+      ),
+    };
+  }
+  if (eff.isTrial && eff.active) {
+    const expStr = eff.trialExpiresAt ? String(eff.trialExpiresAt).slice(0, 10) : "";
+    return {
+      cls: "badge-warn",
+      label: t(
+        `14-DAY TRIAL · ${eff.trialDaysLeft}D LEFT`,
+        `14 天试用中 · 剩余 ${eff.trialDaysLeft} 天`
+      ),
+      detail: t(
+        `Your private access-code trial is active${expStr ? ` through ${expStr}` : ""}. Upgrade before expiry to keep your desk and history.`,
+        `你的专属准入码试用期正在生效${expStr ? `（截止 ${expStr}）` : ""}。到期前升级会员可保留完整台账与终端权限。`
+      ),
+    };
+  }
+  if (eff.trialExpired || eff.status === "expired") {
+    return {
+      cls: "badge-fail",
+      label: t("TRIAL EXPIRED", "试用已到期"),
+      detail: t(
+        "Your 14-day trial window has ended. Redeem a new member access code or activate membership to continue.",
+        "你的 14 天试用窗口已结束。请输入新的正式会员准入码或开通会员以继续使用。"
+      ),
+    };
+  }
+  if (eff.status === "revoked") {
+    return {
+      cls: "badge-fail",
+      label: t("ACCESS REVOKED", "权限已停用"),
+      detail: t(
+        "This access code has been revoked. Contact the club organizer if you believe this is an error.",
+        "当前准入码已失效或被撤销；如有疑问请联系俱乐部管理员。"
+      ),
+    };
+  }
+  return {
+    cls: "",
+    label: t("GUEST · NO ACTIVE CODE", "访客 · 未激活准入码"),
+    detail: t(
+      "Sign in and redeem your per-member access code below to start your 14-day trial or activate membership.",
+      "登录后在下方输入你的专属准入码，即可开启 14 天试用期或激活正式会员。"
+    ),
+  };
+}
+
+function formatRedeemError(code) {
+  switch (code) {
+    case "authentication_required":
+      return t("Please sign in first before redeeming an access code.", "请先登录账号后再兑换专属准入码。");
+    case "code_revoked":
+      return t("This access code has been revoked.", "该准入码已被撤销。");
+    case "code_expired":
+      return t("This access code has expired.", "该准入码已过兑换有效期。");
+    case "code_exhausted":
+      return t("This access code has already been claimed.", "该准入码已被使用完。");
+    default:
+      return t("Invalid access code. Please check and try again.", "准入码无效，请核对后重试。");
+  }
+}
+
 export function createPageController({ navigateTo }) {
   let unsubStore = null;
 
   return {
     async mount(outlet) {
+      const refreshEntitlement = async () => {
+        if (!state.sb || !state.user) return;
+        const ent = await fetchServerEntitlement(state.sb);
+        if (ent) {
+          state.entitlement = ent;
+          notifyStore("entitlement");
+        }
+      };
+
       const render = () => {
-        const isPaid = hasPaidMembership(state.user);
+        const eff = getEffectiveMembership(state.user, state.entitlement);
+        const isPaid = hasPaidMembership(state.user, state.entitlement);
         const optedIn = Boolean(state.wheelLabOptedIn);
+        const statusInfo = formatEntitlementStatus(eff);
+
         outlet.innerHTML = `
           <section class="route-view active">
             <div class="section-hero">
@@ -27,11 +122,53 @@ export function createPageController({ navigateTo }) {
                 <p>${escapeHtml(
                   t(
                     "OxideQuant is a members-only quant club. Anyone can read the audit evidence; the terminal itself opens with a private access code and a membership.",
-                    "OxideQuant 为邀请制投研与量化俱乐部：审计证据全部公开可查，终端需凭邀请码与会员权限使用。"
+                    "OxideQuant 为邀请制投研与量化俱乐部：审计证据全部公开可查，终端需凭专属准入码与会员权限使用。"
                   )
                 )}</p>
               </div>
             </div>
+
+            <div class="surface-card">
+              <div class="card-header" style="flex-wrap:wrap;gap:8px;">
+                <div>
+                  <div class="route-breadcrumb">${escapeHtml(t("ACCOUNT ENTITLEMENT & ACCESS CODE", "账号权益与专属准入码"))}</div>
+                  <h2 class="card-title">${escapeHtml(t("Per-Member Access Code & 14-Day Trial Status", "专属准入码与 14 天试用状态"))}</h2>
+                  <span class="card-subtitle">${escapeHtml(statusInfo.detail)}</span>
+                </div>
+                <span class="badge ${statusInfo.cls}">${escapeHtml(statusInfo.label)}</span>
+              </div>
+              <div class="membership-tier-body" style="padding-top:12px;">
+                ${
+                  state.user
+                    ? `
+                      <form id="form-redeem-access-code" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                        <input
+                          type="text"
+                          id="input-member-access-code"
+                          class="text-input"
+                          placeholder="${escapeHtml(t("Enter per-member access code (e.g. OXQ-XXXX-XXXX)", "输入专属准入码（如 OXQ-XXXX-XXXX）"))}"
+                          maxlength="64"
+                          style="min-width:260px;flex:1;"
+                        />
+                        <button type="submit" class="btn-primary compact" id="btn-redeem-access-code">
+                          ${escapeHtml(t("Redeem Access Code", "兑换准入码"))}
+                        </button>
+                      </form>
+                    `
+                    : `
+                      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                        <span style="font-size:12.5px;color:var(--text-secondary);">
+                          ${escapeHtml(t("Sign in to bind a per-member access code and track your 14-day trial window across devices.", "登录后即可绑定专属准入码，并在网页与移动端同步 14 天试用与会员状态。"))}
+                        </span>
+                        <button type="button" class="btn-tonal xs" id="btn-membership-signin">
+                          ${escapeHtml(t("Sign In / Create Account", "前往登录 / 注册"))}
+                        </button>
+                      </div>
+                    `
+                }
+              </div>
+            </div>
+
             <div class="membership-tier-grid">
               ${MEMBERSHIP_TIERS.map(
                 (tier) => `
@@ -118,6 +255,41 @@ export function createPageController({ navigateTo }) {
           </section>`;
 
         outlet
+          .querySelector("#btn-membership-signin")
+          ?.addEventListener("click", () => navigateTo("auth"));
+
+        outlet
+          .querySelector("#form-redeem-access-code")
+          ?.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const inp = outlet.querySelector("#input-member-access-code");
+            const btn = outlet.querySelector("#btn-redeem-access-code");
+            const rawCode = String(inp?.value || "").trim();
+            if (!rawCode) {
+              showToast(t("Enter an access code first", "请先输入专属准入码"), { tone: "warn" });
+              return;
+            }
+            if (btn) btn.disabled = true;
+            try {
+              const res = await redeemMemberAccessCode(rawCode, state.sb);
+              if (res.ok) {
+                state.entitlement = res.entitlement;
+                notifyStore("entitlement");
+                if (inp) inp.value = "";
+                showToast(
+                  t("Access code activated — entitlement updated", "专属准入码已激活 — 会员权益已更新"),
+                  { tone: "success" }
+                );
+                render();
+              } else {
+                showToast(formatRedeemError(res.error), { tone: "warn" });
+              }
+            } finally {
+              if (btn) btn.disabled = false;
+            }
+          });
+
+        outlet
           .querySelector("#btn-membership-audit")
           ?.addEventListener("click", () => navigateTo("coach"));
 
@@ -144,8 +316,11 @@ export function createPageController({ navigateTo }) {
       };
 
       render();
+      refreshEntitlement();
       unsubStore = subscribeStore((topic) => {
-        if (topic === "lang" || topic === "auth" || topic === "wheel_optin") render();
+        if (topic === "lang" || topic === "auth" || topic === "wheel_optin" || topic === "entitlement") {
+          render();
+        }
       });
     },
     unmount() {

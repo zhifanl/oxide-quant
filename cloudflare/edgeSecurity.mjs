@@ -300,6 +300,7 @@ export async function verifyDeskAuth(request, env, fallbackDeskId) {
     return {
       ok: true,
       deskId: withEnvironmentNamespace(env, `user_${sub}`),
+      userId: sub,
       authenticated: true,
     };
   } catch (_) {
@@ -454,7 +455,13 @@ export function isPublicApiPath(path) {
 }
 
 export function resolveRateTier(path) {
-  if (path === "/api/invite/verify" || path === "/api/turnstile/verify") return "auth";
+  if (
+    path === "/api/invite/verify" ||
+    path === "/api/turnstile/verify" ||
+    path === "/api/entitlement/redeem"
+  ) {
+    return "auth";
+  }
   if (path.startsWith("/api/ai/")) return "ai";
   if (path.startsWith("/api/live/")) return "broker";
   if (

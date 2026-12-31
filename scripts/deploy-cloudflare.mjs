@@ -360,6 +360,7 @@ async function main() {
     "worker.mjs",
     "brokerDO.mjs",
     "edgeSecurity.mjs",
+    "entitlements.mjs",
     "geminiAi.mjs",
     "marketData.mjs",
     "secEdgar.mjs",

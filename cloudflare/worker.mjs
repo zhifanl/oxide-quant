@@ -38,6 +38,12 @@ import {
   isCryptoSymbol,
   loadEdgeMarketCandles,
 } from "./marketData.mjs";
+import {
+  fetchUserEntitlementViaSupabase,
+  hashAccessCode,
+  lookupPerMemberCodeViaSupabase,
+  redeemAccessCodeForUserViaSupabase,
+} from "./entitlements.mjs";
 import { getWasm } from "./wasmEngine.mjs";
 
 export { AutonomousBrokerDO };
@@ -352,8 +358,14 @@ export default {
           );
         }
         const body = await readBoundedJson(request);
-        const ok = await verifySubmittedInviteCode(body?.code, env);
-        if (!ok) {
+        const sharedOk = await verifySubmittedInviteCode(body?.code, env);
+        let perMember = null;
+        if (!sharedOk) {
+          const codeHash = await hashAccessCode(body?.code);
+          const lookup = await lookupPerMemberCodeViaSupabase(codeHash, env);
+          if (lookup.matched) perMember = lookup;
+        }
+        if (!sharedOk && !perMember) {
           recordInviteFailure(clientIp);
           return replyJson(
             { unlocked: false, error: "invalid_invite_code" },
@@ -362,13 +374,22 @@ export default {
           );
         }
         clearInviteFailures(clientIp);
-        const cookieVal = await createSignedInviteCookieValue(env);
+        const cookieTtl =
+          perMember && perMember.tier === "trial"
+            ? Math.min(INVITE_TTL_SEC, Math.max(86_400, perMember.trial_days * 86_400))
+            : INVITE_TTL_SEC;
+        const cookieVal = await createSignedInviteCookieValue(env, cookieTtl);
         const isHttps = url.protocol === "https:";
         const setCookie = `${INVITE_COOKIE_NAME}=${encodeURIComponent(
           cookieVal
-        )}; Path=/; Max-Age=${INVITE_TTL_SEC}; HttpOnly; SameSite=Lax${isHttps ? "; Secure" : ""}`;
+        )}; Path=/; Max-Age=${cookieTtl}; HttpOnly; SameSite=Lax${isHttps ? "; Secure" : ""}`;
         return replyJson(
-          { unlocked: true, invite_token: cookieVal },
+          {
+            unlocked: true,
+            invite_token: cookieVal,
+            access_tier: perMember ? perMember.tier : "shared",
+            trial_days: perMember && perMember.tier === "trial" ? perMember.trial_days : null,
+          },
           200,
           { "Cache-Control": "no-store", "Set-Cookie": setCookie, "X-Oxide-Colo": colo }
         );
@@ -397,6 +418,50 @@ export default {
             { "Cache-Control": "no-store", "X-Oxide-Colo": colo }
           );
         }
+      }
+
+      // 1d. Server-Side Per-Member Entitlement & 14-Day Trial Endpoints
+      if (path === "/api/entitlement" && request.method === "GET") {
+        const auth = await verifyDeskAuth(request, env, "");
+        if (!auth.ok || !auth.authenticated || !auth.userId) {
+          return replyJson({ authenticated: false, error: auth.error || "authentication_required" }, 401, {
+            "Cache-Control": "no-store",
+            "X-Oxide-Colo": colo,
+          });
+        }
+        const authHeader = request.headers.get("Authorization") || "";
+        const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+        const entitlement = await fetchUserEntitlementViaSupabase(auth.userId, bearer, env);
+        return replyJson(
+          { authenticated: true, user_id: auth.userId, ...entitlement },
+          200,
+          { "Cache-Control": "no-store", "X-Oxide-Colo": colo }
+        );
+      }
+
+      if (path === "/api/entitlement/redeem" && request.method === "POST") {
+        const auth = await verifyDeskAuth(request, env, "");
+        if (!auth.ok || !auth.authenticated || !auth.userId) {
+          return replyJson({ ok: false, error: auth.error || "authentication_required" }, 401, {
+            "Cache-Control": "no-store",
+            "X-Oxide-Colo": colo,
+          });
+        }
+        const body = await readBoundedJson(request);
+        const codeHash = await hashAccessCode(body?.code);
+        if (!codeHash) {
+          return replyJson({ ok: false, error: "invalid_code" }, 400, {
+            "Cache-Control": "no-store",
+            "X-Oxide-Colo": colo,
+          });
+        }
+        const authHeader = request.headers.get("Authorization") || "";
+        const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+        const res = await redeemAccessCodeForUserViaSupabase(codeHash, bearer, env);
+        return replyJson(res, res.ok ? 200 : 400, {
+          "Cache-Control": "no-store",
+          "X-Oxide-Colo": colo,
+        });
       }
 
       // 2. 2-Tier Cloudflare Edge Cache + Workers KV SEC 13F & Universe Endpoint

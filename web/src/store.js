@@ -259,6 +259,7 @@ export const state = {
   // Account Session & Cloud Persistence
   sb: null,
   user: null,
+  entitlement: null,
   authTabMode: "signin",
   authExternalProviders: null,
   otpSentToEmail: "",

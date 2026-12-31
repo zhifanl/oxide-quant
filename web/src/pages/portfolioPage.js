@@ -174,7 +174,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   let attrSortDir = "desc";
 
   function wheelUnlocked() {
-    return canAccessWheelLab(state.user, state.wheelLabOptedIn);
+    return canAccessWheelLab(state.user, state.wheelLabOptedIn, state.entitlement);
   }
 
   function activeTab() {
