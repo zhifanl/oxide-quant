@@ -9,7 +9,10 @@ import {
   fetchWatchlistQuotes,
   getInstrumentMeta,
 } from "../services/liveIntel.js";
+import { hasActiveTerminalAccess } from "../services/membership.js";
+import { buildMorningBrief, formatMorningBriefShareText } from "../services/morningBrief.js";
 import { notifyStore, saveJsonStorage, state, subscribeStore } from "../store.js";
+import { getLang } from "../utils/i18n.js";
 import { renderInstitutionIconHtml, renderTickerIconHtml } from "../utils/entityIcons.js";
 import {
   $,
@@ -119,6 +122,8 @@ export function createPageController({ navigateTo }) {
   let wlPollTimer = null;
   let wlPollStopped = false;
   let onVisChange = null;
+  let mbMode = "today";
+  let mbDetailsOpen = false;
   const prevWlPrices = new Map();
 
   function template() {
@@ -167,6 +172,9 @@ export function createPageController({ navigateTo }) {
             </div>
           </div>`;
         })()}
+
+        <!-- 0. Pre-Market Morning Brief (One-Screen Daily-Open Card) -->
+        <div class="surface-card" id="home-morning-brief-card" style="margin-bottom:14px;"></div>
 
         <!-- 1. Macro Benchmarks Strip -->
         <div class="macro-grid" id="home-macro-grid">
@@ -316,6 +324,132 @@ export function createPageController({ navigateTo }) {
         </div>
       </section>
     `;
+  }
+
+  function renderMorningBrief() {
+    const card = $("home-morning-brief-card");
+    if (!card) return;
+    const lang = getLang();
+    const isZh = lang === "zh";
+    const isMember = hasActiveTerminalAccess(state.user, state.entitlement);
+    const brief = buildMorningBrief({
+      marketPulse: state.marketPulse,
+      watchlistQuotes: state.watchlistQuotes,
+      watchlist: state.watchlist || [],
+      portfolioLots: state.portfolioLots || [],
+      syncedTrades: state.syncedTrades || [],
+      optionContracts: state.optionContracts || [],
+      marketStatus: state.marketStatus || state.marketPulse?.market_status || "",
+      isMember,
+      lang,
+      mode: mbMode,
+    });
+
+    const tempBadge = brief.temperature.score != null
+      ? `<span class="badge ${brief.temperature.regime === "cold" ? "badge-fail" : brief.temperature.regime === "warm" ? "badge-pass" : "badge-warn"} mono-val">${isZh ? "温度代理" : "Temp Proxy"} ${brief.temperature.score}/100 · ${escapeHtml(isZh ? brief.temperature.labelZh : brief.temperature.labelEn)}</span>`
+      : `<span class="badge mono-val">${escapeHtml(isZh ? brief.temperature.labelZh : brief.temperature.labelEn)}</span>`;
+
+    const moversHtml = brief.movers.length
+      ? brief.movers.slice(0, 4).map((m) => {
+          const cls = m.movePct >= 0 ? "positive" : "negative";
+          const volTone = m.volumeQuality.tier === "real_money" ? "badge-pass" : m.volumeQuality.tier === "thin_noise" ? "badge-fail" : "badge-warn";
+          return `<button type="button" class="saved-wl-row" style="width:100%;text-align:left;cursor:pointer;" data-mb-sym="${escapeHtml(m.symbol)}">
+            <span style="display:flex;align-items:center;gap:6px;"><strong class="mono-val">${escapeHtml(m.symbol)}</strong><span class="mono-val ${cls}" style="font-weight:600;">${fmtPct(m.movePct)}</span><span style="font-size:10px;color:var(--text-muted);">${escapeHtml(m.sessionTag)}</span></span>
+            <span class="badge ${volTone}" style="font-size:10px;">${escapeHtml(isZh ? m.volumeQuality.labelZh : m.volumeQuality.labelEn)}</span>
+          </button>`;
+        }).join("")
+      : `<div style="font-size:11.5px;color:var(--text-muted);">${isZh ? "添加自选标的以跟踪盘前异动与量能质量。" : "Pin watchlist tickers to track pre-market movers & volume quality."}</div>`;
+
+    const mh = brief.memberHoldings;
+    const memberHtml = mh.locked
+      ? `<div style="font-size:12px;color:var(--text-secondary);line-height:1.45;">${escapeHtml(isZh ? mh.summaryZh : mh.summaryEn)}</div>
+         <div style="margin-top:8px;"><button type="button" class="btn-tonal xs" id="btn-mb-unlock-member">${isZh ? "解锁会员持仓层" : "Unlock Member Layer"}</button></div>`
+      : `<div style="font-size:12px;color:var(--text-secondary);line-height:1.45;">${escapeHtml(isZh ? mh.summaryZh : mh.summaryEn)}</div>
+         <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
+           ${mh.earningsWatch.slice(0, 3).map((e) => `<span class="badge badge-warn mono-val">${escapeHtml(e.symbol)} ${escapeHtml(isZh ? e.labelZh : e.labelEn)}</span>`).join("")}
+           ${mh.exDivWatch.slice(0, 2).map((e) => `<span class="badge badge-pass mono-val">${escapeHtml(e.symbol)} ${escapeHtml(isZh ? e.labelZh : e.labelEn)}</span>`).join("")}
+           ${mh.urgentOptions.slice(0, 2).map((o) => `<span class="badge badge-fail mono-val">${escapeHtml(o.symbol)} ${escapeHtml(o.strategy.toUpperCase())} $${o.strike} (${o.dte}d)</span>`).join("")}
+           ${mh.itmShortOptions.slice(0, 2).map((o) => `<span class="badge badge-fail mono-val">${escapeHtml(o.symbol)} ITM ${escapeHtml(o.strategy.toUpperCase())}</span>`).join("")}
+         </div>`;
+
+    const calHtml = brief.calendar.length
+      ? brief.calendar.slice(0, 6).map((c) => `<span class="badge ${c.kind === "earnings" ? "badge-warn" : "badge-pass"} mono-val">${escapeHtml(c.symbol)} · ${escapeHtml(isZh ? c.labelZh : c.labelEn)} (${escapeHtml(c.date)})</span>`).join("")
+      : `<span style="font-size:11.5px;color:var(--text-muted);">${isZh ? "未来 7 日自选股暂无已公布财报或除息日。" : "No watchlist earnings or ex-div dates within 7 days."}</span>`;
+
+    card.innerHTML = `
+      <div class="card-header" style="align-items:flex-start;gap:10px;flex-wrap:wrap;">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h2 class="card-title" style="margin:0;">${isZh ? "盘前晨间简报" : "Pre-Market Morning Brief"}</h2>
+            <span class="pill-tag mono-val">${escapeHtml(isZh ? brief.sessionLabel.zh : brief.sessionLabel.en)}</span>
+            ${tempBadge}
+          </div>
+          <span class="card-subtitle">${escapeHtml(isZh ? brief.complianceNote.zh : brief.complianceNote.en)}</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <div class="seg-control compact">
+            <button type="button" class="seg-item ${mbMode === "today" ? "active" : ""}" id="btn-mb-mode-today">${isZh ? "今日" : "Today"}</button>
+            <button type="button" class="seg-item ${mbMode === "preview_tomorrow" ? "active" : ""}" id="btn-mb-mode-tomorrow">${isZh ? "预览明日" : "Preview Tomorrow"}</button>
+          </div>
+          <button type="button" class="btn-outline xs" id="btn-mb-copy-public">${isZh ? "复制公开版" : "Copy Public Brief"}</button>
+          <button type="button" class="btn-outline xs" id="btn-mb-toggle-details">${mbDetailsOpen ? (isZh ? "收起详情" : "Hide Details") : (isZh ? "展开详情" : "Details")}</button>
+        </div>
+      </div>
+      <div style="padding:0 15px 14px;display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;">
+        <div class="kpi-card" style="display:flex;flex-direction:column;gap:6px;">
+          <div class="kpi-label">${isZh ? "历史基准概率（非预测）" : "Empirical Base Rates (Not Forecasts)"}</div>
+          <div style="font-size:12px;line-height:1.45;"><strong>${escapeHtml(isZh ? brief.vixRegime.labelZh : brief.vixRegime.labelEn)}</strong>${brief.vixRegime.vix != null ? ` · <span class="mono-val">VIX ${brief.vixRegime.vix.toFixed(2)}</span>` : ""}</div>
+          <div style="font-size:11.5px;color:var(--text-secondary);line-height:1.45;">${escapeHtml(isZh ? brief.vixRegime.noteZh : brief.vixRegime.noteEn)}</div>
+          <div style="font-size:11.5px;color:var(--text-secondary);line-height:1.45;border-top:1px solid var(--border);padding-top:6px;">${escapeHtml(isZh ? brief.gapContext.labelZh : brief.gapContext.labelEn)}</div>
+        </div>
+        <div class="kpi-card" style="display:flex;flex-direction:column;gap:6px;">
+          <div class="kpi-label">${isZh ? "盘前/自选异动与量能质量" : "Pre-Market Movers & Volume Quality"}</div>
+          <div style="display:flex;flex-direction:column;gap:5px;">${moversHtml}</div>
+        </div>
+        <div class="kpi-card" style="display:flex;flex-direction:column;gap:6px;">
+          <div class="kpi-label">${isZh ? "会员持仓监控（财报 / 期权到期）" : "Member Holdings Watch (Earnings / Options)"}</div>
+          ${memberHtml}
+        </div>
+      </div>
+      <div id="home-mb-details" ${mbDetailsOpen ? "" : "hidden"} style="padding:0 15px 14px;border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
+        <div>
+          <div class="kpi-label" style="margin-bottom:5px;">${isZh ? `7日催化日历（锚定 ${brief.referenceIso}）` : `7-Day Watchlist Calendar (Anchored ${brief.referenceIso})`}</div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;">${calHtml}</div>
+        </div>
+        <div>
+          <div class="kpi-label" style="margin-bottom:4px;">${isZh ? "数据源说明与透明缺口" : "Data Sources & Honest Gaps"}</div>
+          <ul style="margin:0;padding-left:18px;font-size:11.5px;color:var(--text-secondary);line-height:1.45;">
+            ${brief.dataGaps.map((g) => `<li>${escapeHtml(isZh ? g.zh : g.en)}</li>`).join("")}
+          </ul>
+        </div>
+      </div>
+    `;
+
+    card.querySelector("#btn-mb-mode-today")?.addEventListener("click", () => {
+      mbMode = "today";
+      renderMorningBrief();
+    });
+    card.querySelector("#btn-mb-mode-tomorrow")?.addEventListener("click", () => {
+      mbMode = "preview_tomorrow";
+      renderMorningBrief();
+    });
+    card.querySelector("#btn-mb-toggle-details")?.addEventListener("click", () => {
+      mbDetailsOpen = !mbDetailsOpen;
+      renderMorningBrief();
+    });
+    card.querySelector("#btn-mb-copy-public")?.addEventListener("click", async () => {
+      const txt = formatMorningBriefShareText(brief, lang);
+      try {
+        if (navigator?.clipboard?.writeText) await navigator.clipboard.writeText(txt);
+        showToast(isZh ? "已复制公开版盘前简报（不含个人持仓）" : "Copied public Morning Brief (private holdings excluded)", { tone: "success" });
+      } catch (_) {
+        showToast(isZh ? "复制失败，请手动允许剪贴板权限" : "Clipboard copy failed", { tone: "warn" });
+      }
+    });
+    card.querySelector("#btn-mb-unlock-member")?.addEventListener("click", () => navigateTo("membership"));
+    card.querySelectorAll("[data-mb-sym]").forEach((btn) => {
+      btn.addEventListener("click", () => navigateTo("investor", { symbol: btn.dataset.mbSym }));
+    });
   }
 
   function renderPulse() {
@@ -790,6 +924,7 @@ export function createPageController({ navigateTo }) {
         );
       }
       await Promise.all(tasks);
+      renderMorningBrief();
       renderPulse();
       renderWatchlistAndCatalysts();
       render13fPulse();
@@ -946,6 +1081,7 @@ export function createPageController({ navigateTo }) {
 
       unsubStore = subscribeStore((topic) => {
         if (topic === "market_pulse") {
+          renderMorningBrief();
           renderPulse();
           syncHomeLivePill(state.marketStatus || state.marketPulse?.market_status, false);
           scheduleWatchlistTick();
@@ -954,8 +1090,11 @@ export function createPageController({ navigateTo }) {
           topic === "watchlist" ||
           topic === "watchlist_quotes" ||
           topic === "portfolio_lots" ||
-          topic === "portfolio_symbols"
+          topic === "portfolio_symbols" ||
+          topic === "lang" ||
+          topic === "auth"
         ) {
+          renderMorningBrief();
           renderWatchlistAndCatalysts();
           syncHomeLivePill(state.marketStatus, true);
         }
@@ -964,6 +1103,7 @@ export function createPageController({ navigateTo }) {
         }
       });
 
+      renderMorningBrief();
       renderPulse();
       renderWatchlistAndCatalysts();
       render13fPulse();

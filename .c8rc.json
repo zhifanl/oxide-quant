@@ -17,6 +17,7 @@
     "web/src/services/coachBrief.js",
     "web/src/services/liveTicker.js",
     "web/src/services/membership.js",
+    "web/src/services/morningBrief.js",
     "web/src/services/portfolioHealth.js",
     "web/src/services/roomTracker.js"
   ],
