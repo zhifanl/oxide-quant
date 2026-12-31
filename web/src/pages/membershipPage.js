@@ -27,6 +27,16 @@ function formatEntitlementStatus(eff) {
       ),
     };
   }
+  if (eff.status === "past_due") {
+    return {
+      cls: "badge-warn",
+      label: t("PAYMENT PAST DUE", "续费扣款失败"),
+      detail: t(
+        "Your latest subscription renewal failed. Open Manage Subscription below to update your payment method and keep uninterrupted access.",
+        "最近一次订阅续费扣款失败，请点击下方「管理订阅与发票」更新支付方式，以免中断会员权益。"
+      ),
+    };
+  }
   if ((eff.tier === "member" || eff.tier === "pro") && eff.active) {
     return {
       cls: "badge-pass",
@@ -107,6 +117,8 @@ function formatBillingError(code) {
       );
     case "already_founding_member":
       return t("You already hold a lifetime Founding Member seat.", "你已是终身创始会员，无需重复购买。");
+    case "already_active_member":
+      return t("You already have an active subscription. Use Manage Subscription to change plans or update billing.", "你已有生效中的订阅，请点击「管理订阅与发票」修改方案或更新支付方式。");
     case "founding_seats_sold_out":
       return t("All 50 Founding Member seats have been claimed.", "前 50 席创始会员名额已全部售罄。");
     case "no_billing_customer":
@@ -116,19 +128,35 @@ function formatBillingError(code) {
   }
 }
 
+function isSafeHttpsRedirect(urlStr) {
+  try {
+    const parsed = new URL(String(urlStr || ""));
+    return parsed.protocol === "https:";
+  } catch (_) {
+    return false;
+  }
+}
+
 export function createPageController({ navigateTo }) {
   let unsubStore = null;
   let billingStatus = null;
+  let pollTimers = [];
+
+  const clearPollTimers = () => {
+    for (const id of pollTimers) clearTimeout(id);
+    pollTimers = [];
+  };
 
   return {
     async mount(outlet) {
       const refreshEntitlement = async () => {
-        if (!state.sb || !state.user) return;
+        if (!state.sb || !state.user) return false;
         const ent = await fetchServerEntitlement(state.sb);
         if (ent) {
           state.entitlement = ent;
           notifyStore("entitlement");
         }
+        return hasPaidMembership(state.user, state.entitlement);
       };
 
       const refreshBillingStatus = async () => {
@@ -150,11 +178,11 @@ export function createPageController({ navigateTo }) {
           if (eff.tier === "founding" && eff.active) {
             return `<div class="kpi-sub" style="margin-top:10px;">${escapeHtml(t("Included in your Founding seat", "已包含在你的终身创始会员中"))}</div>`;
           }
-          if (eff.tier === "member" && eff.active) {
+          if ((eff.tier === "member" && eff.active) || eff.status === "past_due") {
             return `
               <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
-                <button type="button" class="btn-outline compact" id="btn-manage-billing">
-                  ${escapeHtml(t("Manage Subscription & Invoices", "管理订阅与发票"))}
+                <button type="button" class="${eff.status === "past_due" ? "btn-primary" : "btn-outline"} compact" id="btn-manage-billing">
+                  ${escapeHtml(eff.status === "past_due" ? t("Update Payment Method", "更新支付方式") : t("Manage Subscription & Invoices", "管理订阅与发票"))}
                 </button>
               </div>
             `;
@@ -366,7 +394,7 @@ export function createPageController({ navigateTo }) {
             btn.disabled = true;
             try {
               const res = await startStripeCheckout(plan, state.sb);
-              if (res.ok && res.checkout_url) {
+              if (res.ok && isSafeHttpsRedirect(res.checkout_url)) {
                 window.location.assign(res.checkout_url);
               } else {
                 showToast(formatBillingError(res.error), { tone: "warn" });
@@ -382,7 +410,7 @@ export function createPageController({ navigateTo }) {
           btn.disabled = true;
           try {
             const res = await openStripeBillingPortal(state.sb);
-            if (res.ok && res.portal_url) {
+            if (res.ok && isSafeHttpsRedirect(res.portal_url)) {
               window.location.assign(res.portal_url);
             } else {
               showToast(formatBillingError(res.error), { tone: "warn" });
@@ -449,11 +477,13 @@ export function createPageController({ navigateTo }) {
         });
       };
 
-      // Handle Stripe Checkout return query flags cleanly
+      // Handle Stripe Checkout return query flags cleanly & strip sticky URL params
+      let shouldPollEntitlement = false;
       try {
-        const params = new URLSearchParams(window.location.search || "");
-        const ck = params.get("checkout");
+        const urlObj = new URL(window.location.href);
+        const ck = urlObj.searchParams.get("checkout");
         if (ck === "success") {
+          shouldPollEntitlement = true;
           showToast(
             t(
               "Payment received — syncing your membership entitlement...",
@@ -466,11 +496,28 @@ export function createPageController({ navigateTo }) {
             tone: "info",
           });
         }
+        if (ck) {
+          urlObj.searchParams.delete("checkout");
+          urlObj.searchParams.delete("plan");
+          window.history.replaceState(null, "", `${urlObj.pathname}${urlObj.search}${urlObj.hash}`);
+        }
       } catch (_) {}
 
       render();
-      refreshEntitlement();
+      const immediatePaid = await refreshEntitlement();
       refreshBillingStatus();
+      if (shouldPollEntitlement && !immediatePaid) {
+        for (const delayMs of [2000, 4500, 8000]) {
+          const tid = setTimeout(async () => {
+            const paid = await refreshEntitlement();
+            if (paid) {
+              clearPollTimers();
+              refreshBillingStatus();
+            }
+          }, delayMs);
+          pollTimers.push(tid);
+        }
+      }
       unsubStore = subscribeStore((topic) => {
         if (topic === "lang" || topic === "auth" || topic === "wheel_optin" || topic === "entitlement") {
           render();
@@ -478,6 +525,7 @@ export function createPageController({ navigateTo }) {
       });
     },
     unmount() {
+      clearPollTimers();
       if (unsubStore) unsubStore();
       unsubStore = null;
     },

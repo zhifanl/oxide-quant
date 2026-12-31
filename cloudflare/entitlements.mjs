@@ -30,6 +30,7 @@ export function evaluateEntitlement(record, nowMs = Date.now()) {
     trial_expires_at: null,
     paid_expires_at: null,
     invite_quota: 0,
+    stripe_customer_id: null,
   };
   if (!record || typeof record !== "object") return base;
 
@@ -38,6 +39,7 @@ export function evaluateEntitlement(record, nowMs = Date.now()) {
   const inviteQuota = Math.max(0, Number(record.invite_quota || 0) || 0);
   const trialExpiresAt = record.trial_expires_at ? String(record.trial_expires_at) : null;
   const paidExpiresAt = record.paid_expires_at ? String(record.paid_expires_at) : null;
+  const stripeCustomerId = record.stripe_customer_id ? String(record.stripe_customer_id).trim() : null;
 
   if (rawStatus === "revoked") {
     return {
@@ -45,6 +47,7 @@ export function evaluateEntitlement(record, nowMs = Date.now()) {
       status: "revoked",
       trial_expires_at: trialExpiresAt,
       paid_expires_at: paidExpiresAt,
+      stripe_customer_id: stripeCustomerId,
     };
   }
 
@@ -58,6 +61,23 @@ export function evaluateEntitlement(record, nowMs = Date.now()) {
       invite_quota: inviteQuota,
       trial_expires_at: trialExpiresAt,
       paid_expires_at: null,
+      stripe_customer_id: stripeCustomerId,
+    };
+  }
+
+  if ((rawTier === "member" || rawTier === "pro") && rawStatus === "past_due") {
+    const paidExpMs = paidExpiresAt ? Date.parse(paidExpiresAt) : NaN;
+    const withinGrace = Number.isFinite(paidExpMs) && paidExpMs > nowMs;
+    return {
+      ...base,
+      tier: rawTier,
+      status: "past_due",
+      active: withinGrace,
+      is_paid: withinGrace,
+      invite_quota: withinGrace ? inviteQuota : 0,
+      trial_expires_at: trialExpiresAt,
+      paid_expires_at: paidExpiresAt,
+      stripe_customer_id: stripeCustomerId,
     };
   }
 
@@ -72,6 +92,7 @@ export function evaluateEntitlement(record, nowMs = Date.now()) {
         is_paid: false,
         paid_expires_at: paidExpiresAt,
         trial_expires_at: trialExpiresAt,
+        stripe_customer_id: stripeCustomerId,
       };
     }
     return {
@@ -83,6 +104,7 @@ export function evaluateEntitlement(record, nowMs = Date.now()) {
       invite_quota: inviteQuota,
       trial_expires_at: trialExpiresAt,
       paid_expires_at: paidExpiresAt,
+      stripe_customer_id: stripeCustomerId,
     };
   }
 
@@ -98,6 +120,7 @@ export function evaluateEntitlement(record, nowMs = Date.now()) {
         trial_expired: true,
         trial_days_left: 0,
         trial_expires_at: trialExpiresAt,
+        stripe_customer_id: stripeCustomerId,
       };
     }
     const daysLeft = Math.max(1, Math.ceil((expMs - nowMs) / 86_400_000));
@@ -112,6 +135,7 @@ export function evaluateEntitlement(record, nowMs = Date.now()) {
       trial_days_left: daysLeft,
       trial_expires_at: trialExpiresAt,
       invite_quota: inviteQuota,
+      stripe_customer_id: stripeCustomerId,
     };
   }
 
@@ -121,6 +145,7 @@ export function evaluateEntitlement(record, nowMs = Date.now()) {
     trial_expired: rawStatus === "expired",
     trial_expires_at: trialExpiresAt,
     paid_expires_at: paidExpiresAt,
+    stripe_customer_id: stripeCustomerId,
   };
 }
 
@@ -209,7 +234,7 @@ export async function fetchUserEntitlementViaSupabase(
   try {
     const url = `${baseUrl}/rest/v1/user_entitlements?user_id=eq.${encodeURIComponent(
       userId
-    )}&select=user_id,tier,status,trial_started_at,trial_expires_at,paid_expires_at,invite_quota&limit=1`;
+    )}&select=user_id,tier,status,trial_started_at,trial_expires_at,paid_expires_at,invite_quota,stripe_customer_id&limit=1`;
     const resp = await fetchImpl(url, {
       method: "GET",
       headers: {

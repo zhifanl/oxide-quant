@@ -1849,7 +1849,43 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         }
       }
 
+      function syncWheelSubtabVisibility() {
+        const subtabs = $("port-subtabs");
+        const existingBtn = subtabs?.querySelector('.subtab-btn[data-ptab="wheel"]');
+        const existingPane = outlet.querySelector('[data-ptab-pane="wheel"]');
+        const unlocked = wheelUnlocked();
+        if (unlocked && !existingBtn && subtabs) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "subtab-btn";
+          btn.dataset.ptab = "wheel";
+          btn.textContent = "Wheel Income & Risk-Reward";
+          btn.addEventListener("click", () => switchSubtab("wheel"));
+          subtabs.appendChild(btn);
+          if (!existingPane) {
+            const pane = document.createElement("div");
+            pane.dataset.ptabPane = "wheel";
+            pane.style.display = "none";
+            pane.style.flexDirection = "column";
+            pane.style.gap = "14px";
+            pane.innerHTML = renderWheelLabShell();
+            outlet.querySelector(".route-view")?.appendChild(pane);
+            wheelCtrl = bindWheelLabEvents();
+          }
+        } else if (!unlocked && (existingBtn || existingPane)) {
+          existingBtn?.remove();
+          existingPane?.remove();
+          wheelCtrl = null;
+          if (state.portfolioActiveSubtab === "wheel") {
+            switchSubtab("health");
+          }
+        }
+      }
+
       unsubStore = subscribeStore(async (topic) => {
+        if (topic === "entitlement" || topic === "wheel_optin" || topic === "auth") {
+          syncWheelSubtabVisibility();
+        }
         if (topic === "portfolio_symbols") {
           renderPresets();
           renderBasketTags();

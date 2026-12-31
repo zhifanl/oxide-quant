@@ -212,10 +212,17 @@ export async function createStripeCheckoutSession({
     return { ok: false, status: 503, error: "billing_not_configured" };
   }
 
-  // Prevent duplicate founding purchase & enforce 50-seat cap before opening Checkout
+  // Prevent duplicate founding purchase, block double subscriptions, & enforce 50-seat cap
   const currentEnt = await fetchUserEntitlementViaSupabase(userId, userJwt, env, fetchImpl);
   if (currentEnt.tier === "founding" && currentEnt.active) {
     return { ok: false, status: 409, error: "already_founding_member" };
+  }
+  if (
+    planSpec.mode === "subscription" &&
+    (currentEnt.tier === "member" || currentEnt.tier === "pro") &&
+    (currentEnt.active || currentEnt.status === "past_due")
+  ) {
+    return { ok: false, status: 409, error: "already_active_member" };
   }
   if (planSpec.id === "founding") {
     const seats = await fetchFoundingSeatStats(env, fetchImpl);
@@ -231,6 +238,7 @@ export async function createStripeCheckoutSession({
   )}#membership`;
   const cancelUrl = `${origin}${basePath}/?checkout=cancelled#membership`;
 
+  const existingCustomerId = String(currentEnt.stripe_customer_id || "").trim();
   const form = new URLSearchParams();
   form.set("mode", planSpec.mode);
   form.set("line_items[0][price]", priceId);
@@ -242,17 +250,24 @@ export async function createStripeCheckoutSession({
   form.set("metadata[user_id]", userId);
   form.set("metadata[plan_id]", planSpec.id);
   form.set("metadata[tier]", planSpec.tier);
-  if (userEmail) {
+  if (existingCustomerId) {
+    // Reuse existing Stripe Customer to prevent duplicate billing profiles
+    form.set("customer", existingCustomerId);
+  } else if (userEmail) {
     form.set("customer_email", String(userEmail).trim());
   }
   if (planSpec.mode === "subscription") {
     form.set("subscription_data[metadata][user_id]", userId);
     form.set("subscription_data[metadata][plan_id]", planSpec.id);
   } else {
-    form.set("customer_creation", "always");
+    if (!existingCustomerId) {
+      form.set("customer_creation", "always");
+    }
     form.set("payment_intent_data[metadata][user_id]", userId);
     form.set("payment_intent_data[metadata][plan_id]", planSpec.id);
   }
+
+  const idempotencyKey = `checkout_${userId}_${planSpec.id}_${Math.floor(Date.now() / 30_000)}`;
 
   try {
     const resp = await fetchImpl(`${STRIPE_API_BASE}/checkout/sessions`, {
@@ -260,6 +275,7 @@ export async function createStripeCheckoutSession({
       headers: {
         Authorization: `Bearer ${cfg.secretKey}`,
         "Content-Type": "application/x-www-form-urlencoded",
+        "Idempotency-Key": idempotencyKey,
       },
       body: form.toString(),
       signal: AbortSignal.timeout(10_000),
@@ -415,6 +431,22 @@ export function translateStripeEventToAction(event) {
     };
   }
 
+  if (type === "invoice.payment_failed") {
+    const subId = obj.subscription ? String(obj.subscription) : null;
+    if (!subId) return { action: "ignore", reason: "non_subscription_invoice" };
+    const linePeriodEnd = obj.lines?.data?.[0]?.period?.end;
+    const subMeta = obj.subscription_details?.metadata || obj.metadata || {};
+    return {
+      action: "mark_past_due",
+      user_id: validUuidOrNull(subMeta.user_id),
+      plan_id: subMeta.plan_id ? String(subMeta.plan_id) : null,
+      customer_id: obj.customer ? String(obj.customer) : null,
+      subscription_id: subId,
+      payment_intent_id: obj.payment_intent ? String(obj.payment_intent) : null,
+      period_end: isoFromUnixSec(linePeriodEnd),
+    };
+  }
+
   if (type === "customer.subscription.updated") {
     const status = String(obj.status || "").toLowerCase();
     const subId = obj.id ? String(obj.id) : null;
@@ -424,6 +456,17 @@ export function translateStripeEventToAction(event) {
     if (status === "active" || status === "trialing") {
       return {
         action: "renew_member",
+        user_id: validUuidOrNull(meta.user_id),
+        plan_id: meta.plan_id ? String(meta.plan_id) : null,
+        customer_id: obj.customer ? String(obj.customer) : null,
+        subscription_id: subId,
+        payment_intent_id: null,
+        period_end: periodEnd,
+      };
+    }
+    if (status === "past_due") {
+      return {
+        action: "mark_past_due",
         user_id: validUuidOrNull(meta.user_id),
         plan_id: meta.plan_id ? String(meta.plan_id) : null,
         customer_id: obj.customer ? String(obj.customer) : null,

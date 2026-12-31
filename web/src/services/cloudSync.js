@@ -501,6 +501,11 @@ export function initSupabaseClient(onNavigate) {
   state.sb.auth.onAuthStateChange(async (event, session) => {
     const prevUserId = state.user?.id || null;
     state.user = session?.user || null;
+    if (!state.user || state.user.id !== prevUserId) {
+      // Never retain a prior user's entitlement in memory across sign-out or account switches
+      state.entitlement = null;
+      notifyStore("entitlement");
+    }
     if (state.user) {
       state.pendingSignup = null;
       if (!state.displayName) {
@@ -552,6 +557,7 @@ export async function syncFromSupabaseCloud({ silent = false } = {}) {
       journalRes,
       valsRes,
       syncedTradesRes,
+      entRes,
     ] = await Promise.all([
       state.sb.from("user_preferences").select("*").maybeSingle(),
       state.sb.from("user_watchlists").select("*").order("created_at", { ascending: false }),
@@ -571,7 +577,17 @@ export async function syncFromSupabaseCloud({ silent = false } = {}) {
         .select("*")
         .order("executed_at", { ascending: false })
         .limit(2000),
+      state.sb
+        .from("user_entitlements")
+        .select("user_id,tier,status,trial_started_at,trial_expires_at,paid_expires_at,invite_quota")
+        .eq("user_id", state.user.id)
+        .maybeSingle(),
     ]);
+
+    if (entRes && !entRes.error) {
+      state.entitlement = entRes.data || null;
+      notifyStore("entitlement");
+    }
 
     if (prefRes.data) {
       const p = prefRes.data;
@@ -1405,8 +1421,10 @@ export async function signOutCloud(scope = "local") {
     if (error) showToast(`Sign out error: ${error.message}`);
   }
   state.user = null;
+  state.entitlement = null;
   state.liveSnapshot = null;
   renderAuthHeaderBadge();
+  notifyStore("entitlement");
   notifyStore("auth");
   showToast(
     scope === "global"
