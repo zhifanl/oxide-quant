@@ -1,17 +1,28 @@
 /**
- * Pre-Market Morning Brief — empirical base rates, volume-quality filtering,
- * transparent market temperature proxy, member-only holdings watch, and
+ * Pre-Market Morning Brief — empirical base rates, general-basket movers with
+ * volume-quality filtering, transparent market temperature proxy, and
  * tomorrow-preview builder.
  *
  * Pure, deterministic, zero-DOM, bilingual (EN/zh).
  * Statistics with explicit n & period — never predictions or buy/sell/hold advice.
  */
 
-import {
-  computeOptionExpiryAndWheel,
-  daysBetweenIso,
-  deriveHealthPositions,
-} from "./portfolioHealth.js";
+import { daysBetweenIso } from "./portfolioHealth.js";
+
+export const GENERAL_MARKET_BASKET = [
+  "SPY",
+  "QQQ",
+  "NVDA",
+  "AAPL",
+  "MSFT",
+  "AMZN",
+  "META",
+  "GOOGL",
+  "TSLA",
+  "AMD",
+  "AVGO",
+  "JPM",
+];
 
 export const GAP_BASE_RATES = {
   period: "1994-2025",
@@ -271,12 +282,10 @@ export function computeMarketTemperatureProxy(marketPulse) {
     };
   }
 
-  // Weighted composite proxy (higher = hotter / more risk-on, lower = cooler / fear)
   let weightedSum = 0;
   let totalWeight = 0;
 
   if (vix != null) {
-    // VIX 12 -> 85, VIX 20 -> 55, VIX 30 -> 20, VIX 40 -> 5
     const vixScore = Math.max(0, Math.min(100, 100 - (vix - 10) * 3.1));
     weightedSum += vixScore * 0.45;
     totalWeight += 0.45;
@@ -286,7 +295,6 @@ export function computeMarketTemperatureProxy(marketPulse) {
     totalWeight += 0.4;
   }
   if (spread != null) {
-    // -100 bps -> 20, 0 bps -> 50, +100 bps -> 80
     const spreadScore = Math.max(10, Math.min(90, 50 + spread * 0.3));
     weightedSum += spreadScore * 0.15;
     totalWeight += 0.15;
@@ -326,23 +334,25 @@ export function computeMarketTemperatureProxy(marketPulse) {
 }
 
 /**
- * Extract top watchlist movers with extended-hours preference and volume quality tags.
+ * Extract top movers strictly from the general market basket (never personal holdings/trades)
+ * with extended-hours preference and volume quality tags.
  */
-export function extractPreMarketMovers(watchlistQuotes, watchlist = [], limit = 5) {
-  const syms = new Set();
-  for (const s of watchlist || []) {
-    const clean = String(s || "").trim().toUpperCase();
-    if (clean) syms.add(clean);
-  }
-  if (watchlistQuotes && typeof watchlistQuotes.keys === "function") {
-    for (const k of watchlistQuotes.keys()) syms.add(String(k).toUpperCase());
-  } else if (watchlistQuotes && typeof watchlistQuotes === "object") {
-    for (const k of Object.keys(watchlistQuotes)) syms.add(String(k).toUpperCase());
-  }
+export function extractPreMarketMovers(
+  quotesMap,
+  basketSymbols = GENERAL_MARKET_BASKET,
+  limit = 5
+) {
+  const syms = Array.from(
+    new Set(
+      (basketSymbols || GENERAL_MARKET_BASKET)
+        .map((s) => String(s || "").trim().toUpperCase())
+        .filter(Boolean)
+    )
+  );
 
   const rows = [];
   for (const sym of syms) {
-    const q = getQuoteFromMap(watchlistQuotes, sym);
+    const q = getQuoteFromMap(quotesMap, sym);
     if (!q) continue;
     const hasExt =
       q.extended_change_pct != null && Number.isFinite(Number(q.extended_change_pct));
@@ -373,25 +383,22 @@ export function extractPreMarketMovers(watchlistQuotes, watchlist = [], limit = 
 }
 
 /**
- * Build real calendar events (earnings & ex-dividend) anchored to referenceIso.
+ * Build real calendar events (earnings & ex-dividend) across the general market basket
+ * anchored to referenceIso.
  */
 export function buildCalendarEvents({
-  watchlistQuotes,
-  watchlist = [],
-  holdingSymbols = [],
+  quotesMap,
+  symbols = GENERAL_MARKET_BASKET,
   referenceIso,
   horizonDays = 7,
 } = {}) {
   const syms = Array.from(
-    new Set([
-      ...(watchlist || []).map((s) => String(s || "").toUpperCase()),
-      ...(holdingSymbols || []).map((s) => String(s || "").toUpperCase()),
-    ])
+    new Set((symbols || GENERAL_MARKET_BASKET).map((s) => String(s || "").toUpperCase()))
   ).filter(Boolean);
 
   const events = [];
   for (const sym of syms) {
-    const q = getQuoteFromMap(watchlistQuotes, sym);
+    const q = getQuoteFromMap(quotesMap, sym);
     if (!q) continue;
     if (q.next_earnings_date) {
       const d = daysBetweenIso(referenceIso, q.next_earnings_date);
@@ -428,113 +435,13 @@ export function buildCalendarEvents({
 }
 
 /**
- * Member-only holdings layer: earnings, ex-div, urgent option expiries, and ITM assignment watch.
- */
-export function buildMemberHoldingsBrief({
-  lots = [],
-  syncedTrades = [],
-  contracts = [],
-  quotesMap = null,
-  referenceIso = new Date().toISOString().slice(0, 10),
-  isMember = false,
-} = {}) {
-  if (!isMember) {
-    return {
-      locked: true,
-      positionCount: 0,
-      openOptionCount: 0,
-      earningsWatch: [],
-      exDivWatch: [],
-      urgentOptions: [],
-      itmShortOptions: [],
-      summaryEn: "Member-only layer: sign in with active membership to overlay your holdings' earnings, option expiries, and ITM assignment watch.",
-      summaryZh: "会员专属层：激活会员后自动叠加您持仓的财报日、期权到期与实值行权风险提醒。",
-    };
-  }
-
-  const derived = deriveHealthPositions({ lots, syncedTrades, quotesMap });
-  const holdingSymbols = derived.positions.map((p) => p.symbol);
-  const options = computeOptionExpiryAndWheel(contracts, quotesMap, {
-    todayIso: referenceIso,
-    expiryUrgentDays: 7,
-  });
-
-  const holdingEvents = buildCalendarEvents({
-    watchlistQuotes: quotesMap,
-    watchlist: [],
-    holdingSymbols,
-    referenceIso,
-    horizonDays: 7,
-  });
-
-  const earningsWatch = holdingEvents.filter((e) => e.kind === "earnings");
-  const exDivWatch = holdingEvents.filter((e) => e.kind === "ex_div");
-  const urgentOptions = options.openPositions.filter(
-    (o) => o.urgency === "urgent" || o.urgency === "expired_unsettled"
-  );
-  const itmShortOptions = options.openPositions.filter(
-    (o) => (o.strategy === "csp" || o.strategy === "cc") && o.moneyness === "ITM"
-  );
-
-  const alertCount =
-    earningsWatch.length + exDivWatch.length + urgentOptions.length + itmShortOptions.length;
-
-  let summaryEn = "";
-  let summaryZh = "";
-  if (derived.positions.length === 0 && options.openCount === 0) {
-    summaryEn = "No holdings or open options logged yet. Add tax lots or option contracts in Portfolio Hub to activate daily holdings watch.";
-    summaryZh = "暂未录入持仓或未平仓期权。在投资组合中心录入持仓或期权后，此处将自动追踪每日事件。";
-  } else if (alertCount === 0) {
-    summaryEn = `${derived.positions.length} holdings & ${options.openCount} open options clear — no earnings, ex-div, urgent expiries (<=7d), or ITM short assignments on ${referenceIso}.`;
-    summaryZh = `共监控 ${derived.positions.length} 个持仓与 ${options.openCount} 笔未平仓期权 — ${referenceIso} 暂无财报、除息、7日内到期或实值行权预警。`;
-  } else {
-    const partsEn = [];
-    const partsZh = [];
-    if (earningsWatch.length) {
-      partsEn.push(`${earningsWatch.length} earnings`);
-      partsZh.push(`${earningsWatch.length} 项财报`);
-    }
-    if (exDivWatch.length) {
-      partsEn.push(`${exDivWatch.length} ex-div`);
-      partsZh.push(`${exDivWatch.length} 项除息`);
-    }
-    if (urgentOptions.length) {
-      partsEn.push(`${urgentOptions.length} option expiry <=7d`);
-      partsZh.push(`${urgentOptions.length} 笔期权 7 日内到期`);
-    }
-    if (itmShortOptions.length) {
-      partsEn.push(`${itmShortOptions.length} ITM short assignment watch`);
-      partsZh.push(`${itmShortOptions.length} 笔卖方期权处于实值 ITM`);
-    }
-    summaryEn = `Holdings watch (${derived.positions.length} positions): ${partsEn.join(" · ")}.`;
-    summaryZh = `持仓监控（${derived.positions.length} 标的）：${partsZh.join(" · ")}。`;
-  }
-
-  return {
-    locked: false,
-    positionCount: derived.positions.length,
-    openOptionCount: options.openCount,
-    earningsWatch,
-    exDivWatch,
-    urgentOptions,
-    itmShortOptions,
-    summaryEn,
-    summaryZh,
-  };
-}
-
-/**
- * Build the complete Pre-Market Morning Brief payload.
+ * Build the complete Pre-Market Morning Brief payload from general market data only.
  */
 export function buildMorningBrief({
   marketPulse = null,
-  watchlistQuotes = null,
-  watchlist = [],
-  portfolioLots = [],
-  syncedTrades = [],
-  optionContracts = [],
+  quotesMap = null,
+  basketSymbols = GENERAL_MARKET_BASKET,
   marketStatus = "",
-  isMember = false,
   lang = "en",
   mode = "today",
   todayIso = new Date().toISOString().slice(0, 10),
@@ -565,23 +472,13 @@ export function buildMorningBrief({
   const vixRegime = classifyVixRegime(vixBench?.last);
   const gapContext = classifyGapBaseRate(spxBench?.change_pct);
   const temperature = computeMarketTemperatureProxy(marketPulse);
-  const movers = extractPreMarketMovers(watchlistQuotes, watchlist, 5);
+  const movers = extractPreMarketMovers(quotesMap, basketSymbols, 5);
 
-  const publicCalendar = buildCalendarEvents({
-    watchlistQuotes,
-    watchlist,
-    holdingSymbols: [],
+  const calendar = buildCalendarEvents({
+    quotesMap,
+    symbols: basketSymbols,
     referenceIso,
     horizonDays: 7,
-  });
-
-  const memberHoldings = buildMemberHoldingsBrief({
-    lots: portfolioLots,
-    syncedTrades,
-    contracts: optionContracts,
-    quotesMap: watchlistQuotes,
-    referenceIso,
-    isMember,
   });
 
   const st = String(marketStatus || marketPulse?.market_status || "").toUpperCase();
@@ -606,8 +503,8 @@ export function buildMorningBrief({
       zh: "市场温度为实时代理值（VIX + 板块宽度 + 10Y-2Y 利差）；Put/Call、高收益利差与 NAAIM 待接入。",
     },
     {
-      en: "Calendar covers tracked watchlist earnings & ex-dividend dates; live U.S. macro release & Fed speaker API feed is not yet connected.",
-      zh: "日历覆盖自选股真实财报与除息日；美国宏观经济数据与美联储官员日程 API 尚未接入。",
+      en: "Movers & calendar track the general flagship U.S. equity basket (SPY, QQQ, NVDA, AAPL, MSFT, AMZN, META, GOOGL, TSLA, AMD, AVGO, JPM); live macro release & Fed speaker API feed is not yet connected.",
+      zh: "异动与日历追踪通用美股旗舰篮子（SPY、QQQ、NVDA、AAPL、MSFT、AMZN、META、GOOGL、TSLA、AMD、AVGO、JPM）；美国宏观数据与美联储官员日程 API 尚未接入。",
     },
   ];
 
@@ -616,7 +513,7 @@ export function buildMorningBrief({
     zh: "仅为历史统计与实盘数据汇总，不构成走势预测或任何买卖持有建议。",
   };
 
-  const brief = {
+  return {
     mode: normalizedMode,
     lang: lang === "zh" ? "zh" : "en",
     todayIso,
@@ -628,18 +525,14 @@ export function buildMorningBrief({
     gapContext,
     temperature,
     movers,
-    calendar: publicCalendar,
-    memberHoldings,
+    calendar,
     dataGaps,
     complianceNote,
   };
-
-  return brief;
 }
 
 /**
  * Format a clean, public-safe plain-text brief for Xiaohongshu / X sharing.
- * Strictly excludes member-only holdings and private portfolio data.
  */
 export function formatMorningBriefShareText(brief, lang = brief?.lang || "en") {
   const isZh = lang === "zh";
@@ -694,7 +587,7 @@ export function formatMorningBriefShareText(brief, lang = brief?.lang || "en") {
         return `${m.symbol} ${sign}${m.movePct.toFixed(2)}% [${qTag}]`;
       })
       .join(" | ");
-    lines.push(isZh ? `盘前异动: ${topMovers}` : `Watchlist Movers: ${topMovers}`);
+    lines.push(isZh ? `热门篮子异动: ${topMovers}` : `Market Basket Movers: ${topMovers}`);
   }
 
   if (brief.calendar?.length) {

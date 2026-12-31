@@ -2,9 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   GAP_BASE_RATES,
+  GENERAL_MARKET_BASKET,
   VIX_REGIME_BASE_RATES,
   buildCalendarEvents,
-  buildMemberHoldingsBrief,
   buildMorningBrief,
   classifyGapBaseRate,
   classifyPreMarketVolumeQuality,
@@ -63,10 +63,10 @@ function makeQuotesMap() {
       },
     ],
     [
-      "SMCI",
+      "TSLA",
       {
-        name: "Super Micro",
-        last: 40.0,
+        name: "Tesla Inc",
+        last: 250.0,
         change_pct: 3.1,
         volume: 15_000,
       },
@@ -81,21 +81,31 @@ function makeQuotesMap() {
         next_earnings_date: "2026-06-18",
       },
     ],
+    [
+      "USER_PRIVATE_TICKER",
+      {
+        name: "Private Holding",
+        last: 10.0,
+        change_pct: 19.5,
+        volume: 5_000_000,
+        next_earnings_date: "2026-06-15",
+      },
+    ],
   ]);
 }
 
 test("nextTradingDayIso handles weekdays and skips weekends (Fri/Sat/Sun -> Mon)", () => {
-  assert.equal(nextTradingDayIso("2026-06-15"), "2026-06-16"); // Mon -> Tue
-  assert.equal(nextTradingDayIso("2026-06-19"), "2026-06-22"); // Fri -> Mon
-  assert.equal(nextTradingDayIso("2026-06-20"), "2026-06-22"); // Sat -> Mon
-  assert.equal(nextTradingDayIso("2026-06-21"), "2026-06-22"); // Sun -> Mon
+  assert.equal(nextTradingDayIso("2026-06-15"), "2026-06-16");
+  assert.equal(nextTradingDayIso("2026-06-19"), "2026-06-22");
+  assert.equal(nextTradingDayIso("2026-06-20"), "2026-06-22");
+  assert.equal(nextTradingDayIso("2026-06-21"), "2026-06-22");
 });
 
 test("classifyPreMarketVolumeQuality distinguishes real money, moderate, thin book, and unreported", () => {
   assert.equal(classifyPreMarketVolumeQuality({ volume: 600_000, last: 20 }).tier, "real_money");
-  assert.equal(classifyPreMarketVolumeQuality({ volume: 80_000, extended_last: 400 }).tier, "real_money"); // $32M
+  assert.equal(classifyPreMarketVolumeQuality({ volume: 80_000, extended_last: 400 }).tier, "real_money");
   assert.equal(classifyPreMarketVolumeQuality({ volume: 120_000, last: 20 }).tier, "moderate");
-  assert.equal(classifyPreMarketVolumeQuality({ volume: 20_000, last: 300 }).tier, "moderate"); // $6M
+  assert.equal(classifyPreMarketVolumeQuality({ volume: 20_000, last: 300 }).tier, "moderate");
   assert.equal(classifyPreMarketVolumeQuality({ volume: 5_000, last: 20 }).tier, "thin_noise");
   assert.equal(classifyPreMarketVolumeQuality({ volume: 0, last: 20 }).tier, "unreported");
   assert.equal(classifyPreMarketVolumeQuality({}).tier, "unreported");
@@ -171,89 +181,28 @@ test("computeMarketTemperatureProxy computes transparent score and discloses mis
   assert.equal(cool.regime, "cool");
 });
 
-test("extractPreMarketMovers prefers extended_change_pct and attaches volume quality", () => {
-  const movers = extractPreMarketMovers(makeQuotesMap(), ["NVDA", "AAPL", "SMCI", "MSFT"], 4);
+test("extractPreMarketMovers draws strictly from general basket and ignores private/non-basket tickers", () => {
+  assert.ok(GENERAL_MARKET_BASKET.includes("NVDA"));
+  const movers = extractPreMarketMovers(makeQuotesMap(), GENERAL_MARKET_BASKET, 5);
   assert.equal(movers.length, 4);
-  assert.equal(movers[0].symbol, "SMCI"); // 3.1%
+  assert.ok(!movers.some((m) => m.symbol === "USER_PRIVATE_TICKER"));
+  assert.equal(movers[0].symbol, "TSLA"); // 3.1%
   assert.equal(movers[0].volumeQuality.tier, "thin_noise");
   assert.equal(movers[1].symbol, "NVDA"); // +2.45% Pre
   assert.equal(movers[1].isExtended, true);
   assert.equal(movers[1].volumeQuality.tier, "real_money");
 
-  // Also works with plain object map
   const objMovers = extractPreMarketMovers({ SPY: { last: 500, change_pct: 0.9, volume: 900_000 } }, ["SPY"], 2);
   assert.equal(objMovers.length, 1);
   assert.equal(objMovers[0].volumeQuality.tier, "real_money");
 });
 
-test("buildMemberHoldingsBrief gates guests and surfaces member earnings, expiries, and ITM shorts", () => {
+test("buildMorningBrief supports today vs preview_tomorrow and excludes private tickers", () => {
   const quotes = makeQuotesMap();
-  const lots = [
-    { symbol: "NVDA", shares: 50, cost_basis_per_share: 120, trade_date: "2025-01-10", side: "buy" },
-    { symbol: "AAPL", shares: 100, cost_basis_per_share: 200, trade_date: "2025-02-10", side: "buy" },
-  ];
-  const contracts = [
-    { symbol: "NVDA", strategy: "csp", strike: 150, expiry: "2026-06-19", contracts: 1, premium_per_share: 2.5, status: "open" },
-    { symbol: "AAPL", strategy: "cc", strike: 250, expiry: "2026-07-17", contracts: 1, premium_per_share: 1.8, status: "open" },
-  ];
-
-  const guest = buildMemberHoldingsBrief({
-    lots,
-    contracts,
-    quotesMap: quotes,
-    referenceIso: "2026-06-15",
-    isMember: false,
-  });
-  assert.equal(guest.locked, true);
-  assert.equal(guest.earningsWatch.length, 0);
-  assert.equal(guest.urgentOptions.length, 0);
-
-  const member = buildMemberHoldingsBrief({
-    lots,
-    contracts,
-    quotesMap: quotes,
-    referenceIso: "2026-06-15",
-    isMember: true,
-  });
-  assert.equal(member.locked, false);
-  assert.equal(member.positionCount, 2);
-  assert.equal(member.earningsWatch.length, 1);
-  assert.equal(member.earningsWatch[0].symbol, "NVDA");
-  assert.equal(member.exDivWatch.length, 1);
-  assert.equal(member.urgentOptions.length, 1); // 4 DTE
-  assert.equal(member.itmShortOptions.length, 1); // CSP 150 vs spot 142.5
-
-  const emptyMember = buildMemberHoldingsBrief({
-    lots: [],
-    contracts: [],
-    quotesMap: quotes,
-    referenceIso: "2026-06-15",
-    isMember: true,
-  });
-  assert.match(emptyMember.summaryEn, /No holdings or open options/);
-
-  const clearMember = buildMemberHoldingsBrief({
-    lots: [{ symbol: "SMCI", shares: 10, cost_basis_per_share: 35, trade_date: "2025-01-10", side: "buy" }],
-    contracts: [],
-    quotesMap: quotes,
-    referenceIso: "2026-06-15",
-    isMember: true,
-  });
-  assert.match(clearMember.summaryEn, /clear/);
-});
-
-test("buildMorningBrief supports today vs preview_tomorrow and formatMorningBriefShareText excludes member holdings", () => {
-  const quotes = makeQuotesMap();
-  const lots = [
-    { symbol: "SECRET_HOLDING_XYZ", shares: 100, cost_basis_per_share: 50, trade_date: "2025-01-10", side: "buy" },
-  ];
 
   const todayBrief = buildMorningBrief({
     marketPulse: SAMPLE_PULSE,
-    watchlistQuotes: quotes,
-    watchlist: ["NVDA", "AAPL", "SMCI", "MSFT"],
-    portfolioLots: lots,
-    isMember: true,
+    quotesMap: quotes,
     lang: "en",
     mode: "today",
     todayIso: "2026-06-15",
@@ -262,13 +211,12 @@ test("buildMorningBrief supports today vs preview_tomorrow and formatMorningBrie
   assert.equal(todayBrief.referenceIso, "2026-06-15");
   assert.equal(todayBrief.calendar[0].symbol, "NVDA");
   assert.equal(todayBrief.calendar[0].daysAway, 0);
+  assert.ok(!todayBrief.calendar.some((c) => c.symbol === "USER_PRIVATE_TICKER"));
+  assert.equal("memberHoldings" in todayBrief, false);
 
   const tomorrowBrief = buildMorningBrief({
     marketPulse: SAMPLE_PULSE,
-    watchlistQuotes: quotes,
-    watchlist: ["NVDA", "AAPL", "SMCI", "MSFT"],
-    portfolioLots: lots,
-    isMember: true,
+    quotesMap: quotes,
     lang: "zh",
     mode: "preview_tomorrow",
     todayIso: "2026-06-15",
@@ -282,23 +230,22 @@ test("buildMorningBrief supports today vs preview_tomorrow and formatMorningBrie
   const shareEn = formatMorningBriefShareText(todayBrief, "en");
   const shareZh = formatMorningBriefShareText(tomorrowBrief, "zh");
 
-  // Must cite n & period, never leak private holdings, never contain Unicode emojis or buy/sell calls
   assert.match(shareEn, /n=8,530/);
   assert.match(shareEn, /1994-2025/);
-  assert.ok(!shareEn.includes("SECRET_HOLDING_XYZ"));
-  assert.ok(!shareZh.includes("SECRET_HOLDING_XYZ"));
+  assert.ok(!shareEn.includes("USER_PRIVATE_TICKER"));
+  assert.ok(!shareZh.includes("USER_PRIVATE_TICKER"));
   assert.match(shareZh, /明日预览/);
   assert.match(shareZh, /不构成走势预测/);
   assert.ok(!/\p{Extended_Pictographic}/u.test(shareEn));
   assert.ok(!/\p{Extended_Pictographic}/u.test(shareZh));
 });
 
-test("buildCalendarEvents filters by horizonDays cleanly", () => {
+test("buildCalendarEvents filters general basket by horizonDays cleanly", () => {
   const events = buildCalendarEvents({
-    watchlistQuotes: makeQuotesMap(),
-    watchlist: ["NVDA", "AAPL", "MSFT"],
+    quotesMap: makeQuotesMap(),
+    symbols: GENERAL_MARKET_BASKET,
     referenceIso: "2026-06-15",
     horizonDays: 2,
   });
-  assert.equal(events.length, 2); // NVDA 0d, AAPL 1d (MSFT 3d excluded)
+  assert.equal(events.length, 2); // NVDA 0d, AAPL 1d (MSFT 3d & USER_PRIVATE_TICKER excluded)
 });
