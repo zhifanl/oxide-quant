@@ -2,10 +2,13 @@ import {
   MEMBERSHIP_RULES,
   MEMBERSHIP_RULES_ZH,
   MEMBERSHIP_TIERS,
+  fetchBillingStatus,
   fetchServerEntitlement,
   getEffectiveMembership,
   hasPaidMembership,
+  openStripeBillingPortal,
   redeemMemberAccessCode,
+  startStripeCheckout,
 } from "../services/membership.js";
 import { notifyStore, state, subscribeStore } from "../store.js";
 import { t } from "../utils/i18n.js";
@@ -93,8 +96,29 @@ function formatRedeemError(code) {
   }
 }
 
+function formatBillingError(code) {
+  switch (code) {
+    case "authentication_required":
+      return t("Please sign in first to open secure checkout.", "请先登录账号后再进入安全结账页。");
+    case "billing_not_configured":
+      return t(
+        "Online checkout is being finalized. Redeem an access code above or check back shortly.",
+        "在线结账通道正在完成配置，请先使用上方专属准入码或稍后再试。"
+      );
+    case "already_founding_member":
+      return t("You already hold a lifetime Founding Member seat.", "你已是终身创始会员，无需重复购买。");
+    case "founding_seats_sold_out":
+      return t("All 50 Founding Member seats have been claimed.", "前 50 席创始会员名额已全部售罄。");
+    case "no_billing_customer":
+      return t("No active Stripe billing profile found for this account.", "当前账号暂无可管理的在线订阅账单。");
+    default:
+      return t("Unable to open checkout right now. Please try again.", "暂时无法打开结账页面，请稍后重试。");
+  }
+}
+
 export function createPageController({ navigateTo }) {
   let unsubStore = null;
+  let billingStatus = null;
 
   return {
     async mount(outlet) {
@@ -105,6 +129,78 @@ export function createPageController({ navigateTo }) {
           state.entitlement = ent;
           notifyStore("entitlement");
         }
+      };
+
+      const refreshBillingStatus = async () => {
+        const st = await fetchBillingStatus();
+        if (st) {
+          billingStatus = st;
+          render();
+        }
+      };
+
+      const renderTierCta = (tier, eff) => {
+        const enabled = Boolean(billingStatus?.checkout_enabled);
+        const plans = new Set(billingStatus?.available_plans || []);
+        const seats = billingStatus?.founding_seats || { claimed: 0, limit: 50, remaining: 50 };
+
+        if (tier.id === "guest") return "";
+
+        if (tier.id === "member") {
+          if (eff.tier === "founding" && eff.active) {
+            return `<div class="kpi-sub" style="margin-top:10px;">${escapeHtml(t("Included in your Founding seat", "已包含在你的终身创始会员中"))}</div>`;
+          }
+          if (eff.tier === "member" && eff.active) {
+            return `
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+                <button type="button" class="btn-outline compact" id="btn-manage-billing">
+                  ${escapeHtml(t("Manage Subscription & Invoices", "管理订阅与发票"))}
+                </button>
+              </div>
+            `;
+          }
+          const annualReady = enabled && plans.has("member_annual");
+          const monthlyReady = enabled && plans.has("member_monthly");
+          return `
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+              <button type="button" class="btn-primary compact" data-checkout-plan="member_annual" ${annualReady ? "" : "disabled"}>
+                ${escapeHtml(annualReady ? t("Subscribe Annual (US$180/yr)", "开通年付会员（US$180/年）") : t("Checkout Opening Soon", "在线结账即将开放"))}
+              </button>
+              ${
+                monthlyReady
+                  ? `<button type="button" class="btn-outline compact" data-checkout-plan="member_monthly">${escapeHtml(t("Monthly (US$19/mo)", "月付（US$19/月）"))}</button>`
+                  : ""
+              }
+            </div>
+          `;
+        }
+
+        if (tier.id === "founding") {
+          const soldOut = seats.remaining <= 0;
+          const foundingReady = enabled && plans.has("founding") && !soldOut;
+          const seatLine = t(
+            `${seats.remaining} of ${seats.limit} Founding seats remaining`,
+            `创始会员剩余 ${seats.remaining} / ${seats.limit} 席`
+          );
+          if (eff.tier === "founding" && eff.active) {
+            return `<div class="kpi-sub" style="margin-top:10px;">${escapeHtml(t("Active Lifetime Founding Seat", "已拥有终身创始席位"))}</div>`;
+          }
+          return `
+            <div class="kpi-sub" style="margin-top:10px;">${escapeHtml(seatLine)}</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+              <button type="button" class="btn-primary compact" data-checkout-plan="founding" ${foundingReady ? "" : "disabled"}>
+                ${escapeHtml(
+                  soldOut
+                    ? t("Founding Cohort Sold Out", "创始席位已满")
+                    : foundingReady
+                    ? t("Claim Founding Seat (US$299)", "锁定创始席位（US$299 买断）")
+                    : t("Checkout Opening Soon", "在线结账即将开放")
+                )}
+              </button>
+            </div>
+          `;
+        }
+        return "";
       };
 
       const render = () => {
@@ -183,6 +279,7 @@ export function createPageController({ navigateTo }) {
                     <ul class="membership-feature-list">
                       ${t(tier.features, tier.featuresZh).map((f) => `<li>${escapeHtml(f)}</li>`).join("")}
                     </ul>
+                    ${renderTierCta(tier, eff)}
                   </div>
                 </div>`
               ).join("")}
@@ -258,6 +355,43 @@ export function createPageController({ navigateTo }) {
           .querySelector("#btn-membership-signin")
           ?.addEventListener("click", () => navigateTo("auth"));
 
+        outlet.querySelectorAll("[data-checkout-plan]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            if (!state.user) {
+              showToast(formatBillingError("authentication_required"), { tone: "warn" });
+              navigateTo("auth");
+              return;
+            }
+            const plan = btn.dataset.checkoutPlan;
+            btn.disabled = true;
+            try {
+              const res = await startStripeCheckout(plan, state.sb);
+              if (res.ok && res.checkout_url) {
+                window.location.assign(res.checkout_url);
+              } else {
+                showToast(formatBillingError(res.error), { tone: "warn" });
+              }
+            } finally {
+              btn.disabled = false;
+            }
+          });
+        });
+
+        outlet.querySelector("#btn-manage-billing")?.addEventListener("click", async (e) => {
+          const btn = e.currentTarget;
+          btn.disabled = true;
+          try {
+            const res = await openStripeBillingPortal(state.sb);
+            if (res.ok && res.portal_url) {
+              window.location.assign(res.portal_url);
+            } else {
+              showToast(formatBillingError(res.error), { tone: "warn" });
+            }
+          } finally {
+            btn.disabled = false;
+          }
+        });
+
         outlet
           .querySelector("#form-redeem-access-code")
           ?.addEventListener("submit", async (e) => {
@@ -315,8 +449,28 @@ export function createPageController({ navigateTo }) {
         });
       };
 
+      // Handle Stripe Checkout return query flags cleanly
+      try {
+        const params = new URLSearchParams(window.location.search || "");
+        const ck = params.get("checkout");
+        if (ck === "success") {
+          showToast(
+            t(
+              "Payment received — syncing your membership entitlement...",
+              "支付已完成 — 正在同步你的会员权益..."
+            ),
+            { tone: "success" }
+          );
+        } else if (ck === "cancelled") {
+          showToast(t("Checkout cancelled — no charge was made.", "已取消结账，未产生任何扣款。"), {
+            tone: "info",
+          });
+        }
+      } catch (_) {}
+
       render();
       refreshEntitlement();
+      refreshBillingStatus();
       unsubStore = subscribeStore((topic) => {
         if (topic === "lang" || topic === "auth" || topic === "wheel_optin" || topic === "entitlement") {
           render();

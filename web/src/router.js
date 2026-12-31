@@ -2,7 +2,7 @@ import { APP_BASE, notifyStore, state } from "./store.js";
 import { $ } from "./utils/format.js";
 import { applyLanguageToSubtree } from "./utils/i18n.js";
 
-const ASSET_VER = "?v=6.12.0";
+const ASSET_VER = "?v=6.13.0";
 
 const QUANT_ROUTES = new Set(["terminal", "research", "broker", "audit"]);
 
@@ -306,6 +306,7 @@ export async function navigateTo(rawRoute, options = {}) {
     applyLanguageToSubtree(outlet);
     window.scrollTo({ top: 0, behavior: "instant" });
   } catch (err) {
+    console.error(`[router] Failed to load route "${route}":`, err);
     if (gen !== navGeneration) return;
     activeController = null;
     activeRouteKey = null;

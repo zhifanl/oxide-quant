@@ -2,6 +2,7 @@
 // Server entitlements (`user_entitlements` table / `/api/entitlement`) always take
 // precedence over client state; never gate paid features on untrusted client flags alone.
 // All prices USD.
+import { ASSET_PREFIX, CLOUDFLARE_EDGE_API_BASE, edgeFetch, state } from "../store.js";
 
 export const PAID_MEMBERSHIP_TIERS = new Set(["member", "founding", "pro"]);
 export const DEFAULT_TRIAL_DAYS = 14;
@@ -213,6 +214,77 @@ export async function redeemMemberAccessCode(rawCode, sb) {
     return { ok: true, entitlement: data };
   } catch (_) {
     return { ok: false, error: "redeem_network_error" };
+  }
+}
+
+function billingApiUrl(path) {
+  const clean = String(path || "").replace(/^\/+/, "");
+  if (state.runtimeMode === "server") return `${ASSET_PREFIX}${clean}`;
+  return `${CLOUDFLARE_EDGE_API_BASE}/${clean}`;
+}
+
+export async function fetchBillingStatus(fetchImpl = edgeFetch) {
+  try {
+    const resp = await fetchImpl(billingApiUrl("api/billing/status"), {
+      method: "GET",
+    });
+    if (!resp.ok) return null;
+    return await resp.json();
+  } catch (_) {
+    return null;
+  }
+}
+
+export async function startStripeCheckout(plan, sb, fetchImpl = edgeFetch) {
+  if (!sb) return { ok: false, error: "authentication_required" };
+  try {
+    const { data: sessionData } = await sb.auth.getSession();
+    const session = sessionData?.session;
+    if (!session?.access_token) {
+      return { ok: false, error: "authentication_required" };
+    }
+    const resp = await fetchImpl(billingApiUrl("api/billing/checkout"), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify({
+        plan,
+        email: session.user?.email || "",
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data?.checkout_url) {
+      return { ok: false, error: String(data?.error || "checkout_failed") };
+    }
+    return { ok: true, checkout_url: data.checkout_url, session_id: data.session_id };
+  } catch (_) {
+    return { ok: false, error: "checkout_network_error" };
+  }
+}
+
+export async function openStripeBillingPortal(sb, fetchImpl = edgeFetch) {
+  if (!sb) return { ok: false, error: "authentication_required" };
+  try {
+    const { data: sessionData } = await sb.auth.getSession();
+    const token = sessionData?.session?.access_token;
+    if (!token) return { ok: false, error: "authentication_required" };
+    const resp = await fetchImpl(billingApiUrl("api/billing/portal"), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({}),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data?.portal_url) {
+      return { ok: false, error: String(data?.error || "portal_failed") };
+    }
+    return { ok: true, portal_url: data.portal_url };
+  } catch (_) {
+    return { ok: false, error: "portal_network_error" };
   }
 }
 

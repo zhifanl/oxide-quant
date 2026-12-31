@@ -15,6 +15,7 @@ import {
   isInviteCookieValid,
   isPublicApiPath,
   readBoundedJson,
+  readBoundedText,
   recordInviteFailure,
   sanitizeDeskId,
   verifyDeskAuth,
@@ -44,6 +45,13 @@ import {
   lookupPerMemberCodeViaSupabase,
   redeemAccessCodeForUserViaSupabase,
 } from "./entitlements.mjs";
+import {
+  createStripeBillingPortalSession,
+  createStripeCheckoutSession,
+  fetchFoundingSeatStats,
+  processStripeWebhookEvent,
+  resolveBillingConfig,
+} from "./stripeBilling.mjs";
 import { getWasm } from "./wasmEngine.mjs";
 
 export { AutonomousBrokerDO };
@@ -300,7 +308,7 @@ export default {
           {
             status: "ok",
             engine: "cloudflare-edge-rust-wasm",
-            version: "6.12.0",
+            version: "6.13.0",
             edge_colo: colo,
             turnstile_sitekey: tsEnabled ? env.TURNSTILE_SITEKEY : null,
             capabilities: {
@@ -407,6 +415,32 @@ export default {
         );
       }
 
+      // 1b-ii. Public Stripe Billing Status & Raw-Body HMAC Webhook (verified via Stripe-Signature)
+      if (path === "/api/billing/status" && request.method === "GET") {
+        const cfg = resolveBillingConfig(env);
+        const foundingSeats = await fetchFoundingSeatStats(env);
+        return replyJson(
+          {
+            checkout_enabled: cfg.checkoutEnabled,
+            webhook_enabled: cfg.webhookEnabled,
+            available_plans: cfg.availablePlans,
+            founding_seats: foundingSeats,
+          },
+          200,
+          { "Cache-Control": "public, max-age=60", "X-Oxide-Colo": colo }
+        );
+      }
+
+      if (path === "/api/billing/webhook" && request.method === "POST") {
+        const rawBody = await readBoundedText(request, 512_000);
+        const sigHeader = request.headers.get("Stripe-Signature") || "";
+        const result = await processStripeWebhookEvent({ rawBody, sigHeader, env });
+        return replyJson(result, result.status, {
+          "Cache-Control": "no-store",
+          "X-Oxide-Colo": colo,
+        });
+      }
+
       // 1c. Membership gate: every non-public API requires a valid invite
       // cookie. The visual gate alone is not authorization.
       if (path.startsWith("/api/") && !isPublicApiPath(path)) {
@@ -459,6 +493,54 @@ export default {
         const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
         const res = await redeemAccessCodeForUserViaSupabase(codeHash, bearer, env);
         return replyJson(res, res.ok ? 200 : 400, {
+          "Cache-Control": "no-store",
+          "X-Oxide-Colo": colo,
+        });
+      }
+
+      // 1e. Authenticated Stripe Checkout & Customer Billing Portal
+      if (path === "/api/billing/checkout" && request.method === "POST") {
+        const auth = await verifyDeskAuth(request, env, "");
+        if (!auth.ok || !auth.authenticated || !auth.userId) {
+          return replyJson({ ok: false, error: auth.error || "authentication_required" }, 401, {
+            "Cache-Control": "no-store",
+            "X-Oxide-Colo": colo,
+          });
+        }
+        const body = await readBoundedJson(request);
+        const authHeader = request.headers.get("Authorization") || "";
+        const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+        const res = await createStripeCheckoutSession({
+          userId: auth.userId,
+          userEmail: String(body?.email || "").trim(),
+          userJwt: bearer,
+          plan: body?.plan,
+          request,
+          env,
+        });
+        return replyJson(res, res.status, {
+          "Cache-Control": "no-store",
+          "X-Oxide-Colo": colo,
+        });
+      }
+
+      if (path === "/api/billing/portal" && request.method === "POST") {
+        const auth = await verifyDeskAuth(request, env, "");
+        if (!auth.ok || !auth.authenticated || !auth.userId) {
+          return replyJson({ ok: false, error: auth.error || "authentication_required" }, 401, {
+            "Cache-Control": "no-store",
+            "X-Oxide-Colo": colo,
+          });
+        }
+        const authHeader = request.headers.get("Authorization") || "";
+        const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+        const res = await createStripeBillingPortalSession({
+          userId: auth.userId,
+          userJwt: bearer,
+          request,
+          env,
+        });
+        return replyJson(res, res.status, {
           "Cache-Control": "no-store",
           "X-Oxide-Colo": colo,
         });

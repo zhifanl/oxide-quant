@@ -361,6 +361,7 @@ async function main() {
     "brokerDO.mjs",
     "edgeSecurity.mjs",
     "entitlements.mjs",
+    "stripeBilling.mjs",
     "geminiAi.mjs",
     "marketData.mjs",
     "secEdgar.mjs",

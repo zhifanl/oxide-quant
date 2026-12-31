@@ -107,8 +107,8 @@ export function extractClientIp(request) {
   return first || "unknown";
 }
 
-export async function readBoundedJson(request, maxBytes = MAX_JSON_BODY_BYTES) {
-  if (!request?.body) return {};
+export async function readBoundedText(request, maxBytes = MAX_JSON_BODY_BYTES) {
+  if (!request?.body) return "";
   const reader = request.body.getReader();
   const chunks = [];
   let total = 0;
@@ -132,15 +132,21 @@ export async function readBoundedJson(request, maxBytes = MAX_JSON_BODY_BYTES) {
       reader.releaseLock();
     } catch (_) {}
   }
-  if (total === 0) return {};
+  if (total === 0) return "";
   const merged = new Uint8Array(total);
   let offset = 0;
   for (const ch of chunks) {
     merged.set(ch, offset);
     offset += ch.byteLength;
   }
+  return new TextDecoder().decode(merged);
+}
+
+export async function readBoundedJson(request, maxBytes = MAX_JSON_BODY_BYTES) {
+  const raw = await readBoundedText(request, maxBytes);
+  if (!raw) return {};
   try {
-    return JSON.parse(new TextDecoder().decode(merged));
+    return JSON.parse(raw);
   } catch (_) {
     throw new InvalidJsonError();
   }
@@ -448,6 +454,8 @@ const PUBLIC_API_PATHS = new Set([
   "/api/invite/verify",
   "/api/invite/lock",
   "/api/turnstile/verify",
+  "/api/billing/webhook",
+  "/api/billing/status",
 ]);
 
 export function isPublicApiPath(path) {
@@ -458,7 +466,9 @@ export function resolveRateTier(path) {
   if (
     path === "/api/invite/verify" ||
     path === "/api/turnstile/verify" ||
-    path === "/api/entitlement/redeem"
+    path === "/api/entitlement/redeem" ||
+    path === "/api/billing/checkout" ||
+    path === "/api/billing/portal"
   ) {
     return "auth";
   }
