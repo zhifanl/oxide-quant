@@ -7,10 +7,10 @@ export const EDGE_INVITE_TOKEN_KEY = "oxide_edge_invite_token_v1";
 const HAS_WINDOW = typeof window !== "undefined";
 const HAS_STORAGE = typeof localStorage !== "undefined";
 
-function safeGetStorage(key, fallback = null) {
+function safeGetStorage(storageName, fallback = null) {
   if (!HAS_STORAGE) return fallback;
   try {
-    const val = localStorage.getItem(key);
+    const val = localStorage.getItem(storageName);
     return val != null ? val : fallback;
   } catch (_) {
     return fallback;
@@ -33,7 +33,10 @@ export function setEdgeInviteToken(token) {
 }
 
 export function getEdgeAuthHeaders(url = "") {
-  const isEdgeCrossOrigin = String(url || "").startsWith(CLOUDFLARE_EDGE_API_BASE);
+  let isEdgeCrossOrigin = false;
+  try {
+    isEdgeCrossOrigin = new URL(String(url || "")).origin === CLOUDFLARE_EDGE_API_BASE;
+  } catch (_) {}
   if (!isEdgeCrossOrigin) return {};
   const tok = getEdgeInviteToken();
   return tok ? { "X-Oxide-Invite-Token": tok } : {};
@@ -115,10 +118,10 @@ export const ALLOC_LABELS = {
   strategy_overlay: "Strategy Sleeve Overlay",
 };
 
-export function loadJsonStorage(key, fallback) {
+export function loadJsonStorage(storageName, fallback) {
   if (!HAS_STORAGE) return fallback;
   try {
-    const raw = localStorage.getItem(key);
+    const raw = localStorage.getItem(storageName);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw);
     return parsed != null ? parsed : fallback;
@@ -127,18 +130,19 @@ export function loadJsonStorage(key, fallback) {
   }
 }
 
-export function saveJsonStorage(key, value) {
+export function saveJsonStorage(storageName, value) {
   if (!HAS_STORAGE) return;
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    localStorage.setItem(storageName, JSON.stringify(value));
   } catch (_) {}
 }
 
-// Purge legacy hardcoded v3 keys if present
+// Purge legacy hardcoded v3 keys and any legacy persisted API key if present
 if (HAS_STORAGE) {
   try {
     localStorage.removeItem("oxide_watchlist_v3");
     localStorage.removeItem("oxide_named_watchlists_v3");
+    localStorage.removeItem("oxide_td_api_key");
   } catch (_) {}
 }
 
@@ -290,7 +294,7 @@ export const state = {
   seed: null,
   customCandles: null,
   customSource: null,
-  twelveDataKey: safeGetStorage("oxide_td_api_key", ""),
+  twelveDataKey: "",
   strategyId: savedPrefs?.default_strategy || "regime_ensemble",
   params: {
     fast_ema_period: 20,

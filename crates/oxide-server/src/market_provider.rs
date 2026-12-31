@@ -566,7 +566,7 @@ async fn fetch_binance_vision_candles(
         _ => "1d",
     };
     let max_pages = limit.div_ceil(1000).clamp(1, 6);
-    let mut candles: Vec<Candle> = Vec::with_capacity(limit.min(6_000));
+    let mut candles: Vec<Candle> = Vec::new();
     let mut cursor_end_ms: Option<i64> = None;
 
     for _ in 0..max_pages {
@@ -678,9 +678,14 @@ async fn fetch_coinbase_candles(
             _ => 86_400,
         }
     };
-    let fetch_target = if is_4h { limit * 4 } else { limit };
+    let safe_limit = limit.min(12_000);
+    let fetch_target = if is_4h {
+        safe_limit * 4
+    } else {
+        safe_limit
+    };
     let now = Utc::now();
-    let mut all_rows: Vec<[f64; 6]> = Vec::with_capacity(fetch_target);
+    let mut all_rows: Vec<[f64; 6]> = Vec::new();
 
     let batches = fetch_target.div_ceil(300).clamp(1, 10);
     for b in 0..batches {
@@ -794,13 +799,17 @@ async fn fetch_twelve_data_candles(
         "4h" | "6h" => "4h",
         _ => "1day",
     };
-    let clean_sym = percent_encode_param(&normalize_cnbc_equity_symbol(symbol));
-    let safe_key = percent_encode_param(api_key.trim());
-    let url = format!(
-        "https://api.twelvedata.com/time_series?symbol={clean_sym}&interval={interval}&outputsize={limit}&apikey={safe_key}"
-    );
+    let clean_sym = normalize_cnbc_equity_symbol(symbol);
+    let outputsize = limit.clamp(1, 5_000).to_string();
+    let safe_key = api_key.trim();
     let resp = client
-        .get(&url)
+        .get("https://api.twelvedata.com/time_series")
+        .query(&[
+            ("symbol", clean_sym.as_str()),
+            ("interval", interval),
+            ("outputsize", outputsize.as_str()),
+            ("apikey", safe_key),
+        ])
         .timeout(StdDuration::from_secs(7))
         .send()
         .await

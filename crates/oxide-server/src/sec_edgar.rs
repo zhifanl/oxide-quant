@@ -1090,7 +1090,7 @@ async fn fetch_institution_13f_native(
         .sum();
 
     let cap_n = top_limit.clamp(10, 40);
-    let mut holdings = Vec::with_capacity(cap_n);
+    let mut holdings = Vec::new();
     for pos in all_positions.iter().take(cap_n) {
         let norm = normalize_company_name(&pos.issuer);
         let first_two = norm

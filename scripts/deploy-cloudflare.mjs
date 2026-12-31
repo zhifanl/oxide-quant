@@ -441,6 +441,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(err);
+  console.error(err instanceof Error ? err.message : "deploy_failed");
   process.exit(1);
 });

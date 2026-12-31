@@ -173,7 +173,7 @@ test("buildBroadEdgeUniverse and searchEdgeLiveSymbols build multi-asset univers
     if (url.includes("company_tickers_exchange.json")) {
       return new Response(JSON.stringify({ data: secRows }), { status: 200 });
     }
-    if (url.includes("binance.vision/api/v3/ticker/24hr")) {
+    if (new URL(url).hostname === "data-api.binance.vision" && new URL(url).pathname === "/api/v3/ticker/24hr") {
       if (cryptoMode !== "binance") return new Response("[]", { status: 200 });
       return new Response(
         JSON.stringify([
@@ -189,7 +189,7 @@ test("buildBroadEdgeUniverse and searchEdgeLiveSymbols build multi-asset univers
         { status: 200 }
       );
     }
-    if (url.includes("api.coinbase.com/api/v3/brokerage/market/products")) {
+    if (new URL(url).hostname === "api.coinbase.com" && new URL(url).pathname === "/api/v3/brokerage/market/products") {
       if (cryptoMode !== "coinbase") return new Response(JSON.stringify({ products: [] }), { status: 200 });
       return new Response(
         JSON.stringify({
@@ -216,7 +216,7 @@ test("buildBroadEdgeUniverse and searchEdgeLiveSymbols build multi-asset univers
         { status: 200 }
       );
     }
-    if (url.includes("symlookup.cnbc.com")) {
+    if (new URL(url).hostname === "symlookup.cnbc.com") {
       return new Response(
         JSON.stringify([
           { header: true },
@@ -229,7 +229,7 @@ test("buildBroadEdgeUniverse and searchEdgeLiveSymbols build multi-asset univers
         { status: 200 }
       );
     }
-    if (url.includes("quote.cnbc.com/quote-html-webservice/restQuote")) {
+    if (new URL(url).hostname === "quote.cnbc.com" && new URL(url).pathname.startsWith("/quote-html-webservice/restQuote")) {
       return new Response(
         JSON.stringify({
           FormattedQuoteResult: {
@@ -338,7 +338,7 @@ test("discoverEdge13fInstitutions covers superstar form.idx, numeric CIK lookup,
         { status: 200 }
       );
     }
-    if (url.includes("efts.sec.gov/LATEST/search-index")) {
+    if (new URL(url).hostname === "efts.sec.gov" && new URL(url).pathname === "/LATEST/search-index") {
       return new Response(
         JSON.stringify({
           hits: {
@@ -493,7 +493,7 @@ test("fetchEdgeInstitution13F computes QoQ diffs, skips same-quarter amendments,
     if (url.includes("/0001250004/infotable.xml")) {
       return new Response(priorXml, { status: 200 });
     }
-    if (url.includes("symlookup.cnbc.com")) {
+    if (new URL(url).hostname === "symlookup.cnbc.com") {
       return new Response(
         JSON.stringify([
           { header: true },
@@ -502,7 +502,7 @@ test("fetchEdgeInstitution13F computes QoQ diffs, skips same-quarter amendments,
         { status: 200 }
       );
     }
-    if (url.includes("quote.cnbc.com/quote-html-webservice/restQuote")) {
+    if (new URL(url).hostname === "quote.cnbc.com" && new URL(url).pathname.startsWith("/quote-html-webservice/restQuote")) {
       return new Response(
         JSON.stringify({
           FormattedQuoteResult: {

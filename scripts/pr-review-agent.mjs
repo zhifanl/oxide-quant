@@ -480,10 +480,9 @@ const mdLines = [
   "| :--- | :--- | :--- | :--- |",
   ...checks.map(
     (c) =>
-      `| **${c.passed ? "PASS" : "FAIL"}** | ${c.domain} | ${c.title} | ${c.detail.replace(
-        /\|/g,
-        "\\|"
-      )} |`
+      `| **${c.passed ? "PASS" : "FAIL"}** | ${c.domain} | ${c.title} | ${c.detail
+        .replace(/\\/g, "\\\\")
+        .replace(/\|/g, "\\|")} |`
   ),
   "",
   "_Governed by [`AGENTS.md`](./AGENTS.md) — executes deterministically at `$0.00` cost with zero paid API keys._",

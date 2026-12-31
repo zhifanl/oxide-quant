@@ -1314,14 +1314,20 @@ function isXmlBoundaryChar(ch: string): boolean {
   return ch === ">" || ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || ch === "/";
 }
 
+const XML_ENTITY_MAP: Record<string, string> = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&apos;": "'",
+  "&#39;": "'",
+};
+
 function decodeXmlEntities(str: string): string {
-  return String(str || "")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#39;/g, "'");
+  return String(str || "").replace(
+    /&(?:amp|lt|gt|quot|apos|#39);/g,
+    (m) => XML_ENTITY_MAP[m] ?? m
+  );
 }
 
 function extractXmlTag(block: string, tagName: string, lowerBlock?: string): string {
@@ -3031,8 +3037,8 @@ Deno.serve(async (req: Request) => {
       headers: CORS_HEADERS,
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return new Response(JSON.stringify({ error: message }), {
+    console.error("live-intel error:", err instanceof Error ? err.message : String(err));
+    return new Response(JSON.stringify({ error: "internal_server_error" }), {
       status: 500,
       headers: CORS_HEADERS,
     });

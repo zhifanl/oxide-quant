@@ -539,7 +539,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               </div>
 
               <div class="mt-12" style="padding-top:12px;border-top:1px solid var(--border-subtle);">
-                <label class="field-label" for="prof-td-key">Optional Twelve Data API Key (Stored Only on This Device)</label>
+                <label class="field-label" for="prof-td-key">Optional Twelve Data API Key (Current Session Only)</label>
                 <div class="basket-add-row">
                   <input type="password" id="prof-td-key" class="text-input mono-val" value="${escapeHtml(
                     state.twelveDataKey || ""
@@ -700,10 +700,9 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       const key = ($("prof-td-key")?.value || "").trim();
       state.twelveDataKey = key;
       try {
-        if (key) localStorage.setItem("oxide_td_api_key", key);
-        else localStorage.removeItem("oxide_td_api_key");
+        localStorage.removeItem("oxide_td_api_key");
       } catch (_) {}
-      showToast(key ? "Saved local Twelve Data key on this device" : "Cleared local Twelve Data key");
+      showToast(key ? "Applied Twelve Data key for this session" : "Cleared Twelve Data key");
     });
   }
 

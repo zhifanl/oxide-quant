@@ -32,6 +32,7 @@ pub fn generate_stress_scenario_candles(
     seed: u64,
     anchor_end_ts: i64,
 ) -> Vec<Candle> {
+    let count = count.min(20_000);
     let mut rng = DeterministicRng::from_seed(seed);
     let step_secs = timeframe_to_seconds(timeframe);
     let end_ts = (anchor_end_ts / step_secs) * step_secs;
@@ -47,7 +48,7 @@ pub fn generate_stress_scenario_candles(
     let mut phase_anchor = price;
     let mut bars_in_phase = 0_usize;
     let mut prev_ret = 0.0_f64;
-    let mut candles = Vec::with_capacity(count);
+    let mut candles = Vec::new();
 
     for i in 0..count {
         bars_in_phase += 1;

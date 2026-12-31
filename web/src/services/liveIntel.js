@@ -104,13 +104,17 @@ function parseCleanFloat(val) {
   return Number.isFinite(num) ? num : null;
 }
 
+const HTML_ENTITY_MAP = {
+  "&amp;": "&",
+  "&quot;": '"',
+  "&#39;": "'",
+  "&nbsp;": " ",
+};
+
 function stripHtml(raw) {
   return String(raw || "")
     .replace(/<[^>]*>/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, " ")
+    .replace(/&(?:amp|quot|#39|nbsp);/g, (m) => HTML_ENTITY_MAP[m] || m)
     .replace(/\s+/g, " ")
     .trim();
 }

@@ -36,7 +36,7 @@ const REVIEW_REASON_LABELS = {
 export function cad(v) {
   const n = Number(v);
   if (!Number.isFinite(n)) return "—";
-  return `${fmtUsd(n).replace("$", "C$")}`;
+  return `${fmtUsd(n).replace(/\$/g, "C$")}`;
 }
 
 export function reviewReasonText(code) {

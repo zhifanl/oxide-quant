@@ -117,7 +117,9 @@ test("fetchEdgeLiveQuote covers Binance, Coinbase fallback, CNBC regular/extende
   let fetchCount = 0;
   globalThis.fetch = async (url) => {
     fetchCount += 1;
-    assert.ok(url.includes("data-api.binance.vision/api/v3/ticker/24hr?symbol=BTCUSDT"));
+    const parsedUrl = new URL(url);
+    assert.equal(parsedUrl.hostname, "data-api.binance.vision");
+    assert.equal(parsedUrl.pathname + parsedUrl.search, "/api/v3/ticker/24hr?symbol=BTCUSDT");
     return new Response(
       JSON.stringify({
         lastPrice: "96500.25",
@@ -145,7 +147,7 @@ test("fetchEdgeLiveQuote covers Binance, Coinbase fallback, CNBC regular/extende
 
   // 2. Crypto Coinbase fallback when Binance fails
   globalThis.fetch = async (url) => {
-    if (url.includes("binance.vision")) return new Response("blocked", { status: 451 });
+    if (new URL(url).hostname === "data-api.binance.vision") return new Response("blocked", { status: 451 });
     if (url.includes("/products/ETH-USD/ticker")) {
       return new Response(JSON.stringify({ price: "3300", volume: "9000", time: "2026-03-10T10:00:00Z" }), {
         status: 200,
@@ -242,14 +244,14 @@ test("fetchLiveSpotQuote resolves crypto Coinbase/Binance fallback and CNBC equi
   assert.equal(await fetchLiveSpotQuote("STRESS-1"), null);
 
   globalThis.fetch = async (url) => {
-    if (url.includes("coinbase.com")) return new Response(JSON.stringify({ price: "91000.5" }), { status: 200 });
+    if (new URL(url).hostname === "api.exchange.coinbase.com") return new Response(JSON.stringify({ price: "91000.5" }), { status: 200 });
     return new Response("err", { status: 500 });
   };
   assert.equal(await fetchLiveSpotQuote("BTC-USD"), 91000.5);
 
   globalThis.fetch = async (url) => {
-    if (url.includes("coinbase.com")) return new Response("err", { status: 503 });
-    if (url.includes("binance.vision")) return new Response(JSON.stringify({ price: "3100.25" }), { status: 200 });
+    if (new URL(url).hostname === "api.exchange.coinbase.com") return new Response("err", { status: 503 });
+    if (new URL(url).hostname === "data-api.binance.vision") return new Response(JSON.stringify({ price: "3100.25" }), { status: 200 });
     return new Response("err", { status: 500 });
   };
   assert.equal(await fetchLiveSpotQuote("ETH-USD"), 3100.25);
@@ -282,7 +284,7 @@ test("loadEdgeMarketCandles handles STRESS, Edge Cache, Binance pagination + Coi
   const nowSec = Math.floor(Date.now() / 1000);
   let binancePages = 0;
   globalThis.fetch = async (url) => {
-    if (url.includes("binance.vision/api/v3/klines")) {
+    if (new URL(url).hostname === "data-api.binance.vision" && new URL(url).pathname === "/api/v3/klines") {
       binancePages += 1;
       const startSec = binancePages === 1 ? nowSec - 100 * 86400 : nowSec - 180 * 86400;
       const count = binancePages === 1 ? 60 : 50;
@@ -296,7 +298,7 @@ test("loadEdgeMarketCandles handles STRESS, Edge Cache, Binance pagination + Coi
       ]);
       return new Response(JSON.stringify(rows), { status: 200 });
     }
-    if (url.includes("ts-api.cnbc.com/harmony/app/bars/BTC.CM%3D")) {
+    if (new URL(url).hostname === "ts-api.cnbc.com" && new URL(url).pathname.startsWith("/harmony/app/bars/BTC.CM%3D")) {
       // Older genesis bars before Binance start + fresher forward bar after Binance tail
       const oldBars = makeCnbcBars(45, (nowSec - 500 * 86400) * 1000, 86_400_000);
       oldBars.push({
@@ -327,8 +329,8 @@ test("loadEdgeMarketCandles handles STRESS, Edge Cache, Binance pagination + Coi
 
   // 3. Crypto Coinbase Exchange fallback with 4h bucket aggregation
   globalThis.fetch = async (url) => {
-    if (url.includes("binance.vision")) return new Response("geo blocked", { status: 451 });
-    if (url.includes("api.exchange.coinbase.com/products/ETH-USD/candles")) {
+    if (new URL(url).hostname === "data-api.binance.vision") return new Response("geo blocked", { status: 451 });
+    if (new URL(url).hostname === "api.exchange.coinbase.com" && new URL(url).pathname === "/products/ETH-USD/candles") {
       const rows = Array.from({ length: 200 }, (_, i) => [
         nowSec - (200 - i) * 3600,
         2900,
@@ -347,7 +349,7 @@ test("loadEdgeMarketCandles handles STRESS, Edge Cache, Binance pagination + Coi
 
   // 4. Crypto Coin Metrics standalone fallback when Binance & Coinbase fail
   globalThis.fetch = async (url) => {
-    if (url.includes("ts-api.cnbc.com/harmony/app/bars/SOL.CM%3D")) {
+    if (new URL(url).hostname === "ts-api.cnbc.com" && new URL(url).pathname.startsWith("/harmony/app/bars/SOL.CM%3D")) {
       return new Response(
         JSON.stringify({
           barData: { companyName: "Solana", priceBars: makeCnbcBars(60, (nowSec - 65 * 86400) * 1000) },
@@ -362,7 +364,8 @@ test("loadEdgeMarketCandles handles STRESS, Edge Cache, Binance pagination + Coi
 
   // 5. Equity via TwelveData key
   globalThis.fetch = async (url) => {
-    assert.ok(url.includes("api.twelvedata.com/time_series"));
+    assert.equal(new URL(url).hostname, "api.twelvedata.com");
+    assert.equal(new URL(url).pathname, "/time_series");
     assert.ok(url.includes("interval=1h"));
     const values = Array.from({ length: 50 }, (_, i) => ({
       datetime: `2026-01-${String(1 + Math.floor(i / 24)).padStart(2, "0")} ${String(i % 24).padStart(
@@ -480,7 +483,7 @@ test("fetchEdgeBatchFundamentals, fetchEdgeFundamentals, and fetchEdgeNews handl
   let newsFetches = 0;
   globalThis.fetch = async (url) => {
     newsFetches += 1;
-    if (url.includes("api.queryly.com")) {
+    if (new URL(url).hostname === "api.queryly.com") {
       return new Response(
         JSON.stringify({
           results: [
@@ -495,7 +498,7 @@ test("fetchEdgeBatchFundamentals, fetchEdgeFundamentals, and fetchEdgeNews handl
         { status: 200 }
       );
     }
-    if (url.includes("api.rss2json.com")) {
+    if (new URL(url).hostname === "api.rss2json.com") {
       return new Response(
         JSON.stringify({
           items: [
@@ -583,7 +586,7 @@ test("fetchEdgeSectorTrends, fetchEdgeMarketPulse, and fetchEdgeWatchlistQuotes 
   ]);
 
   globalThis.fetch = async (url) => {
-    if (url.includes("symlookup.cnbc.com")) {
+    if (new URL(url).hostname === "symlookup.cnbc.com") {
       const prefix = new URL(url).searchParams.get("prefix");
       if (prefix.includes("Select Sector") || prefix.includes("Sel Sect") || prefix.includes("Health Care")) {
         return new Response(JSON.stringify([{ header: true }, ...coreEtfs]), { status: 200 });
@@ -591,13 +594,13 @@ test("fetchEdgeSectorTrends, fetchEdgeMarketPulse, and fetchEdgeWatchlistQuotes 
       const rows = thematicByPrefix.get(prefix) || [];
       return new Response(JSON.stringify([{ header: true }, ...rows]), { status: 200 });
     }
-    if (url.includes("ts-api.cnbc.com/harmony/app/bars/")) {
+    if (new URL(url).hostname === "ts-api.cnbc.com" && new URL(url).pathname.startsWith("/harmony/app/bars/")) {
       return new Response(
         JSON.stringify({ barData: { companyName: "Sector ETF", priceBars: makeCnbcBars(80) } }),
         { status: 200 }
       );
     }
-    if (url.includes("quote.cnbc.com/quote-html-webservice/restQuote")) {
+    if (new URL(url).hostname === "quote.cnbc.com" && new URL(url).pathname.startsWith("/quote-html-webservice/restQuote")) {
       const m = url.match(/symbols=([^&]+)/);
       const syms = decodeURIComponent(m[1]).split("|");
       const quotes = syms.map((s) => {

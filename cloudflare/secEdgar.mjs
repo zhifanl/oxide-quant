@@ -1226,14 +1226,20 @@ export function extractXmlTag(block, tagName, lowerBlock = null) {
   return "";
 }
 
+const XML_ENTITY_MAP = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&apos;": "'",
+  "&#39;": "'",
+};
+
 export function decodeXmlEntities(str) {
-  return String(str || "")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#39;/g, "'");
+  return String(str || "").replace(
+    /&(?:amp|lt|gt|quot|apos|#39);/g,
+    (m) => XML_ENTITY_MAP[m] || m
+  );
 }
 
 export function parse13fXmlTable(xmlText, valueMultiplier = 1) {

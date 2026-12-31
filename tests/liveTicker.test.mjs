@@ -166,7 +166,7 @@ test("crypto WebSocket streams Coinbase ticks with 650ms throttle coalescing and
   const sockets = installMockWebSocket();
 
   globalThis.fetch = async (url) => {
-    if (url.includes("api.exchange.coinbase.com")) {
+    if (new URL(url).hostname === "api.exchange.coinbase.com") {
       return new Response(
         JSON.stringify({
           price: "95000.5",
@@ -195,7 +195,8 @@ test("crypto WebSocket streams Coinbase ticks with 650ms throttle coalescing and
   assert.equal(ticks[0].source, "Coinbase Spot");
   assert.equal(ticks[0].last, 95000.5);
   assert.equal(sockets.length, 1);
-  assert.ok(sockets[0].url.includes("coinbase.com"));
+  const wsHost0 = new URL(sockets[0].url).hostname;
+  assert.ok(wsHost0 === "coinbase.com" || wsHost0.endsWith(".coinbase.com"));
 
   sockets[0].emitOpen();
   assert.equal(sockets[0].sent.length, 1);
@@ -239,7 +240,7 @@ test("crypto WebSocket streams Coinbase ticks with 650ms throttle coalescing and
   sockets[0].emitMessage({ type: "error", message: "product unavailable" });
   assert.equal(sockets[0].closed, true);
   assert.equal(sockets.length, 2);
-  assert.ok(sockets[1].url.includes("stream.binance.com"));
+  assert.equal(new URL(sockets[1].url).hostname, "stream.binance.com");
   assert.ok(sockets[1].url.includes("btcusdt@miniTicker"));
 
   sockets[1].emitOpen();
@@ -279,10 +280,10 @@ test("crypto WebSocket close before message fails over to Binance, then REST pol
 
   let binanceRestCalls = 0;
   globalThis.fetch = async (url) => {
-    if (url.includes("api.exchange.coinbase.com")) {
+    if (new URL(url).hostname === "api.exchange.coinbase.com") {
       return new Response("down", { status: 503 });
     }
-    if (url.includes("data-api.binance.vision")) {
+    if (new URL(url).hostname === "data-api.binance.vision") {
       binanceRestCalls += 1;
       return new Response(
         JSON.stringify({

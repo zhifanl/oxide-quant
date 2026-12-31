@@ -72,10 +72,11 @@ export function applyColorblindMode(enabled = state.colorblindSafe) {
 }
 
 export function applyTheme(theme) {
-  state.theme = theme === "light" ? "light" : "dark";
-  document.documentElement.setAttribute("data-theme", state.theme);
+  const normalizedTheme = theme === "light" ? "light" : "dark";
+  state.theme = normalizedTheme;
+  document.documentElement.setAttribute("data-theme", normalizedTheme);
   document.documentElement.setAttribute("data-colorblind", String(Boolean(state.colorblindSafe)));
-  localStorage.setItem("oxide_theme_v3", state.theme);
+  localStorage.setItem("oxide_theme_v3", normalizedTheme);
 
   const iconSvg = $("theme-icon-svg");
   if (iconSvg) {

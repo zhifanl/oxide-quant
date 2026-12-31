@@ -25,7 +25,7 @@ const ENTRIES_STORAGE_KEY = "oxide_room_tracker_entries_v1";
 export function fmtCad(v) {
   const n = Number(v);
   if (!Number.isFinite(n)) return "—";
-  return fmtUsd(n).replace("$", "C$");
+  return fmtUsd(n).replace(/\$/g, "C$");
 }
 
 function statusBadge(status) {
@@ -305,7 +305,7 @@ export function mountCoachRoomPanel(container) {
           </div>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
             <select id="room-year-select" class="select-input" aria-label="${escapeHtml(t("Tax year", "纳税年度"))}">
-              ${years.map((y) => `<option value="${y}" ${y === taxYear ? "selected" : ""}>${y}</option>`).join("")}
+              ${years.map((y) => `<option value="${escapeHtml(y)}" ${y === taxYear ? "selected" : ""}>${escapeHtml(y)}</option>`).join("")}
             </select>
             <button type="button" class="btn-outline compact" id="btn-room-export">${escapeHtml(t("Export CSV", "导出 CSV"))}</button>
           </div>
@@ -374,7 +374,7 @@ export function mountCoachRoomPanel(container) {
             </div>
             <div class="form-field">
               <label for="rm-date">${escapeHtml(t("Date", "日期"))}</label>
-              <input id="rm-date" type="date" class="text-input mono-val" value="${taxYear}-${String(new Date().getMonth() + 1).padStart(2, "0")}-${String(new Date().getDate()).padStart(2, "0")}" required />
+              <input id="rm-date" type="date" class="text-input mono-val" value="${escapeHtml(taxYear)}-${String(new Date().getMonth() + 1).padStart(2, "0")}-${String(new Date().getDate()).padStart(2, "0")}" required />
             </div>
             <div class="form-field">
               <label for="rm-amount">${escapeHtml(t("Amount (CAD)", "金额（加元）"))}</label>
@@ -466,26 +466,26 @@ export function mountCoachRoomPanel(container) {
               <strong>TFSA</strong>
               <div class="form-field">
                 <label for="rp-tfsa-override">${escapeHtml(t(`CRA Jan 1, ${taxYear} Room Override (CAD)`, `CRA ${taxYear} 年 1 月 1 日官方额度（优先）`))}</label>
-                <input id="rp-tfsa-override" type="number" step="0.01" min="0" class="text-input mono-val" value="${cfg.tfsa?.jan1RoomOverride ?? ""}" placeholder="${escapeHtml(t("Leave blank to estimate", "留空则按年份估算"))}" />
+                <input id="rp-tfsa-override" type="number" step="0.01" min="0" class="text-input mono-val" value="${escapeHtml(cfg.tfsa?.jan1RoomOverride ?? "")}" placeholder="${escapeHtml(t("Leave blank to estimate", "留空则按年份估算"))}" />
               </div>
               <div class="grid-2col">
                 <div class="form-field">
                   <label for="rp-tfsa-birth">${escapeHtml(t("Birth Year", "出生年份"))}</label>
-                  <input id="rp-tfsa-birth" type="number" min="1920" max="2015" class="text-input mono-val" value="${cfg.tfsa?.birthYear ?? 1995}" />
+                  <input id="rp-tfsa-birth" type="number" min="1920" max="2015" class="text-input mono-val" value="${escapeHtml(cfg.tfsa?.birthYear ?? 1995)}" />
                 </div>
                 <div class="form-field">
                   <label for="rp-tfsa-res">${escapeHtml(t("CA Residency Year", "成为税务居民年份"))}</label>
-                  <input id="rp-tfsa-res" type="number" min="1950" max="2030" class="text-input mono-val" value="${cfg.tfsa?.residencyYear ?? 2018}" />
+                  <input id="rp-tfsa-res" type="number" min="1950" max="2030" class="text-input mono-val" value="${escapeHtml(cfg.tfsa?.residencyYear ?? 2018)}" />
                 </div>
               </div>
               <div class="grid-2col">
                 <div class="form-field">
                   <label for="rp-tfsa-pcon">${escapeHtml(t("Prior Lifetime Contributions", "往年累计供款"))}</label>
-                  <input id="rp-tfsa-pcon" type="number" step="0.01" min="0" class="text-input mono-val" value="${cfg.tfsa?.priorContributions ?? 0}" />
+                  <input id="rp-tfsa-pcon" type="number" step="0.01" min="0" class="text-input mono-val" value="${escapeHtml(cfg.tfsa?.priorContributions ?? 0)}" />
                 </div>
                 <div class="form-field">
                   <label for="rp-tfsa-pwdr">${escapeHtml(t("Prior Lifetime Withdrawals", "往年累计取款"))}</label>
-                  <input id="rp-tfsa-pwdr" type="number" step="0.01" min="0" class="text-input mono-val" value="${cfg.tfsa?.priorWithdrawals ?? 0}" />
+                  <input id="rp-tfsa-pwdr" type="number" step="0.01" min="0" class="text-input mono-val" value="${escapeHtml(cfg.tfsa?.priorWithdrawals ?? 0)}" />
                 </div>
               </div>
             </div>
@@ -494,20 +494,20 @@ export function mountCoachRoomPanel(container) {
               <strong>RRSP</strong>
               <div class="form-field">
                 <label for="rp-rrsp-override">${escapeHtml(t(`CRA ${taxYear} NOA Deduction Limit (CAD)`, `CRA ${taxYear} 年 NOA 抵税额度（优先）`))}</label>
-                <input id="rp-rrsp-override" type="number" step="0.01" min="0" class="text-input mono-val" value="${cfg.rrsp?.noaDeductionLimitOverride ?? ""}" placeholder="${escapeHtml(t("Leave blank to estimate", "留空则按 18% 估算"))}" />
+                <input id="rp-rrsp-override" type="number" step="0.01" min="0" class="text-input mono-val" value="${escapeHtml(cfg.rrsp?.noaDeductionLimitOverride ?? "")}" placeholder="${escapeHtml(t("Leave blank to estimate", "留空则按 18% 估算"))}" />
               </div>
               <div class="form-field">
                 <label for="rp-rrsp-inc">${escapeHtml(t(`${taxYear - 1} Earned Income (18% rule)`, `${taxYear - 1} 年劳动收入（18% 规则）`))}</label>
-                <input id="rp-rrsp-inc" type="number" step="100" min="0" class="text-input mono-val" value="${cfg.rrsp?.priorYearEarnedIncome ?? 0}" />
+                <input id="rp-rrsp-inc" type="number" step="100" min="0" class="text-input mono-val" value="${escapeHtml(cfg.rrsp?.priorYearEarnedIncome ?? 0)}" />
               </div>
               <div class="grid-2col">
                 <div class="form-field">
                   <label for="rp-rrsp-pa">${escapeHtml(t("Pension Adjustment (PA)", "养老金调整额 (PA)"))}</label>
-                  <input id="rp-rrsp-pa" type="number" step="0.01" min="0" class="text-input mono-val" value="${cfg.rrsp?.pensionAdjustment ?? 0}" />
+                  <input id="rp-rrsp-pa" type="number" step="0.01" min="0" class="text-input mono-val" value="${escapeHtml(cfg.rrsp?.pensionAdjustment ?? 0)}" />
                 </div>
                 <div class="form-field">
                   <label for="rp-rrsp-cf">${escapeHtml(t("Unused Carryforward", "往年结转额度"))}</label>
-                  <input id="rp-rrsp-cf" type="number" step="0.01" min="0" class="text-input mono-val" value="${cfg.rrsp?.unusedCarryforward ?? 0}" />
+                  <input id="rp-rrsp-cf" type="number" step="0.01" min="0" class="text-input mono-val" value="${escapeHtml(cfg.rrsp?.unusedCarryforward ?? 0)}" />
                 </div>
               </div>
             </div>
@@ -516,15 +516,15 @@ export function mountCoachRoomPanel(container) {
               <strong>FHSA</strong>
               <div class="form-field">
                 <label for="rp-fhsa-open">${escapeHtml(t("Year FHSA Opened (2023+)", "FHSA 开户年份（2023+）"))}</label>
-                <input id="rp-fhsa-open" type="number" min="2023" max="2035" class="text-input mono-val" value="${cfg.fhsa?.openedYear ?? ""}" placeholder="${escapeHtml(t("Not opened yet", "尚未开户"))}" />
+                <input id="rp-fhsa-open" type="number" min="2023" max="2035" class="text-input mono-val" value="${escapeHtml(cfg.fhsa?.openedYear ?? "")}" placeholder="${escapeHtml(t("Not opened yet", "尚未开户"))}" />
               </div>
               <div class="form-field">
                 <label for="rp-fhsa-pcon">${escapeHtml(t("Prior Years Total Contributions", "往年累计供款"))}</label>
-                <input id="rp-fhsa-pcon" type="number" step="0.01" min="0" class="text-input mono-val" value="${cfg.fhsa?.priorContributions ?? 0}" />
+                <input id="rp-fhsa-pcon" type="number" step="0.01" min="0" class="text-input mono-val" value="${escapeHtml(cfg.fhsa?.priorContributions ?? 0)}" />
               </div>
               <div class="form-field">
                 <label for="rp-fhsa-cf">${escapeHtml(t("CRA Carryforward Override (max C$8,000)", "CRA 结转额度覆盖（上限 C$8,000）"))}</label>
-                <input id="rp-fhsa-cf" type="number" step="0.01" min="0" max="8000" class="text-input mono-val" value="${cfg.fhsa?.priorYearCarryforwardOverride ?? ""}" placeholder="${escapeHtml(t("Auto-calculated", "自动计算"))}" />
+                <input id="rp-fhsa-cf" type="number" step="0.01" min="0" max="8000" class="text-input mono-val" value="${escapeHtml(cfg.fhsa?.priorYearCarryforwardOverride ?? "")}" placeholder="${escapeHtml(t("Auto-calculated", "自动计算"))}" />
               </div>
             </div>
 

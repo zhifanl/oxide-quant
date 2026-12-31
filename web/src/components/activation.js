@@ -1,8 +1,8 @@
-const KEY = "oxide_activation_v1";
+const ACTIVATION_STORE_NAME = "oxide_activation_v1";
 
 export function loadActivation() {
   try {
-    return JSON.parse(localStorage.getItem(KEY) || "{}") || {};
+    return JSON.parse(localStorage.getItem(ACTIVATION_STORE_NAME) || "{}") || {};
   } catch (_) {
     return {};
   }
@@ -13,7 +13,7 @@ export function markActivation(step) {
     const cur = loadActivation();
     if (!cur[step]) {
       cur[step] = Date.now();
-      localStorage.setItem(KEY, JSON.stringify(cur));
+      localStorage.setItem(ACTIVATION_STORE_NAME, JSON.stringify(cur));
     }
   } catch (_) {}
 }

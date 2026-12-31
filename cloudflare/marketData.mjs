@@ -24,13 +24,17 @@ function parseCleanString(val) {
   return !s || s === "--" || s === "N/A" ? null : s;
 }
 
+const HTML_ENTITY_MAP = {
+  "&amp;": "&",
+  "&quot;": '"',
+  "&#39;": "'",
+  "&nbsp;": " ",
+};
+
 function stripHtml(raw) {
   return String(raw || "")
     .replace(/<[^>]*>/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, " ")
+    .replace(/&(?:amp|quot|#39|nbsp);/g, (m) => HTML_ENTITY_MAP[m] || m)
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -555,7 +559,7 @@ export async function fetchCachedIntel(env, ctx, action, searchParams, onBudgetW
       data = await resp.json();
     } catch (_) {
       status = 502;
-      data = { error: edgeErr instanceof Error ? edgeErr.message : String(edgeErr) };
+      data = { error: "upstream_intel_unavailable" };
     }
   }
 

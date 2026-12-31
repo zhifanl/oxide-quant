@@ -56,9 +56,11 @@ test("getTickerIconSpec builds multi-tier free CDN chains for crypto, equities, 
   assert.equal(btc.shape, "circle");
   assert.equal(btc.monogram, "BTC");
   assert.equal(btc.urls.length, 3);
-  assert.ok(btc.urls[0].includes("spothq/cryptocurrency-icons"));
-  assert.ok(btc.urls[1].includes("assets.coincap.io"));
-  assert.ok(btc.urls[2].includes("financialmodelingprep.com/image-stock/BTCUSD.png"));
+  assert.equal(new URL(btc.urls[0]).hostname, "cdn.jsdelivr.net");
+  assert.ok(new URL(btc.urls[0]).pathname.includes("/spothq/cryptocurrency-icons"));
+  assert.equal(new URL(btc.urls[1]).hostname, "assets.coincap.io");
+  assert.equal(new URL(btc.urls[2]).hostname, "financialmodelingprep.com");
+  assert.equal(new URL(btc.urls[2]).pathname, "/image-stock/BTCUSD.png");
 
   const nvda = getTickerIconSpec("NVDA");
   assert.equal(nvda.kind, "equity");
@@ -66,7 +68,8 @@ test("getTickerIconSpec builds multi-tier free CDN chains for crypto, equities, 
   assert.equal(nvda.monogram, "NVD");
   assert.equal(nvda.urls.length, 2);
   assert.equal(nvda.urls[0], "https://financialmodelingprep.com/image-stock/NVDA.png");
-  assert.ok(nvda.urls[1].includes("assets.parqet.com/logos/symbol/NVDA"));
+  assert.equal(new URL(nvda.urls[1]).hostname, "assets.parqet.com");
+  assert.ok(new URL(nvda.urls[1]).pathname.startsWith("/logos/symbol/NVDA"));
 
   const brk = getTickerIconSpec("BRK.B");
   assert.equal(brk.urls[0], "https://financialmodelingprep.com/image-stock/BRK-B.png");
@@ -124,7 +127,8 @@ test("getInstitutionIconSpec extracts smart monograms, category palettes, and li
   assert.equal(brk.categoryKey, "bank");
   assert.equal(brk.urls.length, 3);
   assert.equal(brk.urls[0], "https://financialmodelingprep.com/image-stock/BRK-B.png");
-  assert.ok(brk.urls[2].includes("icons.duckduckgo.com/ip3/berkshirehathaway.com.ico"));
+  assert.equal(new URL(brk.urls[2]).hostname, "icons.duckduckgo.com");
+  assert.equal(new URL(brk.urls[2]).pathname, "/ip3/berkshirehathaway.com.ico");
 
   const priv = getInstitutionIconSpec({
     cik: "0001350694",

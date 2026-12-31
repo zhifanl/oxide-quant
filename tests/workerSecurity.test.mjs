@@ -98,7 +98,7 @@ test("SECURITY_HEADERS enforces strict CSP, HSTS, framing, and Turnstile allowan
   assert.ok(SECURITY_HEADERS["Strict-Transport-Security"].includes("max-age=63072000"));
   assert.ok(SECURITY_HEADERS["Content-Security-Policy"].includes("object-src 'none'"));
   assert.ok(SECURITY_HEADERS["Content-Security-Policy"].includes("frame-ancestors 'none'"));
-  assert.ok(SECURITY_HEADERS["Content-Security-Policy"].includes("https://challenges.cloudflare.com"));
+  assert.match(SECURITY_HEADERS["Content-Security-Policy"], /(?:^|\s)https:\/\/challenges\.cloudflare\.com(?:\s|;|$)/);
   assert.ok(DEFAULT_SUPABASE_URL.startsWith("https://"));
 });
 

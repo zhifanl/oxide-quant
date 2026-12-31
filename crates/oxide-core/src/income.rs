@@ -82,7 +82,7 @@ pub fn compute_drip_income_projection(req: &DripProjectionRequest) -> DripProjec
     let mut total_contributed = init_cap;
     let mut cumulative_divs = 0.0_f64;
 
-    let mut schedule = Vec::with_capacity(horizon);
+    let mut schedule = Vec::new();
 
     for yr in 1..=horizon {
         let mut yr_div_drip = 0.0;

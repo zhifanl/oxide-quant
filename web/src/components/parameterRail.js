@@ -334,7 +334,6 @@ export function mountParameterRail(sidebarEl, onRunBacktest) {
   $("input-csv-file").addEventListener("change", (e) => handleCsvUpload(e.target.files?.[0], onRunBacktest));
   $("input-td-key").addEventListener("change", (e) => {
     state.twelveDataKey = e.target.value.trim();
-    localStorage.setItem("oxide_td_api_key", state.twelveDataKey);
   });
 
   [
