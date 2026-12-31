@@ -95,9 +95,9 @@ fn embedded_src_module(rel: &str) -> Option<&'static str> {
         }
         "pages/screenerPage.js" => Some(include_str!("../../../web/src/pages/screenerPage.js")),
         "pages/portfolioPage.js" => Some(include_str!("../../../web/src/pages/portfolioPage.js")),
-        "pages/portfolioHealthPanel.js" => {
-            Some(include_str!("../../../web/src/pages/portfolioHealthPanel.js"))
-        }
+        "pages/portfolioHealthPanel.js" => Some(include_str!(
+            "../../../web/src/pages/portfolioHealthPanel.js"
+        )),
         "pages/wheelLabPanel.js" => Some(include_str!("../../../web/src/pages/wheelLabPanel.js")),
         "pages/coachPage.js" => Some(include_str!("../../../web/src/pages/coachPage.js")),
         "pages/coachTaxPanel.js" => Some(include_str!("../../../web/src/pages/coachTaxPanel.js")),
