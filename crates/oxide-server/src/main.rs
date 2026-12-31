@@ -454,7 +454,6 @@ pub fn build_app_router(app_state: AppState) -> Router {
                     axum::http::header::CONTENT_TYPE,
                     axum::http::header::AUTHORIZATION,
                     axum::http::HeaderName::from_static("x-oxide-desk"),
-                    axum::http::HeaderName::from_static("x-oxide-ai-key"),
                     axum::http::HeaderName::from_static("x-turnstile-token"),
                 ])
                 .allow_origin(AllowOrigin::predicate(|origin: &HeaderValue, _| {

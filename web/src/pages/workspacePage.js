@@ -1,10 +1,5 @@
 import { evaluateActivePriceAlerts, renderWatchlistBar, setPortfolioSymbols } from "../components/shell.js";
 import {
-  discoverLiveGeminiModelsClient,
-  getStoredFreeAiKey,
-  setStoredFreeAiKey,
-} from "../services/aiInsights.js";
-import {
   describeAlertCondition,
   isAlertSnoozed,
   NO_THRESHOLD_CONDITIONS,
@@ -255,22 +250,12 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         <div class="surface-card" id="ws-guardrails-card">
           <div class="card-header">
             <div>
-              <h2 class="card-title">Runtime &amp; Service Guardrails</h2>
-              <span class="card-subtitle">Live API rate-limit tiers, edge cache budget, free Gemini key, and $0.00 cost-cap status</span>
+              <h2 class="card-title">Service Status &amp; Limits</h2>
+              <span class="card-subtitle">Request limits and cache usage</span>
             </div>
-            <span class="badge badge-pass" id="ws-cost-cap-badge">Active ($0.00 Target)</span>
+            <span class="badge badge-pass" id="ws-cost-cap-badge">Active</span>
           </div>
           <div class="kpi-grid" style="padding:12px 15px;" id="ws-guardrails-grid"></div>
-          <div style="padding:0 15px 14px;border-top:1px solid var(--border-subtle);padding-top:12px;">
-            <label class="field-label" for="pref-free-ai-key">Free Google AI Studio Key ($0.00 Free Tier · Stored Locally Only)</label>
-            <div class="basket-add-row">
-              <input type="password" id="pref-free-ai-key" class="text-input mono-val" value="${escapeHtml(
-                getStoredFreeAiKey()
-              )}" placeholder="Paste AIza... free key from aistudio.google.com/apikey" autocomplete="off" />
-              <button type="button" class="btn-tonal compact" id="btn-ws-verify-ai-key">Verify &amp; Save Key</button>
-              <button type="button" class="btn-outline compact" id="btn-ws-clear-ai-key">Clear</button>
-            </div>
-          </div>
         </div>
       </section>
     `;
@@ -313,22 +298,22 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     const kvLabel = kv ? `${kv.writes_this_hour ?? 0} / ${kv.max_per_hour ?? 35} /hr` : "Local Engine";
     grid.innerHTML = `
       <div class="kpi-card">
-        <div class="kpi-label"><span>Read Tier</span><span class="kpi-tag">API</span></div>
+        <div class="kpi-label"><span>Read Limit</span><span class="kpi-tag">API</span></div>
         <div class="kpi-value mono-val">${rl.read_per_min}/min</div>
         <div class="kpi-sub">Market pulse, 13F &amp; quotes</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label"><span>Compute Tier</span><span class="kpi-tag">WASM</span></div>
+        <div class="kpi-label"><span>Compute Limit</span><span class="kpi-tag">WASM</span></div>
         <div class="kpi-value mono-val">${rl.compute_per_min}/min</div>
-        <div class="kpi-sub">Screener offloads locally</div>
+        <div class="kpi-sub">Screener runs in your browser</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label"><span>Broker Tier</span><span class="kpi-tag">DESK</span></div>
+        <div class="kpi-label"><span>Paper Trading Limit</span><span class="kpi-tag">DESK</span></div>
         <div class="kpi-value mono-val">${rl.broker_per_min}/min</div>
-        <div class="kpi-sub">Paper broker stream &amp; orders</div>
+        <div class="kpi-sub">Paper trading updates &amp; orders</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label"><span>AI Insights Tier</span><span class="kpi-tag">AI</span></div>
+        <div class="kpi-label"><span>AI Analysis Limit</span><span class="kpi-tag">AI</span></div>
         <div class="kpi-value mono-val">${rl.ai_per_min}/min</div>
         <div class="kpi-sub">Cache budget: ${escapeHtml(kvLabel)}</div>
       </div>
@@ -942,31 +927,6 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       outlet.innerHTML = template();
 
       $("btn-ws-signout").addEventListener("click", () => signOutCloud("local"));
-
-      $("btn-ws-verify-ai-key")?.addEventListener("click", async () => {
-        const raw = $("pref-free-ai-key")?.value?.trim() || "";
-        if (!raw) {
-          showToast("Paste your free Google AI Studio key first");
-          return;
-        }
-        $("btn-ws-verify-ai-key").disabled = true;
-        try {
-          const models = await discoverLiveGeminiModelsClient(raw);
-          if (!models.length) throw new Error("No compatible Gemini models returned");
-          setStoredFreeAiKey(raw);
-          showToast(`Verified free Google AI Studio key (${models[0].id})`);
-        } catch (err) {
-          showToast(err?.message || "Key verification failed");
-        } finally {
-          if ($("btn-ws-verify-ai-key")) $("btn-ws-verify-ai-key").disabled = false;
-        }
-      });
-
-      $("btn-ws-clear-ai-key")?.addEventListener("click", () => {
-        setStoredFreeAiKey("");
-        if ($("pref-free-ai-key")) $("pref-free-ai-key").value = "";
-        showToast("Cleared browser Gemini key");
-      });
 
       $("btn-wl-stage-current").addEventListener("click", () => {
         state.stagedWatchlistSymbols = [...state.watchlist];

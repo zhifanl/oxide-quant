@@ -165,7 +165,7 @@ export function createPageController({ navigateTo }) {
               </div>
             </div>
 
-            <!-- AI Trading Psychology Coach Brief (Gemini Free Tier + Deterministic Coach Fallback) -->
+            <!-- AI trade coach brief -->
             <div id="coach-ai-brief-slot"></div>
 
             <!-- 6-Card Behavioral KPI Strip -->

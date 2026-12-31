@@ -200,8 +200,7 @@ export async function handleEdgeAiStatus(env) {
 }
 
 export async function handleEdgeAiModels(request, env) {
-  const headerKey = request.headers.get("X-Oxide-AI-Key") || "";
-  const activeKey = String(headerKey || env?.GEMINI_API_KEY || "").trim();
+  const activeKey = String(env?.GEMINI_API_KEY || "").trim();
   if (!activeKey) {
     return { models: [], configured: false };
   }
@@ -210,8 +209,7 @@ export async function handleEdgeAiModels(request, env) {
 }
 
 export async function handleEdgeAiInsight(request, env, ctx, payload) {
-  const headerKey = request.headers.get("X-Oxide-AI-Key") || "";
-  const activeKey = String(headerKey || env?.GEMINI_API_KEY || "").trim();
+  const activeKey = String(env?.GEMINI_API_KEY || "").trim();
   if (!activeKey) {
     return {
       status: 503,
@@ -229,7 +227,7 @@ export async function handleEdgeAiInsight(request, env, ctx, payload) {
   const cacheUrl = `https://oxide-ai-cache.local/insight/${hash}`;
   const edgeCache = typeof caches !== "undefined" ? caches.default : null;
 
-  if (edgeCache && !headerKey) {
+  if (edgeCache) {
     try {
       const hit = await edgeCache.match(cacheUrl);
       if (hit) {
@@ -242,7 +240,7 @@ export async function handleEdgeAiInsight(request, env, ctx, payload) {
     } catch (_) {}
   }
 
-  if (!headerKey && !checkFreeTierRpmBudget(12)) {
+  if (!checkFreeTierRpmBudget(12)) {
     return {
       status: 429,
       body: { error: "free_tier_rpm_cooldown" },
@@ -370,7 +368,7 @@ export async function handleEdgeAiInsight(request, env, ctx, payload) {
           .slice(0, 6),
       };
 
-  if (edgeCache && !headerKey) {
+  if (edgeCache) {
     const cacheResp = new Response(JSON.stringify(responseBody), {
       headers: {
         "Content-Type": "application/json; charset=utf-8",

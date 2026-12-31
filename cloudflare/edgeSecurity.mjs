@@ -88,7 +88,7 @@ export function buildCorsHeaders(request, env) {
   const headers = {
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers":
-      "Content-Type, Authorization, X-Oxide-Desk, X-Oxide-AI-Key, X-Oxide-Invite-Token, X-Turnstile-Token",
+      "Content-Type, Authorization, X-Oxide-Desk, X-Oxide-Invite-Token, X-Turnstile-Token",
     "Access-Control-Expose-Headers":
       "X-Oxide-Colo, X-Oxide-Edge-Cache, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Retry-After",
     Vary: "Origin",

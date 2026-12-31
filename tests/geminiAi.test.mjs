@@ -155,7 +155,7 @@ test("discoverLiveGeminiModels filters specialist models, scores Flash-Lite/Flas
   );
 });
 
-test("handleEdgeAiStatus and handleEdgeAiModels respect server key, BYOK header, and upstream errors", async () => {
+test("handleEdgeAiStatus and handleEdgeAiModels use server key only and ignore user key header", async () => {
   const unconfigured = await handleEdgeAiStatus({});
   assert.deepEqual(unconfigured, {
     server_key_configured: false,
@@ -180,7 +180,7 @@ test("handleEdgeAiStatus and handleEdgeAiModels respect server key, BYOK header,
   const noKeyModels = await handleEdgeAiModels(new Request("https://example.com/api/ai/models"), {});
   assert.deepEqual(noKeyModels, { models: [], configured: false });
 
-  // handleEdgeAiModels prefers X-Oxide-AI-Key over server key
+  // handleEdgeAiModels ignores X-Oxide-AI-Key and uses the server key
   let usedHeader = "";
   globalThis.fetch = async (_url, init) => {
     usedHeader = init?.headers?.["x-goog-api-key"] || "";
@@ -191,7 +191,7 @@ test("handleEdgeAiStatus and handleEdgeAiModels respect server key, BYOK header,
   });
   const byokRes = await handleEdgeAiModels(byokReq, { GEMINI_API_KEY: "unit-test-server-ignored" });
   assert.equal(byokRes.configured, true);
-  assert.equal(usedHeader, "unit-test-byok-models-key");
+  assert.equal(usedHeader, "unit-test-server-ignored");
   assert.ok(byokRes.models.length > 0);
 });
 
@@ -353,7 +353,7 @@ test("handleEdgeAiInsight handles model failover, upstream errors, invalid JSON,
     method: "POST",
     headers: { "X-Oxide-AI-Key": "unit-test-nomodels-key" },
   });
-  const noModRes = await handleEdgeAiInsight(noModReq, {}, null, { scope: "investor" });
+  const noModRes = await handleEdgeAiInsight(noModReq, { GEMINI_API_KEY: "unit-test-nomodels-server" }, null, { scope: "investor" });
   assert.equal(noModRes.status, 502);
   assert.equal(noModRes.body.error, "no_compatible_gemini_models_discovered");
 
@@ -397,7 +397,7 @@ test("handleEdgeAiInsight handles model failover, upstream errors, invalid JSON,
     method: "POST",
     headers: { "X-Oxide-AI-Key": "unit-test-failover-key" },
   });
-  const failoverRes = await handleEdgeAiInsight(byokReq, {}, null, { scope: "investor" });
+  const failoverRes = await handleEdgeAiInsight(byokReq, { GEMINI_API_KEY: "unit-test-failover-server" }, null, { scope: "investor" });
   assert.equal(failoverRes.status, 200);
   assert.equal(attemptedUrls.length, 2);
   assert.equal(failoverRes.body.model, "gemini-2.5-flash");
@@ -411,7 +411,7 @@ test("handleEdgeAiInsight handles model failover, upstream errors, invalid JSON,
     badReqCalls += 1;
     return new Response("bad schema", { status: 400 });
   };
-  const badRes = await handleEdgeAiInsight(byokReq, {}, null, { scope: "investor" });
+  const badRes = await handleEdgeAiInsight(byokReq, { GEMINI_API_KEY: "unit-test-failover-server" }, null, { scope: "investor" });
   assert.equal(badRes.status, 502);
   assert.equal(badRes.body.error, "gemini_http_400");
   assert.equal(badReqCalls, 1);
@@ -426,7 +426,7 @@ test("handleEdgeAiInsight handles model failover, upstream errors, invalid JSON,
       { status: 200 }
     );
   };
-  const invalidJsonRes = await handleEdgeAiInsight(byokReq, {}, null, { scope: "investor" });
+  const invalidJsonRes = await handleEdgeAiInsight(byokReq, { GEMINI_API_KEY: "unit-test-failover-server" }, null, { scope: "investor" });
   assert.equal(invalidJsonRes.status, 502);
   assert.equal(invalidJsonRes.body.error, "invalid_json_output");
 
@@ -481,12 +481,12 @@ test("handleEdgeAiInsight handles model failover, upstream errors, invalid JSON,
   assert.equal(throttled.status, 429);
   assert.equal(throttled.body.error, "free_tier_rpm_cooldown");
 
-  // BYOK header still bypasses free-tier RPM budget
+  // A user-supplied key header does not bypass the RPM budget
   const byokPass = await handleEdgeAiInsight(byokReq, env, null, {
     scope: "investor",
     question: "q-byok",
   });
-  assert.equal(byokPass.status, 200);
+  assert.equal(byokPass.status, 429);
 
   // Advancing 61s expires old timestamps from rpmTimestamps
   fakeNow += 61_000;
