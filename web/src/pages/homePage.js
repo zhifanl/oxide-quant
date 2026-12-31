@@ -358,7 +358,7 @@ export function createPageController({ navigateTo }) {
             <span class="badge ${volTone}" style="font-size:10px;">${escapeHtml(isZh ? m.volumeQuality.labelZh : m.volumeQuality.labelEn)}</span>
           </button>`;
         }).join("")
-      : `<div style="font-size:11.5px;color:var(--text-muted);">${isZh ? "正在加载 48 只巨头与高贝塔篮子盘前异动与量能质量..." : "Loading 48-ticker top-cap & high-beta basket movers..."}</div>`;
+      : `<div style="font-size:11.5px;color:var(--text-muted);">${isZh ? `正在加载 ${GENERAL_MARKET_BASKET.length} 只巨头与高贝塔篮子盘前异动与量能质量...` : `Loading ${GENERAL_MARKET_BASKET.length}-ticker top-cap & high-beta basket movers...`}</div>`;
 
     const calHtml = brief.calendar.length
       ? brief.calendar.slice(0, 6).map((c) => `<span class="badge ${c.kind === "earnings" ? "badge-warn" : "badge-pass"} mono-val">${escapeHtml(c.symbol)} · ${escapeHtml(isZh ? c.labelZh : c.labelEn)} (${escapeHtml(c.date)})</span>`).join("")

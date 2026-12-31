@@ -109,23 +109,28 @@ function makeQuotesMap() {
   ]);
 }
 
-test("GENERAL_MARKET_BASKET expands to 48 deduplicated benchmarks, top-cap, and liquid high-beta leaders", () => {
-  assert.equal(BASKET_BENCHMARKS.length, 3);
-  assert.equal(TOP_CAP_LEADERS.length, 22);
-  assert.equal(HIGH_BETA_LEADERS.length, 23);
-  assert.equal(GENERAL_MARKET_BASKET.length, 48);
-  assert.equal(new Set(GENERAL_MARKET_BASKET).size, 48);
+test("GENERAL_MARKET_BASKET expands to 95 deduplicated benchmarks, top-cap, and liquid high-beta leaders", () => {
+  assert.equal(BASKET_BENCHMARKS.length, 5);
+  assert.equal(TOP_CAP_LEADERS.length, 43);
+  assert.equal(HIGH_BETA_LEADERS.length, 47);
+  assert.equal(GENERAL_MARKET_BASKET.length, 95);
+  assert.equal(new Set(GENERAL_MARKET_BASKET).size, 95);
 
   assert.equal(classifyBasketTier("SPY").key, "benchmark");
+  assert.equal(classifyBasketTier("SMH").key, "benchmark");
   assert.equal(classifyBasketTier("AAPL").key, "top_cap");
+  assert.equal(classifyBasketTier("TSM").key, "top_cap");
   assert.equal(classifyBasketTier("MSTR").key, "high_beta");
-  assert.equal(classifyBasketTier("PLTR").key, "high_beta");
+  assert.equal(classifyBasketTier("CRDO").key, "high_beta");
+  assert.equal(classifyBasketTier("VST").key, "high_beta");
   assert.equal(classifyBasketTier("UNKNOWN").key, "market");
 
   const chunks = chunkSymbols(GENERAL_MARKET_BASKET, 25);
-  assert.equal(chunks.length, 2);
+  assert.equal(chunks.length, 4);
   assert.equal(chunks[0].length, 25);
-  assert.equal(chunks[1].length, 23);
+  assert.equal(chunks[1].length, 25);
+  assert.equal(chunks[2].length, 25);
+  assert.equal(chunks[3].length, 20);
 });
 
 test("nextTradingDayIso handles weekdays and skips weekends (Fri/Sat/Sun -> Mon)", () => {
