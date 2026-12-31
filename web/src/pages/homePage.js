@@ -11,10 +11,16 @@ import {
 } from "../services/liveIntel.js";
 import {
   GENERAL_MARKET_BASKET,
+  buildMemberHoldingsOverlay,
   buildMorningBrief,
   chunkSymbols,
   formatMorningBriefShareText,
 } from "../services/morningBrief.js";
+import {
+  isMemberFeatureUnlocked,
+  renderGoldLockBadgeHtml,
+  renderGoldLockCardHtml,
+} from "../services/memberLocks.js";
 import { notifyStore, saveJsonStorage, state, subscribeStore } from "../store.js";
 import { getLang } from "../utils/i18n.js";
 import { renderInstitutionIconHtml, renderTickerIconHtml } from "../utils/entityIcons.js";
@@ -364,6 +370,71 @@ export function createPageController({ navigateTo }) {
       ? brief.calendar.slice(0, 6).map((c) => `<span class="badge ${c.kind === "earnings" ? "badge-warn" : "badge-pass"} mono-val">${escapeHtml(c.symbol)} · ${escapeHtml(isZh ? c.labelZh : c.labelEn)} (${escapeHtml(c.date)})</span>`).join("")
       : `<span style="font-size:11.5px;color:var(--text-muted);">${isZh ? "未来 7 日旗舰篮子暂无已公布财报或除息日。" : "No flagship basket earnings or ex-div dates within 7 days."}</span>`;
 
+    const holdingsUnlocked = isMemberFeatureUnlocked(state.user, state.entitlement);
+    let holdingsLayerHtml = "";
+    if (!holdingsUnlocked) {
+      holdingsLayerHtml = `<div style="padding:0 15px 14px;">${renderGoldLockCardHtml(
+        "morning_brief_holdings",
+        { lang, ctaHref: buildRouteHref("membership"), compact: true }
+      )}</div>`;
+    } else {
+      const overlay = buildMemberHoldingsOverlay({
+        portfolioLots: state.portfolioLots,
+        quotesMap: state.watchlistQuotes,
+        referenceIso: brief.referenceIso,
+        horizonDays: 7,
+      });
+      if (overlay.holdingsCount === 0) {
+        holdingsLayerHtml = `
+          <div style="padding:0 15px 14px;">
+            <div class="mb-holdings-panel">
+              <div class="mb-holdings-head">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <strong style="font-size:12.5px;">${isZh ? "会员个人持仓叠加层" : "Member Holdings Overlay"}</strong>
+                  ${renderGoldLockBadgeHtml(lang)}
+                </div>
+                <button type="button" class="btn-outline xs" id="btn-mb-add-holdings">${isZh ? "前往持仓录入" : "Add Holdings"}</button>
+              </div>
+              <div style="font-size:12px;color:var(--text-secondary);">${isZh ? "在 Portfolio Hub 录入持仓后，此处将自动叠加盘前实时盈亏影响与 7 日财报/除息风险。" : "Add your holdings in Portfolio Hub to overlay live pre-market P&L impact and 7-day earnings/ex-div catalysts here."}</div>
+            </div>
+          </div>`;
+      } else {
+        const pnlCls = overlay.estDailyPnl >= 0 ? "positive" : "negative";
+        const topHoldingsHtml = overlay.topMovers
+          .slice(0, 4)
+          .map((p) => {
+            const pCls = (p.movePct ?? 0) >= 0 ? "positive" : "negative";
+            return `<button type="button" class="watch-chip" data-mb-sym="${escapeHtml(p.symbol)}"><strong>${escapeHtml(p.symbol)}</strong><span class="mono-val ${pCls}">${p.movePct != null ? fmtPct(p.movePct) : "—"}</span><span class="watch-tag">${p.weightPct.toFixed(1)}%</span></button>`;
+          })
+          .join("");
+        const holdCatHtml = overlay.catalysts.length
+          ? overlay.catalysts
+              .slice(0, 4)
+              .map((c) => `<span class="badge ${c.kind === "earnings" ? "badge-warn" : "badge-pass"} mono-val">${escapeHtml(c.symbol)} · ${escapeHtml(isZh ? c.labelZh : c.labelEn)}</span>`)
+              .join("")
+          : `<span style="font-size:11.5px;color:var(--text-muted);">${isZh ? "未来 7 日持仓暂无财报或除息事件。" : "No holdings earnings or ex-div events in the next 7 days."}</span>`;
+        holdingsLayerHtml = `
+          <div style="padding:0 15px 14px;">
+            <div class="mb-holdings-panel">
+              <div class="mb-holdings-head">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <strong style="font-size:12.5px;">${isZh ? "会员个人持仓叠加层" : "Member Holdings Overlay"}</strong>
+                  <span class="pill-tag mono-val">${overlay.holdingsCount} ${isZh ? "只持仓" : "Holdings"}</span>
+                </div>
+                <button type="button" class="btn-outline xs" id="btn-mb-add-holdings">${isZh ? "管理持仓" : "Manage Holdings"}</button>
+              </div>
+              <div class="mb-holdings-kpi-row">
+                <div class="kpi-card" style="padding:9px 11px;"><div class="kpi-label">${isZh ? "持仓市值" : "Holdings Value"}</div><div class="kpi-value" style="font-size:15px;">${fmtUsd(overlay.totalMarketValue, 0)}</div></div>
+                <div class="kpi-card" style="padding:9px 11px;"><div class="kpi-label">${isZh ? "估算单日影响" : "Est. 1D Impact"}</div><div class="kpi-value ${pnlCls}" style="font-size:15px;">${overlay.estDailyPnl >= 0 ? "+" : ""}${fmtUsd(overlay.estDailyPnl, 0)}${overlay.estDailyPct != null ? ` (${fmtPct(overlay.estDailyPct)})` : ""}</div></div>
+                <div class="kpi-card" style="padding:9px 11px;"><div class="kpi-label">${isZh ? "7 日持仓催化" : "7D Holdings Catalysts"}</div><div class="kpi-value" style="font-size:15px;">${overlay.catalysts.length}</div></div>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">${topHoldingsHtml}</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;">${holdCatHtml}</div>
+            </div>
+          </div>`;
+      }
+    }
+
     card.innerHTML = `
       <div class="card-header" style="align-items:flex-start;gap:10px;flex-wrap:wrap;">
         <div>
@@ -395,6 +466,7 @@ export function createPageController({ navigateTo }) {
           <div style="display:flex;flex-direction:column;gap:5px;">${moversHtml}</div>
         </div>
       </div>
+      ${holdingsLayerHtml}
       <div id="home-mb-details" ${mbDetailsOpen ? "" : "hidden"} style="padding:0 15px 14px;border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
         <div>
           <div class="kpi-label" style="margin-bottom:5px;">${isZh ? `7日催化日历（锚定 ${brief.referenceIso}）` : `7-Day Market Basket Calendar (Anchored ${brief.referenceIso})`}</div>
@@ -432,6 +504,10 @@ export function createPageController({ navigateTo }) {
     });
     card.querySelectorAll("[data-mb-sym]").forEach((btn) => {
       btn.addEventListener("click", () => navigateTo("investor", { symbol: btn.dataset.mbSym }));
+    });
+    card.querySelector("#btn-mb-add-holdings")?.addEventListener("click", () => {
+      state.portfolioActiveSubtab = "holdings";
+      navigateTo("portfolio");
     });
   }
 

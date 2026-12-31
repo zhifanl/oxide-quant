@@ -4,6 +4,7 @@ import { evaluateAlerts, snoozeAlert } from "../services/alertEngine.js";
 import { renderAuthHeaderBadge, updatePriceAlertState } from "../services/cloudSync.js";
 import { sendBrokerControl, updateHeaderBrokerPill } from "../services/engine.js";
 import { fetchMarketPulse, fetchWatchlistQuotes, getInstrumentMeta } from "../services/liveIntel.js";
+import { FREE_ALERT_QUOTA, isMemberFeatureUnlocked } from "../services/memberLocks.js";
 import { notifyStore, saveJsonStorage, state, subscribeStore } from "../store.js";
 import { renderTickerIconHtml } from "../utils/entityIcons.js";
 import { $, escapeHtml, fmtPct, fmtPrice, showToast } from "../utils/format.js";
@@ -97,9 +98,30 @@ export function syncSyntheticWarningBanner(sourceLabel = "") {
   `;
 }
 
+export function syncMemberNavLocks() {
+  const coachLink = $("nav-link-coach");
+  if (!coachLink) return;
+  const unlocked = isMemberFeatureUnlocked(state.user, state.entitlement);
+  const existing = coachLink.querySelector(".gold-lock-nav-icon");
+  if (unlocked) {
+    existing?.remove();
+  } else if (!existing) {
+    const icon = document.createElement("span");
+    icon.className = "gold-lock-nav-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML = '<svg class="icon-12"><use href="#ic-lock"></use></svg>';
+    coachLink.appendChild(icon);
+  }
+}
+
 export function evaluateActivePriceAlerts() {
+  const rawAlerts = state.priceAlerts || [];
+  const unlocked = isMemberFeatureUnlocked(state.user, state.entitlement);
+  const eligibleAlerts = unlocked
+    ? rawAlerts
+    : rawAlerts.filter((a) => a && a.is_active !== false).slice(0, FREE_ALERT_QUOTA);
   const hits = evaluateAlerts({
-    alerts: state.priceAlerts || [],
+    alerts: eligibleAlerts,
     quotesMap: state.watchlistQuotes,
     dossier: state.investorDossier,
   });
@@ -440,16 +462,21 @@ export function initShellChrome({ openCommandModal }) {
     fetchWatchlistQuotes(warmSymbols, false).catch(() => {});
   }
 
+  syncMemberNavLocks();
   subscribeStore((topic) => {
     if (topic === "symbol") {
       recordRecentSymbol(state.symbol);
       syncActiveSecurityChrome();
+    } else if (topic === "auth" || topic === "entitlement" || topic === "lang") {
+      syncMemberNavLocks();
+      evaluateActivePriceAlerts();
     } else if (topic === "watchlist" || topic === "cloud_synced" || topic === "watchlist_quotes") {
       syncActiveSecurityChrome();
       syncHeaderMarketStatus();
       evaluateActivePriceAlerts();
     } else if (topic === "market_pulse" || topic === "route") {
       syncHeaderMarketStatus();
+      syncMemberNavLocks();
     } else if (topic === "invite_unlocked") {
       fetchMarketPulse(true).catch(() => {});
       if (state.watchlist?.length) {

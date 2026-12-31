@@ -1,5 +1,6 @@
 import { mountAiBriefCard } from "../components/aiBriefCard.js";
 import { syncPortfolioCountBadges } from "../components/shell.js";
+import { buildRouteHref } from "../router.js";
 import { togglePinActiveInstitution } from "../services/cloudSync.js";
 import { executeScreener } from "../services/engine.js";
 import { build13fInterpretation } from "../services/filing13fBrief.js";
@@ -7,7 +8,12 @@ import {
   fetchDiscoveredInstitutions,
   fetchInstitution13FReport,
 } from "../services/liveIntel.js";
+import {
+  isMemberFeatureUnlocked,
+  renderGoldLockCardHtml,
+} from "../services/memberLocks.js";
 import { saveJsonStorage, state, subscribeStore } from "../store.js";
+import { getLang } from "../utils/i18n.js";
 import { renderInstitutionIconHtml, renderTickerIconHtml } from "../utils/entityIcons.js";
 import {
   $,
@@ -435,10 +441,43 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     return `<span class="mono-val" style="color:var(--text-muted);font-size:11px">Reported</span>`;
   }
 
+  function syncInstAuditLockUi() {
+    const unlocked = isMemberFeatureUnlocked(state.user, state.entitlement);
+    const aiSlot = $("inst-ai-brief-slot");
+    if (!aiSlot) return;
+    if (!unlocked) {
+      aiBriefCtrl?.destroy();
+      aiBriefCtrl = null;
+      aiSlot.innerHTML = renderGoldLockCardHtml("institutional_audit_full", {
+        lang: getLang(),
+        ctaHref: buildRouteHref("membership"),
+        compact: true,
+      });
+      return;
+    }
+    if (!aiBriefCtrl) {
+      aiSlot.innerHTML = "";
+      aiBriefCtrl = mountAiBriefCard(aiSlot, {
+        scope: "institutions",
+        title: "Institutional 13F Conviction & Quarterly Shifts Brief",
+        subtitle:
+          "Summarizes top-5 conviction, new buys vs. exits, options exposure, and weighted valuation & ROE profile",
+        getRawData: () => state.active13fReport,
+        followUpChips: [
+          "Top-5 Concentration & Risk",
+          "New Buys vs. Exited Positions",
+          "Valuation & Quality Tilt (P/E, ROE & Beta)",
+        ],
+      });
+    }
+  }
+
   function render13fLagAndBriefCard(rep) {
     const slot = $("inst-13f-lag-card");
     if (!slot || !rep) return;
-    const isZh = state.lang === "zh";
+    const lang = getLang();
+    const isZh = lang === "zh";
+    const unlocked = isMemberFeatureUnlocked(state.user, state.entitlement);
     const interp = build13fInterpretation(rep, { lang: isZh ? "zh" : "en" });
     const bandCls =
       interp.lag.band === "fresh"
@@ -448,9 +487,13 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         : interp.lag.band === "stale"
         ? "badge-fail"
         : "";
-    const titleText = isZh
-      ? "SEC 13F 45 天滞后窗口与中文结构化解读"
-      : "SEC 13F 45-Day Reporting Lag & Structured Brief";
+    const titleText = unlocked
+      ? isZh
+        ? "SEC 13F 45 天滞后窗口与中文结构化解读"
+        : "SEC 13F 45-Day Reporting Lag & Structured Brief"
+      : isZh
+      ? "SEC 13F 45 天披露滞后窗口说明"
+      : "SEC 13F 45-Day Reporting Lag Window";
     const copyLabel = isZh ? "复制 13F 解读" : "Copy 13F Brief";
     slot.innerHTML = `
       <div class="surface-card" style="padding:12px 14px;border:1px solid var(--border-subtle);">
@@ -459,28 +502,39 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             <strong style="font-size:13px;">${escapeHtml(titleText)}</strong>
             <span class="badge ${bandCls}">${escapeHtml(interp.lag.badgeText)}</span>
           </div>
-          <button type="button" class="btn-outline xs" id="btn-copy-13f-brief">${escapeHtml(copyLabel)}</button>
+          ${
+            unlocked
+              ? `<button type="button" class="btn-outline xs" id="btn-copy-13f-brief">${escapeHtml(copyLabel)}</button>`
+              : ""
+          }
         </div>
-        <ul style="margin:0 0 8px 18px;padding:0;display:grid;gap:4px;font-size:12.5px;line-height:1.5;color:var(--text-secondary);">
-          <li>${escapeHtml(interp.conviction.text)}</li>
-          <li>${escapeHtml(interp.moves.text)}</li>
-          <li>${escapeHtml(interp.factors.text)}</li>
-        </ul>
+        ${
+          unlocked
+            ? `<ul style="margin:0 0 8px 18px;padding:0;display:grid;gap:4px;font-size:12.5px;line-height:1.5;color:var(--text-secondary);">
+                <li>${escapeHtml(interp.conviction.text)}</li>
+                <li>${escapeHtml(interp.moves.text)}</li>
+                <li>${escapeHtml(interp.factors.text)}</li>
+              </ul>`
+            : ""
+        }
         <div style="font-size:11.5px;line-height:1.45;color:var(--text-muted);">${escapeHtml(interp.lag.explainerText)}</div>
       </div>
     `;
-    $("btn-copy-13f-brief")?.addEventListener("click", async () => {
-      try {
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(interp.markdownBrief);
-          showToast(isZh ? "已复制 13F 中文解读到剪贴板" : "Copied 13F brief to clipboard", { tone: "success" });
-        } else {
-          showToast(isZh ? "当前浏览器不支持剪贴板写入" : "Clipboard unavailable in this browser", { tone: "warn" });
+    if (unlocked) {
+      $("btn-copy-13f-brief")?.addEventListener("click", async () => {
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(interp.markdownBrief);
+            showToast(isZh ? "已复制 13F 中文解读到剪贴板" : "Copied 13F brief to clipboard", { tone: "success" });
+          } else {
+            showToast(isZh ? "当前浏览器不支持剪贴板写入" : "Clipboard unavailable in this browser", { tone: "warn" });
+          }
+        } catch (_) {
+          showToast(isZh ? "复制失败，请检查剪贴板权限" : "Copy failed — check clipboard permissions", { tone: "warn" });
         }
-      } catch (_) {
-        showToast(isZh ? "复制失败，请检查剪贴板权限" : "Copy failed — check clipboard permissions", { tone: "warn" });
-      }
-    });
+      });
+    }
+    syncInstAuditLockUi();
   }
 
   function renderActive13F() {
@@ -811,18 +865,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   return {
     async mount(outlet) {
       outlet.innerHTML = template();
-      aiBriefCtrl = mountAiBriefCard($("inst-ai-brief-slot"), {
-        scope: "institutions",
-        title: "Institutional 13F Conviction & Quarterly Shifts Brief",
-        subtitle:
-          "Summarizes top-5 conviction, new buys vs. exits, options exposure, and weighted valuation & ROE profile",
-        getRawData: () => state.active13fReport,
-        followUpChips: [
-          "Top-5 Concentration & Risk",
-          "New Buys vs. Exited Positions",
-          "Valuation & Quality Tilt (P/E, ROE & Beta)",
-        ],
-      });
+      syncInstAuditLockUi();
 
       const triggerSearch = () => {
         state.inst13fPage = 0;
@@ -973,7 +1016,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           renderInstitutionList();
           renderActive13F();
         }
-        if (topic === "lang") {
+        if (topic === "lang" || topic === "auth" || topic === "entitlement") {
+          syncInstAuditLockUi();
           renderActive13F();
         }
         if (topic === "edge_cache" && $("edge-kv-cache-pill")) {

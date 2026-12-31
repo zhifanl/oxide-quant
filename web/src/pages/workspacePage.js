@@ -23,6 +23,12 @@ import {
 } from "../services/cloudSync.js";
 import { fetchWatchlistQuotes, getInstrumentMeta, searchLiveSymbols } from "../services/liveIntel.js";
 import {
+  FREE_ALERT_QUOTA,
+  getAlertQuotaStatus,
+  renderGoldLockCardHtml,
+} from "../services/memberLocks.js";
+import { getLang } from "../utils/i18n.js";
+import {
   ALLOC_LABELS,
   saveJsonStorage,
   SIZING_LABELS,
@@ -137,9 +143,10 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                   <input type="checkbox" id="ws-alert-persistent" checked />
                   <span>Non-expiring</span>
                 </label>
-                <button type="submit" class="btn-primary compact">Add Alert</button>
+                <button type="submit" class="btn-primary compact" id="btn-ws-add-alert">Add Alert</button>
               </form>
               <div class="saved-list" id="ws-alerts-list"></div>
+              <div id="ws-alerts-lock-slot" class="mt-10" hidden></div>
             </div>
           </div>
 
@@ -688,14 +695,31 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
     const alertsList = $("ws-alerts-list");
     if (alertsList) {
+      const lang = getLang();
+      const isZh = lang === "zh";
       const alerts = state.priceAlerts || [];
-      const activeCnt = alerts.filter((a) => a.is_active !== false).length;
-      if ($("ws-alerts-count")) $("ws-alerts-count").textContent = `${activeCnt} Active`;
-      if (!alerts.length) {
+      const quota = getAlertQuotaStatus(alerts, state.user, state.entitlement);
+      if ($("ws-alerts-count")) {
+        $("ws-alerts-count").textContent = quota.unlocked
+          ? `${quota.activeCount} ${isZh ? "条活跃" : "Active"}`
+          : `${Math.min(quota.activeCount, FREE_ALERT_QUOTA)}/${FREE_ALERT_QUOTA} ${isZh ? "免费额度" : "Free"}`;
+      }
+      let activeShown = 0;
+      const visibleAlerts = quota.unlocked
+        ? alerts
+        : alerts.filter((a) => {
+            if (a.is_active === false) return true;
+            if (activeShown < FREE_ALERT_QUOTA) {
+              activeShown += 1;
+              return true;
+            }
+            return false;
+          });
+      if (!visibleAlerts.length) {
         alertsList.innerHTML = `<div class="empty-cell">No alerts configured yet. Add a non-expiring price, IV/Vol, earnings, or technical rule above.</div>`;
       } else {
         alertsList.innerHTML = "";
-        for (const a of alerts) {
+        for (const a of visibleAlerts) {
           const row = document.createElement("div");
           row.className = "saved-wl-row";
           const q = state.watchlistQuotes.get(a.symbol);
@@ -716,6 +740,16 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           `;
           row.querySelector(".btn-al-toggle").addEventListener("click", async () => {
             if (a.is_active === false || snoozed) {
+              const curQuota = getAlertQuotaStatus(state.priceAlerts || [], state.user, state.entitlement);
+              if (a.is_active === false && !curQuota.unlocked && curQuota.exceeded) {
+                showToast(
+                  isZh
+                    ? `免费账户最多启用 ${FREE_ALERT_QUOTA} 条活跃预警，开通会员解锁无限预警`
+                    : `Free plan allows ${FREE_ALERT_QUOTA} active alerts — upgrade for unlimited alerts`,
+                  { tone: "warn", actionLabel: isZh ? "升级会员" : "Upgrade", onAction: () => navigateTo("membership") }
+                );
+                return;
+              }
               const armed = rearmAlert(a);
               await updatePriceAlertState(a.id, {
                 is_active: true,
@@ -739,6 +773,24 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           });
           alertsList.appendChild(row);
         }
+      }
+      const lockSlot = $("ws-alerts-lock-slot");
+      const addBtn = $("btn-ws-add-alert");
+      if (lockSlot) {
+        if (!quota.unlocked && quota.exceeded) {
+          lockSlot.hidden = false;
+          lockSlot.innerHTML = renderGoldLockCardHtml("alerts_quota", {
+            lang,
+            ctaHref: buildRouteHref("membership"),
+            compact: true,
+          });
+        } else {
+          lockSlot.hidden = true;
+          lockSlot.innerHTML = "";
+        }
+      }
+      if (addBtn) {
+        addBtn.disabled = !quota.unlocked && quota.exceeded;
       }
     }
 
@@ -972,6 +1024,17 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
       $("ws-alert-form")?.addEventListener("submit", async (e) => {
         e.preventDefault();
+        const quota = getAlertQuotaStatus(state.priceAlerts || [], state.user, state.entitlement);
+        if (!quota.unlocked && quota.exceeded) {
+          const isZh = getLang() === "zh";
+          showToast(
+            isZh
+              ? `已达免费预警上限（${FREE_ALERT_QUOTA} 条），开通会员解锁无限预警`
+              : `Free alert limit reached (${FREE_ALERT_QUOTA} active). Upgrade for unlimited alerts.`,
+            { tone: "warn", actionLabel: isZh ? "升级会员" : "Upgrade", onAction: () => navigateTo("membership") }
+          );
+          return;
+        }
         const sym = ($("ws-alert-sym")?.value || "").trim().toUpperCase();
         const cond = $("ws-alert-cond")?.value || "price_below";
         const needsVal = !NO_THRESHOLD_CONDITIONS.has(cond);
@@ -1036,6 +1099,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       unsubStore = subscribeStore((topic) => {
         if (
           topic === "auth" ||
+          topic === "entitlement" ||
+          topic === "lang" ||
           topic === "workspace" ||
           topic === "cloud_synced" ||
           topic === "preferences" ||

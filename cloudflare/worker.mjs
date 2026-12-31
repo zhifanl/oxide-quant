@@ -40,6 +40,7 @@ import {
   loadEdgeMarketCandles,
 } from "./marketData.mjs";
 import {
+  checkMemberEntitlement,
   fetchUserEntitlementViaSupabase,
   hashAccessCode,
   lookupPerMemberCodeViaSupabase,
@@ -697,6 +698,12 @@ export default {
 
       if (path === "/api/ai/insight" && request.method === "POST") {
         const payload = await readBoundedJson(request);
+        if (payload?.scope === "psychology" || payload?.scope === "institutions") {
+          const entCheck = await checkMemberEntitlement(request, env);
+          if (!entCheck.ok) {
+            return replyJson(entCheck.body, entCheck.status, { "X-Oxide-Colo": colo });
+          }
+        }
         const result = await handleEdgeAiInsight(request, env, ctx, payload);
         return replyJson(result.body, result.status, { "X-Oxide-Colo": colo });
       }
@@ -784,6 +791,10 @@ export default {
       }
 
       if (path === "/api/psychology/analyze" && request.method === "POST") {
+        const entCheck = await checkMemberEntitlement(request, env);
+        if (!entCheck.ok) {
+          return replyJson(entCheck.body, entCheck.status, { "X-Oxide-Colo": colo });
+        }
         const req = await readBoundedJson(request);
         return replyRawJson(
           wasm.wasm_analyze_trading_psychology_json(JSON.stringify(req)),
@@ -793,6 +804,10 @@ export default {
       }
 
       if (path === "/api/tax/canada" && request.method === "POST") {
+        const entCheck = await checkMemberEntitlement(request, env);
+        if (!entCheck.ok) {
+          return replyJson(entCheck.body, entCheck.status, { "X-Oxide-Colo": colo });
+        }
         const req = await readBoundedJson(request);
         return replyRawJson(
           wasm.wasm_build_canadian_tax_report_json(JSON.stringify(req)),

@@ -4,7 +4,7 @@
  * identically in Cloudflare Workers and Node.js unit tests.
  */
 
-import { DEFAULT_SUPABASE_URL, hexFromBytes, sha256Bytes } from "./edgeSecurity.mjs";
+import { DEFAULT_SUPABASE_URL, hexFromBytes, sha256Bytes, verifyDeskAuth } from "./edgeSecurity.mjs";
 
 export const DEFAULT_TRIAL_DAYS = 14;
 export const ACCESS_CODE_SALT = "oxidequant-access-v1:";
@@ -292,4 +292,74 @@ export async function redeemAccessCodeForUserViaSupabase(
   } catch (_) {
     return { ok: false, error: "redeem_network_error" };
   }
+}
+
+/**
+ * Server-side member entitlement guard for member-only API routes (#16 / #23).
+ * Lock UI is presentation-only; this guard prevents non-members from receiving
+ * member API responses when authenticated with an inactive/expired/guest JWT
+ * or when ENFORCE_MEMBER_ENTITLEMENTS === "1".
+ */
+export async function checkMemberEntitlement(
+  request,
+  env,
+  {
+    verifyAuthImpl = verifyDeskAuth,
+    fetchEntitlementImpl = fetchUserEntitlementViaSupabase,
+    fetchImpl = fetch,
+    nowMs = Date.now(),
+  } = {}
+) {
+  const authHeader = String(request?.headers?.get?.("Authorization") || "").trim();
+  const hasBearer = /^Bearer\s+\S+/i.test(authHeader);
+  const strictMode = String(env?.ENFORCE_MEMBER_ENTITLEMENTS || "").trim() === "1";
+
+  if (!hasBearer && !strictMode) {
+    return { ok: true, enforced: false, entitlement: null };
+  }
+
+  if (!hasBearer && strictMode) {
+    return {
+      ok: false,
+      enforced: true,
+      status: 403,
+      body: {
+        error: "membership_required",
+        required_tier: "member",
+        message: "Active OxideQuant membership is required for this endpoint.",
+      },
+    };
+  }
+
+  const jwt = authHeader.replace(/^Bearer\s+/i, "").trim();
+  const auth = await verifyAuthImpl(request, env, "member-guard");
+  if (!auth?.ok || !auth.userId) {
+    return {
+      ok: false,
+      enforced: true,
+      status: auth?.status || 401,
+      body: {
+        error: auth?.error || "invalid_token",
+        required_tier: "member",
+      },
+    };
+  }
+
+  const entitlement = await fetchEntitlementImpl(auth.userId, jwt, env, fetchImpl, nowMs);
+  if (!entitlement?.active) {
+    return {
+      ok: false,
+      enforced: true,
+      status: 403,
+      body: {
+        error: "membership_required",
+        required_tier: "member",
+        tier: entitlement?.tier || "guest",
+        status: entitlement?.status || "inactive",
+        message: "Active OxideQuant membership is required for this endpoint.",
+      },
+    };
+  }
+
+  return { ok: true, enforced: true, entitlement };
 }

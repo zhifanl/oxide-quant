@@ -251,3 +251,45 @@ test("fetchUserEntitlementViaSupabase and redeemAccessCodeForUserViaSupabase cov
   assert.equal(netFail.ok, false);
   assert.equal(netFail.error, "redeem_network_error");
 });
+
+test("checkMemberEntitlement enforces server-side membership without leaking data to non-members", async () => {
+  const { checkMemberEntitlement } = await import("../cloudflare/entitlements.mjs");
+
+  const anonReq = { headers: new Headers() };
+  const passNonStrict = await checkMemberEntitlement(anonReq, {});
+  assert.equal(passNonStrict.ok, true);
+  assert.equal(passNonStrict.enforced, false);
+
+  const blockStrict = await checkMemberEntitlement(anonReq, { ENFORCE_MEMBER_ENTITLEMENTS: "1" });
+  assert.equal(blockStrict.ok, false);
+  assert.equal(blockStrict.status, 403);
+  assert.equal(blockStrict.body.error, "membership_required");
+
+  const bearerReq = {
+    headers: new Headers({ Authorization: "Bearer test.jwt.token" }),
+  };
+
+  const invalidAuth = await checkMemberEntitlement(bearerReq, {}, {
+    verifyAuthImpl: async () => ({ ok: false, status: 401, error: "invalid_jwt" }),
+  });
+  assert.equal(invalidAuth.ok, false);
+  assert.equal(invalidAuth.status, 401);
+
+  const inactiveMember = await checkMemberEntitlement(bearerReq, {}, {
+    verifyAuthImpl: async () => ({ ok: true, userId: "u-guest" }),
+    fetchEntitlementImpl: async () => ({ tier: "guest", status: "expired", active: false }),
+  });
+  assert.equal(inactiveMember.ok, false);
+  assert.equal(inactiveMember.status, 403);
+  assert.equal(inactiveMember.body.error, "membership_required");
+  assert.equal(inactiveMember.body.tier, "guest");
+
+  const activeMember = await checkMemberEntitlement(bearerReq, {}, {
+    verifyAuthImpl: async () => ({ ok: true, userId: "u-pro" }),
+    fetchEntitlementImpl: async () => ({ tier: "member", status: "active", active: true }),
+  });
+  assert.equal(activeMember.ok, true);
+  assert.equal(activeMember.enforced, true);
+  assert.equal(activeMember.entitlement.tier, "member");
+});
+

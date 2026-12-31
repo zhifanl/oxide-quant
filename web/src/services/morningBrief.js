@@ -849,3 +849,91 @@ export function formatMorningBriefShareText(brief, lang = brief?.lang || "en") {
   lines.push(isZh ? brief.complianceNote.zh : brief.complianceNote.en);
   return lines.join("\n");
 }
+
+/**
+ * Build the member-only Holdings Layer overlay for the Morning Brief.
+ * Only invoke for active members; never render real holdings into the DOM for locked users.
+ */
+export function buildMemberHoldingsOverlay({
+  portfolioLots = [],
+  quotesMap = null,
+  referenceIso = new Date().toISOString().slice(0, 10),
+  horizonDays = 7,
+} = {}) {
+  const lots = Array.isArray(portfolioLots) ? portfolioLots : [];
+  const bySymbol = new Map();
+  for (const lot of lots) {
+    const sym = String(lot?.symbol || "").trim().toUpperCase();
+    const shares = Number(lot?.shares);
+    if (!sym || !Number.isFinite(shares) || shares <= 0) continue;
+    const prev = bySymbol.get(sym) || { symbol: sym, shares: 0 };
+    prev.shares += shares;
+    bySymbol.set(sym, prev);
+  }
+
+  const positions = [];
+  let totalMarketValue = 0;
+  let estDailyPnl = 0;
+
+  for (const pos of bySymbol.values()) {
+    const q = getQuoteFromMap(quotesMap, pos.symbol);
+    const hasExt =
+      q?.extended_change_pct != null && Number.isFinite(Number(q?.extended_change_pct));
+    const last =
+      hasExt && Number.isFinite(Number(q?.extended_last))
+        ? Number(q.extended_last)
+        : Number.isFinite(Number(q?.last))
+        ? Number(q.last)
+        : null;
+    const movePct = hasExt
+      ? Number(q.extended_change_pct)
+      : Number.isFinite(Number(q?.change_pct))
+      ? Number(q.change_pct)
+      : null;
+    const marketValue = last != null ? pos.shares * last : 0;
+    const prevValue =
+      marketValue > 0 && movePct != null && movePct > -99.9
+        ? marketValue / (1 + movePct / 100)
+        : marketValue;
+    const dayPnl = marketValue - prevValue;
+    totalMarketValue += marketValue;
+    estDailyPnl += dayPnl;
+    positions.push({
+      symbol: pos.symbol,
+      shares: round2(pos.shares),
+      last: last != null ? round2(last) : null,
+      movePct: movePct != null ? round2(movePct) : null,
+      marketValue: round2(marketValue),
+      dayPnl: round2(dayPnl),
+      isExtended: hasExt,
+    });
+  }
+
+  for (const p of positions) {
+    p.weightPct = totalMarketValue > 0 ? round2((p.marketValue / totalMarketValue) * 100) : 0;
+  }
+  positions.sort((a, b) => Math.abs(b.dayPnl) - Math.abs(a.dayPnl));
+
+  const symbols = positions.map((p) => p.symbol);
+  const catalysts = buildCalendarEvents({
+    quotesMap,
+    symbols,
+    referenceIso,
+    horizonDays,
+  });
+
+  const estDailyPct =
+    totalMarketValue - estDailyPnl > 0
+      ? round2((estDailyPnl / (totalMarketValue - estDailyPnl)) * 100)
+      : null;
+
+  return {
+    holdingsCount: positions.length,
+    totalMarketValue: round2(totalMarketValue),
+    estDailyPnl: round2(estDailyPnl),
+    estDailyPct,
+    topMovers: positions.slice(0, 5),
+    catalysts: catalysts.slice(0, 6),
+  };
+}
+

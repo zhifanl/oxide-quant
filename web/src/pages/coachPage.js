@@ -12,7 +12,13 @@ import {
   persistSyncedTradesBatch,
   updateSyncedTradeEmotion,
 } from "../services/cloudSync.js";
+import { buildRouteHref } from "../router.js";
 import { executeTradingPsychologyAnalysis } from "../services/engine.js";
+import {
+  isMemberFeatureUnlocked,
+  renderGoldLockBadgeHtml,
+  renderGoldLockCardHtml,
+} from "../services/memberLocks.js";
 import { mountCoachRoomPanel } from "./coachRoomPanel.js";
 import { mountCoachTaxPanel } from "./coachTaxPanel.js";
 import { state, subscribeStore } from "../store.js";
@@ -26,7 +32,7 @@ import {
   gradeCssClass,
   showToast,
 } from "../utils/format.js";
-import { t } from "../utils/i18n.js";
+import { getLang, t } from "../utils/i18n.js";
 
 const BEHAVIOR_TAG_META = {
   FOMO_CHASE: { label: "FOMO Chase", cls: "badge-warn" },
@@ -99,15 +105,16 @@ export function createPageController({ navigateTo }) {
         </div>
 
         <div class="page-subtabs" id="coach-subtabs" role="tablist">
-          <button type="button" class="subtab-btn ${tab === "overview" ? "active" : ""}" data-ctab="overview">Psychology Audit &amp; AI Coach</button>
+          <button type="button" class="subtab-btn ${tab === "overview" ? "active" : ""}" data-ctab="overview"><span>Psychology Audit &amp; AI Coach</span><span class="coach-lock-slot" data-lock-tab="overview"></span></button>
           <button type="button" class="subtab-btn ${tab === "import" ? "active" : ""}" data-ctab="import">Connect &amp; Import Brokers (${fillsCount} Fills)</button>
-          <button type="button" class="subtab-btn ${tab === "ledger" ? "active" : ""}" data-ctab="ledger">Audited Trade Ledger &amp; Emotions</button>
-          <button type="button" class="subtab-btn ${tab === "tax" ? "active" : ""}" data-ctab="tax">Tax Report (ACB &amp; Superficial Loss)</button>
-          <button type="button" class="subtab-btn ${tab === "room" ? "active" : ""}" data-ctab="room">Room Tracker (TFSA / RRSP / FHSA)</button>
+          <button type="button" class="subtab-btn ${tab === "ledger" ? "active" : ""}" data-ctab="ledger"><span>Audited Trade Ledger &amp; Emotions</span><span class="coach-lock-slot" data-lock-tab="ledger"></span></button>
+          <button type="button" class="subtab-btn ${tab === "tax" ? "active" : ""}" data-ctab="tax"><span>Tax Report (ACB &amp; Superficial Loss)</span><span class="coach-lock-slot" data-lock-tab="tax"></span></button>
+          <button type="button" class="subtab-btn ${tab === "room" ? "active" : ""}" data-ctab="room"><span>Room Tracker (TFSA / RRSP / FHSA)</span><span class="coach-lock-slot" data-lock-tab="room"></span></button>
         </div>
 
         <!-- ==================== TAB 1: PSYCHOLOGY AUDIT & AI COACH ==================== -->
         <div data-ctab-pane="overview" style="display:${tab === "overview" ? "flex" : "none"};flex-direction:column;gap:14px;">
+          <div id="coach-overview-lock-slot" hidden></div>
           <div class="surface-card coach-empty-showcase" id="coach-empty-state" style="display:${fillsCount === 0 ? "block" : "none"};padding:22px;">
             <div class="coach-empty-grid">
               <div style="min-width:0;">
@@ -449,6 +456,8 @@ export function createPageController({ navigateTo }) {
 
         <!-- ==================== TAB 3: AUDITED TRADE LEDGER & EMOTIONS ==================== -->
         <div data-ctab-pane="ledger" style="display:${tab === "ledger" ? "flex" : "none"};flex-direction:column;gap:14px;">
+          <div id="coach-ledger-lock-slot" hidden></div>
+          <div id="coach-ledger-body" style="display:flex;flex-direction:column;gap:14px;">
           <div class="surface-card">
             <div class="card-header" style="flex-wrap:wrap;gap:10px;">
               <div>
@@ -524,6 +533,7 @@ export function createPageController({ navigateTo }) {
               </table>
             </div>
           </div>
+          </div>
         </div>
 
         <!-- ==================== TAB 4: CANADIAN TAX REPORT (ACB & SUPERFICIAL LOSS) ==================== -->
@@ -539,6 +549,92 @@ export function createPageController({ navigateTo }) {
     `;
   }
 
+  function isCoachUnlocked() {
+    return isMemberFeatureUnlocked(state.user, state.entitlement);
+  }
+
+  function ensureUnlockedSubpanels() {
+    if (!isCoachUnlocked()) return;
+    if (!taxPanel && $("coach-tax-panel")) {
+      taxPanel = mountCoachTaxPanel($("coach-tax-panel"));
+    }
+    if (!roomPanel && $("coach-room-panel")) {
+      roomPanel = mountCoachRoomPanel($("coach-room-panel"));
+    }
+    if (!aiBriefCtrl && $("coach-ai-brief-slot")) {
+      aiBriefCtrl = mountAiBriefCard($("coach-ai-brief-slot"), {
+        scope: "psychology",
+        title: t("AI Ledger Audit Brief", "AI 交易账本审计简报"),
+        subtitle: t(
+          "One-line verdict + deep dive grounded strictly in your own audited numbers (calculation & audit data only, not advice)",
+          "一句话结论 + 深度拆解，所有数字均严格溯源至你的真实成交记录（仅数据统计，不构成投资建议）"
+        ),
+        getRawData: () => state.psychologyReport,
+        followUpChips: [
+          t("Where Is My Biggest Dollar Leak?", "我最大的资金漏损在哪里？"),
+          t("Diagnose My Revenge & Tilt Trades", "拆解我的情绪返场与报复交易"),
+          t("Did I Cut Winners Too Early (MFE)?", "我是否过早止盈（MFE 捕获率）？"),
+          t("FOMO Chasing vs. Pullback Win Rate", "高位追涨 vs 回调入场胜率对比"),
+          t("Active Trading vs. Zero-Churn Hold", "主动交易 vs 原地持有（零折腾）对比"),
+        ],
+      });
+    }
+  }
+
+  function syncCoachLockState() {
+    const unlocked = isCoachUnlocked();
+    const lang = getLang();
+    const ctaHref = buildRouteHref("membership");
+    document.querySelectorAll(".coach-lock-slot[data-lock-tab]").forEach((slot) => {
+      slot.innerHTML = unlocked ? "" : renderGoldLockBadgeHtml(lang, { compact: true });
+    });
+    const ovLock = $("coach-overview-lock-slot");
+    const ldLock = $("coach-ledger-lock-slot");
+    const ldBody = $("coach-ledger-body");
+    if (!unlocked) {
+      aiBriefCtrl?.destroy();
+      aiBriefCtrl = null;
+      taxPanel = null;
+      roomPanel = null;
+      const cardHtml = renderGoldLockCardHtml("coach_deep_audit", { lang, ctaHref });
+      if (ovLock) {
+        ovLock.hidden = false;
+        ovLock.innerHTML = cardHtml;
+      }
+      if ($("coach-empty-state")) $("coach-empty-state").style.display = "none";
+      if ($("coach-audit-body")) $("coach-audit-body").style.display = "none";
+      if ($("coach-ai-brief-slot")) $("coach-ai-brief-slot").innerHTML = "";
+      if ($("coach-bias-grid")) $("coach-bias-grid").innerHTML = "";
+      if ($("coach-guardrails-list")) $("coach-guardrails-list").innerHTML = "";
+      if ($("coach-thesis-tbody")) $("coach-thesis-tbody").innerHTML = "";
+      if ($("coach-edge-tbody")) $("coach-edge-tbody").innerHTML = "";
+      if ($("coach-monthly-heatmap-slot")) $("coach-monthly-heatmap-slot").innerHTML = "";
+      if (ldLock) {
+        ldLock.hidden = false;
+        ldLock.innerHTML = cardHtml;
+      }
+      if (ldBody) ldBody.style.display = "none";
+      if ($("coach-rt-tbody")) $("coach-rt-tbody").innerHTML = "";
+      if ($("coach-raw-fills-tbody")) $("coach-raw-fills-tbody").innerHTML = "";
+      if ($("coach-tax-panel")) $("coach-tax-panel").innerHTML = cardHtml;
+      if ($("coach-room-panel")) $("coach-room-panel").innerHTML = cardHtml;
+      return;
+    }
+    if (ovLock) {
+      ovLock.hidden = true;
+      ovLock.innerHTML = "";
+    }
+    if (ldLock) {
+      ldLock.hidden = true;
+      ldLock.innerHTML = "";
+    }
+    if (ldBody) ldBody.style.display = "flex";
+    ensureUnlockedSubpanels();
+    const fillsCount = (state.syncedTrades || []).length;
+    if ($("coach-empty-state")) $("coach-empty-state").style.display = fillsCount === 0 ? "block" : "none";
+    if ($("coach-audit-body")) $("coach-audit-body").style.display = fillsCount > 0 ? "flex" : "none";
+  }
+
   function switchSubtab(nextTab) {
     state.coachActiveSubtab = nextTab;
     document.querySelectorAll("#coach-subtabs .subtab-btn").forEach((b) => {
@@ -547,6 +643,10 @@ export function createPageController({ navigateTo }) {
     document.querySelectorAll("[data-ctab-pane]").forEach((p) => {
       p.style.display = p.dataset.ctabPane === nextTab ? "flex" : "none";
     });
+    if (!isCoachUnlocked()) {
+      syncCoachLockState();
+      return;
+    }
     if (nextTab === "overview" && state.psychologyReport) {
       requestAnimationFrame(() => renderEquityAndHeatmap(state.psychologyReport));
     }
@@ -795,10 +895,14 @@ export function createPageController({ navigateTo }) {
     const importTabBtn = document.querySelector('#coach-subtabs .subtab-btn[data-ctab="import"]');
     if (importTabBtn) importTabBtn.textContent = `Connect & Import Brokers (${fillsCount} Fills)`;
 
+    renderSourcesList();
+    if (!isCoachUnlocked()) {
+      syncCoachLockState();
+      return;
+    }
     if ($("coach-empty-state")) $("coach-empty-state").style.display = fillsCount === 0 ? "block" : "none";
     if ($("coach-audit-body")) $("coach-audit-body").style.display = fillsCount > 0 ? "flex" : "none";
 
-    renderSourcesList();
     renderRawFillsTable();
     if (!rep || fillsCount === 0) return;
 
@@ -929,6 +1033,10 @@ export function createPageController({ navigateTo }) {
   }
 
   async function runFullAnalysis({ silent = false } = {}) {
+    if (!isCoachUnlocked()) {
+      syncCoachLockState();
+      return;
+    }
     const fills = state.syncedTrades || [];
     if (!fills.length) {
       state.psychologyReport = null;
@@ -1007,32 +1115,16 @@ export function createPageController({ navigateTo }) {
     async mount(outlet) {
       outlet.innerHTML = template();
       renderBrokerGuide();
-      taxPanel = mountCoachTaxPanel($("coach-tax-panel"));
-      roomPanel = mountCoachRoomPanel($("coach-room-panel"));
-      if (activeTab() === "tax") {
-        if (state.taxReport) taxPanel.render();
-        else taxPanel.refresh();
+      syncCoachLockState();
+      if (isCoachUnlocked()) {
+        if (activeTab() === "tax") {
+          if (state.taxReport) taxPanel?.render();
+          else taxPanel?.refresh();
+        }
+        if (activeTab() === "room") {
+          roomPanel?.render();
+        }
       }
-      if (activeTab() === "room") {
-        roomPanel.render();
-      }
-
-      aiBriefCtrl = mountAiBriefCard($("coach-ai-brief-slot"), {
-        scope: "psychology",
-        title: t("AI Ledger Audit Brief", "AI 交易账本审计简报"),
-        subtitle: t(
-          "One-line verdict + deep dive grounded strictly in your own audited numbers (calculation & audit data only, not advice)",
-          "一句话结论 + 深度拆解，所有数字均严格溯源至你的真实成交记录（仅数据统计，不构成投资建议）"
-        ),
-        getRawData: () => state.psychologyReport,
-        followUpChips: [
-          t("Where Is My Biggest Dollar Leak?", "我最大的资金漏损在哪里？"),
-          t("Diagnose My Revenge & Tilt Trades", "拆解我的情绪返场与报复交易"),
-          t("Did I Cut Winners Too Early (MFE)?", "我是否过早止盈（MFE 捕获率）？"),
-          t("FOMO Chasing vs. Pullback Win Rate", "高位追涨 vs 回调入场胜率对比"),
-          t("Active Trading vs. Zero-Churn Hold", "主动交易 vs 原地持有（零折腾）对比"),
-        ],
-      });
 
       outlet.querySelectorAll("#coach-subtabs .subtab-btn").forEach((btn) => {
         btn.addEventListener("click", () => switchSubtab(btn.dataset.ctab));
@@ -1272,36 +1364,54 @@ export function createPageController({ navigateTo }) {
       });
 
       unsubStore = subscribeStore((topic) => {
+        if (topic === "auth" || topic === "entitlement") {
+          syncCoachLockState();
+          if (isCoachUnlocked()) {
+            renderRawFillsTable();
+            if (activeTab() === "tax") taxPanel?.refresh();
+            if (activeTab() === "room") roomPanel?.render();
+            if ((state.syncedTrades || []).length > 0) runFullAnalysis({ silent: true });
+          }
+        }
         if (topic === "lang") {
           renderBrokerGuide();
           renderSourcesList();
+          if (!isCoachUnlocked()) {
+            syncCoachLockState();
+          }
         }
         if (topic === "synced_trades" || topic === "cloud_synced") {
           state.taxReport = null;
           state.taxSelectedYear = 0;
-          if (activeTab() === "tax") taxPanel?.refresh();
-          if (activeTab() === "room") roomPanel?.render();
+          if (isCoachUnlocked()) {
+            if (activeTab() === "tax") taxPanel?.refresh();
+            if (activeTab() === "room") roomPanel?.render();
+          }
         }
-        if (topic === "lang" && activeTab() === "tax") taxPanel?.render();
-        if (topic === "lang" && activeTab() === "room") roomPanel?.render();
+        if (topic === "lang" && isCoachUnlocked() && activeTab() === "tax") taxPanel?.render();
+        if (topic === "lang" && isCoachUnlocked() && activeTab() === "room") roomPanel?.render();
         if (topic === "cloud_synced") {
           renderSourcesList();
-          renderRawFillsTable();
-          if ((state.syncedTrades || []).length > 0) runFullAnalysis({ silent: true });
+          if (isCoachUnlocked()) {
+            renderRawFillsTable();
+            if ((state.syncedTrades || []).length > 0) runFullAnalysis({ silent: true });
+          }
         }
       });
 
       renderSourcesList();
-      renderRawFillsTable();
-      if ((state.syncedTrades || []).length > 0) {
-        if (
-          state.psychologyReport &&
-          state.psychologyReport.summary?.total_fills === state.syncedTrades.length &&
-          state.psychologyReport.lot_method === state.psychologyLotMethod
-        ) {
-          renderReport(state.psychologyReport);
-        } else {
-          await runFullAnalysis({ silent: true });
+      if (isCoachUnlocked()) {
+        renderRawFillsTable();
+        if ((state.syncedTrades || []).length > 0) {
+          if (
+            state.psychologyReport &&
+            state.psychologyReport.summary?.total_fills === state.syncedTrades.length &&
+            state.psychologyReport.lot_method === state.psychologyLotMethod
+          ) {
+            renderReport(state.psychologyReport);
+          } else {
+            await runFullAnalysis({ silent: true });
+          }
         }
       }
     },
