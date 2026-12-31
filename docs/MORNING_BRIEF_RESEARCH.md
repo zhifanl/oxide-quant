@@ -84,7 +84,20 @@ Every number displayed in the Morning Brief traces directly to live OxideQuant s
 |---|---|---|
 | **Benchmarks & VIX** | `state.marketPulse.benchmarks` (SPX/SPY, NDX/QQQ, RUT/IWM, VIX, Gold, Oil, BTC) | Overnight futures (`ES`/`NQ`) use index/ETF benchmark tape when continuous CME futures ticks are unavailable. |
 | **Base Rates** | Static peer-reviewed / empirical tables (`GAP_BASE_RATES`, `VIX_REGIME_BASE_RATES`) | Explicitly labeled with `n`, `period` (`1994–2025` / `1993–2026`), and source; historical statistics only, never predictions. |
-| **Pre-Market Movers** | `state.watchlistQuotes` (`extended_change_pct` when in pre/post session, falling back to `change_pct`) + `volume` | Covers user's tracked watchlist symbols (not full-market screener); flags `unreported` volume honestly when feed omits it. |
+| **Pre-Market Movers** | `state.watchlistQuotes` (`extended_change_pct` when in pre/post session, falling back to `change_pct`) + `extended_volume` / `volume` | Tracks the curated 48-ticker `GENERAL_MARKET_BASKET` (never user portfolio/trades); flags `unreported` volume honestly when feed omits it. |
 | **Market Temperature** | Proxy computed from live `VIX`, sector breadth (% of tracked sector ETFs positive), and `spread_10y_2y_bps` | Clearly labeled as a **Live Proxy** until full composite Market Temperature (#21) feeds (Put/Call ratio, HY credit OAS, NAAIM) are connected. |
-| **Member Holdings Today** | `state.portfolioLots`, `state.syncedTrades`, `state.optionContracts` + `state.watchlistQuotes` via `portfolioHealth.js` | Requires user to hold synced/manual lots or option contracts; gated behind active membership. |
-| **Today / Tomorrow Calendar** | Watchlist & portfolio `next_earnings_date` and `div_ex_date` | Live U.S. macro economic release calendar (CPI/NFP/FOMC) and Fed speaker schedule are not yet connected via API and are explicitly noted as pending. |
+| **Today / Tomorrow Calendar** | `GENERAL_MARKET_BASKET` `next_earnings_date` and `div_ex_date` | Live U.S. macro economic release calendar (CPI/NFP/FOMC) and Fed speaker schedule are not yet connected via API and are explicitly noted as pending. |
+
+---
+
+## 6. Expanded `GENERAL_MARKET_BASKET` Research & Methodology (48 Tickers)
+
+To keep Pre-Market Movers strictly decoupled from personal holdings while covering both **index-moving mega-caps** and **high-beta institutional flow**, the general basket was expanded from 12 to **48 high-liquidity U.S. tickers** (fetched in two parallel `<= 25`-symbol batches to respect edge quote caps).
+
+### Inclusion Criteria & Anti-Noise Guardrails
+1. **Top-Cap Anchors (`TOP_CAP_LEADERS`, 22 symbols)**: Selected from the largest S&P 500 index weights ([Slickcharts S&P 500](https://www.slickcharts.com/sp500), Dec 2026) and highest daily U.S. dollar volume ([TradingView Most Active](https://www.tradingview.com/markets/stocks-usa/market-movers-active/)), diversified across Tech, Semiconductors, Financials, Healthcare, Consumer Staples, Energy, and Media:
+   - `AAPL`, `MSFT`, `NVDA`, `AMZN`, `GOOGL`, `META`, `AVGO`, `BRK.B`, `LLY`, `WMT`, `JPM`, `V`, `MA`, `XOM`, `CVX`, `JNJ`, `ABBV`, `UNH`, `COST`, `ORCL`, `NFLX`, `GS`.
+2. **Liquid High-Beta Leaders (`HIGH_BETA_LEADERS`, 23 symbols)**: Grounded in the top holdings of the **Invesco S&P 500 High Beta ETF (`SPHB`)** ([Robinhood SPHB](https://robinhood.com/us/en/stocks/SPHB/), [ETFdb SPHB](https://etfdb.com/etf/SPHB/), Dec 2026), TradingView dollar-volume leaders, and liquid high-beta AI / Semis / Optical / Fintech / Crypto / Energy-Transition proxies ([Insider Monkey](https://www.insidermonkey.com/blog/10-best-high-beta-stocks-to-buy-now-1603813/), [Tickertape](https://www.tickertape.in/us-stocks/collections/high-beta-us-stocks)):
+   - `TSLA`, `AMD`, `MU`, `PLTR`, `INTC`, `MRVL`, `SMCI`, `PANW`, `CRWD`, `ANET`, `APP`, `WDC`, `COHR`, `LITE`, `TER`, `SNDK`, `MSTR`, `COIN`, `HOOD`, `IONQ`, `BE`, `FCX`, `GEV`.
+3. **Core Benchmarks (`BASKET_BENCHMARKS`, 3 symbols)**: `SPY` (S&P 500), `QQQ` (Nasdaq 100), and `IWM` (Russell 2000 small-cap/high-beta breadth).
+4. **Micro-Cap Exclusion**: Raw "highest beta" screens (e.g., TradingView high-beta sort) are dominated by sub-$50M illiquid micro-caps whose pre-market prints reflect thin-book noise rather than institutional price discovery. Every ticker in `GENERAL_MARKET_BASKET` is a large/mid-cap liquid equity or flagship ETF, and each mover still carries both its **Tier Badge** (`Index` / `Top Cap` / `High Beta`) and **Volume Quality Badge** (`Real Money` / `Moderate Vol` / `Thin Book`).

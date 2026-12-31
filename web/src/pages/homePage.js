@@ -12,6 +12,7 @@ import {
 import {
   GENERAL_MARKET_BASKET,
   buildMorningBrief,
+  chunkSymbols,
   formatMorningBriefShareText,
 } from "../services/morningBrief.js";
 import { notifyStore, saveJsonStorage, state, subscribeStore } from "../store.js";
@@ -348,15 +349,16 @@ export function createPageController({ navigateTo }) {
       : `<span class="badge mono-val">${escapeHtml(isZh ? brief.temperature.labelZh : brief.temperature.labelEn)}</span>`;
 
     const moversHtml = brief.movers.length
-      ? brief.movers.slice(0, 5).map((m) => {
+      ? brief.movers.slice(0, 6).map((m) => {
           const cls = m.movePct >= 0 ? "positive" : "negative";
           const volTone = m.volumeQuality.tier === "real_money" ? "badge-pass" : m.volumeQuality.tier === "thin_noise" ? "badge-fail" : "badge-warn";
+          const tierLabel = m.basketTier ? (isZh ? m.basketTier.labelZh : m.basketTier.labelEn) : "";
           return `<button type="button" class="saved-wl-row" style="width:100%;text-align:left;cursor:pointer;" data-mb-sym="${escapeHtml(m.symbol)}">
-            <span style="display:flex;align-items:center;gap:6px;"><strong class="mono-val">${escapeHtml(m.symbol)}</strong><span class="mono-val ${cls}" style="font-weight:600;">${fmtPct(m.movePct)}</span><span style="font-size:10px;color:var(--text-muted);">${escapeHtml(m.sessionTag)}</span></span>
+            <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;"><strong class="mono-val">${escapeHtml(m.symbol)}</strong><span class="mono-val ${cls}" style="font-weight:600;">${fmtPct(m.movePct)}</span><span style="font-size:10px;color:var(--text-muted);">${escapeHtml(m.sessionTag)}</span>${tierLabel ? `<span class="pill-tag" style="font-size:9.5px;padding:1px 6px;">${escapeHtml(tierLabel)}</span>` : ""}</span>
             <span class="badge ${volTone}" style="font-size:10px;">${escapeHtml(isZh ? m.volumeQuality.labelZh : m.volumeQuality.labelEn)}</span>
           </button>`;
         }).join("")
-      : `<div style="font-size:11.5px;color:var(--text-muted);">${isZh ? "正在加载美股旗舰篮子盘前异动与量能质量..." : "Loading flagship market basket movers & volume quality..."}</div>`;
+      : `<div style="font-size:11.5px;color:var(--text-muted);">${isZh ? "正在加载 48 只巨头与高贝塔篮子盘前异动与量能质量..." : "Loading 48-ticker top-cap & high-beta basket movers..."}</div>`;
 
     const calHtml = brief.calendar.length
       ? brief.calendar.slice(0, 6).map((c) => `<span class="badge ${c.kind === "earnings" ? "badge-warn" : "badge-pass"} mono-val">${escapeHtml(c.symbol)} · ${escapeHtml(isZh ? c.labelZh : c.labelEn)} (${escapeHtml(c.date)})</span>`).join("")
@@ -389,7 +391,7 @@ export function createPageController({ navigateTo }) {
           <div style="font-size:11.5px;color:var(--text-secondary);line-height:1.45;border-top:1px solid var(--border);padding-top:6px;">${escapeHtml(isZh ? brief.gapContext.labelZh : brief.gapContext.labelEn)}</div>
         </div>
         <div class="kpi-card" style="display:flex;flex-direction:column;gap:6px;">
-          <div class="kpi-label">${isZh ? "盘前热门篮子异动与量能质量" : "Market Basket Movers & Volume Quality"}</div>
+          <div class="kpi-label">${isZh ? "巨头与高贝塔篮子异动 · 量能质量" : "Top-Cap & High-Beta Movers · Volume Quality"}</div>
           <div style="display:flex;flex-direction:column;gap:5px;">${moversHtml}</div>
         </div>
       </div>
@@ -894,7 +896,9 @@ export function createPageController({ navigateTo }) {
           return fetchSectorTrends(force).catch(() => null);
         }),
         syms.length ? fetchWatchlistQuotes(syms, true) : Promise.resolve([]),
-        fetchWatchlistQuotes(GENERAL_MARKET_BASKET, false),
+        ...chunkSymbols(GENERAL_MARKET_BASKET, 25).map((chunk) =>
+          fetchWatchlistQuotes(chunk, false)
+        ),
       ];
       if (!state.discoveredInstitutions?.length) {
         tasks.push(

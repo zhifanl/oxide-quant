@@ -1,11 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  BASKET_BENCHMARKS,
   GAP_BASE_RATES,
   GENERAL_MARKET_BASKET,
+  HIGH_BETA_LEADERS,
+  TOP_CAP_LEADERS,
   VIX_REGIME_BASE_RATES,
   buildCalendarEvents,
   buildMorningBrief,
+  chunkSymbols,
+  classifyBasketTier,
   classifyGapBaseRate,
   classifyPreMarketVolumeQuality,
   classifyVixRegime,
@@ -43,8 +48,9 @@ function makeQuotesMap() {
         change_pct: 1.1,
         extended_last: 146.0,
         extended_change_pct: 2.45,
+        extended_volume: 1_200_000,
         extended_type: "Pre",
-        volume: 1_200_000,
+        volume: 55_000_000,
         next_earnings_date: "2026-06-15",
       },
     ],
@@ -72,6 +78,15 @@ function makeQuotesMap() {
       },
     ],
     [
+      "MSTR",
+      {
+        name: "Strategy Inc",
+        last: 380.0,
+        change_pct: 5.4,
+        volume: 900_000,
+      },
+    ],
+    [
       "MSFT",
       {
         name: "Microsoft",
@@ -94,6 +109,25 @@ function makeQuotesMap() {
   ]);
 }
 
+test("GENERAL_MARKET_BASKET expands to 48 deduplicated benchmarks, top-cap, and liquid high-beta leaders", () => {
+  assert.equal(BASKET_BENCHMARKS.length, 3);
+  assert.equal(TOP_CAP_LEADERS.length, 22);
+  assert.equal(HIGH_BETA_LEADERS.length, 23);
+  assert.equal(GENERAL_MARKET_BASKET.length, 48);
+  assert.equal(new Set(GENERAL_MARKET_BASKET).size, 48);
+
+  assert.equal(classifyBasketTier("SPY").key, "benchmark");
+  assert.equal(classifyBasketTier("AAPL").key, "top_cap");
+  assert.equal(classifyBasketTier("MSTR").key, "high_beta");
+  assert.equal(classifyBasketTier("PLTR").key, "high_beta");
+  assert.equal(classifyBasketTier("UNKNOWN").key, "market");
+
+  const chunks = chunkSymbols(GENERAL_MARKET_BASKET, 25);
+  assert.equal(chunks.length, 2);
+  assert.equal(chunks[0].length, 25);
+  assert.equal(chunks[1].length, 23);
+});
+
 test("nextTradingDayIso handles weekdays and skips weekends (Fri/Sat/Sun -> Mon)", () => {
   assert.equal(nextTradingDayIso("2026-06-15"), "2026-06-16");
   assert.equal(nextTradingDayIso("2026-06-19"), "2026-06-22");
@@ -101,9 +135,18 @@ test("nextTradingDayIso handles weekdays and skips weekends (Fri/Sat/Sun -> Mon)
   assert.equal(nextTradingDayIso("2026-06-21"), "2026-06-22");
 });
 
-test("classifyPreMarketVolumeQuality distinguishes real money, moderate, thin book, and unreported", () => {
+test("classifyPreMarketVolumeQuality distinguishes real money, moderate, thin book, extended_volume, and unreported", () => {
   assert.equal(classifyPreMarketVolumeQuality({ volume: 600_000, last: 20 }).tier, "real_money");
   assert.equal(classifyPreMarketVolumeQuality({ volume: 80_000, extended_last: 400 }).tier, "real_money");
+  assert.equal(
+    classifyPreMarketVolumeQuality({
+      extended_change_pct: 1.5,
+      extended_volume: 10_000,
+      extended_last: 20,
+      volume: 50_000_000,
+    }).tier,
+    "thin_noise"
+  );
   assert.equal(classifyPreMarketVolumeQuality({ volume: 120_000, last: 20 }).tier, "moderate");
   assert.equal(classifyPreMarketVolumeQuality({ volume: 20_000, last: 300 }).tier, "moderate");
   assert.equal(classifyPreMarketVolumeQuality({ volume: 5_000, last: 20 }).tier, "thin_noise");
@@ -181,19 +224,24 @@ test("computeMarketTemperatureProxy computes transparent score and discloses mis
   assert.equal(cool.regime, "cool");
 });
 
-test("extractPreMarketMovers draws strictly from general basket and ignores private/non-basket tickers", () => {
-  assert.ok(GENERAL_MARKET_BASKET.includes("NVDA"));
-  const movers = extractPreMarketMovers(makeQuotesMap(), GENERAL_MARKET_BASKET, 5);
-  assert.equal(movers.length, 4);
+test("extractPreMarketMovers draws strictly from general basket with basketTier and ignores private tickers", () => {
+  const movers = extractPreMarketMovers(makeQuotesMap(), GENERAL_MARKET_BASKET, 6);
+  assert.equal(movers.length, 5);
   assert.ok(!movers.some((m) => m.symbol === "USER_PRIVATE_TICKER"));
-  assert.equal(movers[0].symbol, "TSLA"); // 3.1%
-  assert.equal(movers[0].volumeQuality.tier, "thin_noise");
-  assert.equal(movers[1].symbol, "NVDA"); // +2.45% Pre
-  assert.equal(movers[1].isExtended, true);
-  assert.equal(movers[1].volumeQuality.tier, "real_money");
+  assert.equal(movers[0].symbol, "MSTR"); // 5.4% high_beta
+  assert.equal(movers[0].basketTier.key, "high_beta");
+  assert.equal(movers[0].volumeQuality.tier, "real_money");
+  assert.equal(movers[1].symbol, "TSLA"); // 3.1%
+  assert.equal(movers[1].basketTier.key, "high_beta");
+  assert.equal(movers[1].volumeQuality.tier, "thin_noise");
+  assert.equal(movers[2].symbol, "NVDA"); // +2.45% Pre
+  assert.equal(movers[2].basketTier.key, "top_cap");
+  assert.equal(movers[2].isExtended, true);
+  assert.equal(movers[2].volumeQuality.tier, "real_money");
 
   const objMovers = extractPreMarketMovers({ SPY: { last: 500, change_pct: 0.9, volume: 900_000 } }, ["SPY"], 2);
   assert.equal(objMovers.length, 1);
+  assert.equal(objMovers[0].basketTier.key, "benchmark");
   assert.equal(objMovers[0].volumeQuality.tier, "real_money");
 });
 
@@ -232,9 +280,11 @@ test("buildMorningBrief supports today vs preview_tomorrow and excludes private 
 
   assert.match(shareEn, /n=8,530/);
   assert.match(shareEn, /1994-2025/);
+  assert.match(shareEn, /High Beta/);
   assert.ok(!shareEn.includes("USER_PRIVATE_TICKER"));
   assert.ok(!shareZh.includes("USER_PRIVATE_TICKER"));
   assert.match(shareZh, /明日预览/);
+  assert.match(shareZh, /高贝塔/);
   assert.match(shareZh, /不构成走势预测/);
   assert.ok(!/\p{Extended_Pictographic}/u.test(shareEn));
   assert.ok(!/\p{Extended_Pictographic}/u.test(shareZh));

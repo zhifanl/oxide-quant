@@ -9,20 +9,92 @@
 
 import { daysBetweenIso } from "./portfolioHealth.js";
 
-export const GENERAL_MARKET_BASKET = [
-  "SPY",
-  "QQQ",
-  "NVDA",
+export const BASKET_BENCHMARKS = ["SPY", "QQQ", "IWM"];
+
+export const TOP_CAP_LEADERS = [
   "AAPL",
   "MSFT",
+  "NVDA",
   "AMZN",
-  "META",
   "GOOGL",
+  "META",
+  "AVGO",
+  "BRK.B",
+  "LLY",
+  "WMT",
+  "JPM",
+  "V",
+  "MA",
+  "XOM",
+  "CVX",
+  "JNJ",
+  "ABBV",
+  "UNH",
+  "COST",
+  "ORCL",
+  "NFLX",
+  "GS",
+];
+
+export const HIGH_BETA_LEADERS = [
   "TSLA",
   "AMD",
-  "AVGO",
-  "JPM",
+  "MU",
+  "PLTR",
+  "INTC",
+  "MRVL",
+  "SMCI",
+  "PANW",
+  "CRWD",
+  "ANET",
+  "APP",
+  "WDC",
+  "COHR",
+  "LITE",
+  "TER",
+  "SNDK",
+  "MSTR",
+  "COIN",
+  "HOOD",
+  "IONQ",
+  "BE",
+  "FCX",
+  "GEV",
 ];
+
+export const GENERAL_MARKET_BASKET = Array.from(
+  new Set([...BASKET_BENCHMARKS, ...TOP_CAP_LEADERS, ...HIGH_BETA_LEADERS])
+);
+
+const BENCHMARK_SET = new Set(BASKET_BENCHMARKS);
+const TOP_CAP_SET = new Set(TOP_CAP_LEADERS);
+const HIGH_BETA_SET = new Set(HIGH_BETA_LEADERS);
+
+export function classifyBasketTier(symbol) {
+  const sym = String(symbol || "").trim().toUpperCase();
+  if (BENCHMARK_SET.has(sym)) {
+    return { key: "benchmark", labelEn: "Index", labelZh: "指数" };
+  }
+  if (TOP_CAP_SET.has(sym)) {
+    return { key: "top_cap", labelEn: "Top Cap", labelZh: "巨头" };
+  }
+  if (HIGH_BETA_SET.has(sym)) {
+    return { key: "high_beta", labelEn: "High Beta", labelZh: "高贝塔" };
+  }
+  return { key: "market", labelEn: "Market", labelZh: "美股" };
+}
+
+export function chunkSymbols(symbols = GENERAL_MARKET_BASKET, chunkSize = 25) {
+  const size = Math.max(1, Math.floor(Number(chunkSize) || 25));
+  const unique = Array.from(
+    new Set((symbols || []).map((s) => String(s || "").trim().toUpperCase()).filter(Boolean))
+  );
+  const chunks = [];
+  for (let i = 0; i < unique.length; i += size) {
+    chunks.push(unique.slice(i, i + size));
+  }
+  return chunks;
+}
 
 export const GAP_BASE_RATES = {
   period: "1994-2025",
@@ -131,7 +203,10 @@ export function nextTradingDayIso(todayIso = new Date().toISOString().slice(0, 1
  * from thin-book prints (grounded in Barclay & Hendershott / Coalition Greenwich).
  */
 export function classifyPreMarketVolumeQuality(quote = {}) {
-  const vol = Number(quote?.volume);
+  const hasExt = quote?.extended_change_pct != null && Number.isFinite(Number(quote?.extended_change_pct));
+  const extVol = Number(quote?.extended_volume);
+  const regVol = Number(quote?.volume);
+  const vol = hasExt && Number.isFinite(extVol) && extVol > 0 ? extVol : regVol;
   const px = Number(quote?.extended_last ?? quote?.last);
   if (!Number.isFinite(vol) || vol <= 0) {
     return {
@@ -340,7 +415,7 @@ export function computeMarketTemperatureProxy(marketPulse) {
 export function extractPreMarketMovers(
   quotesMap,
   basketSymbols = GENERAL_MARKET_BASKET,
-  limit = 5
+  limit = 6
 ) {
   const syms = Array.from(
     new Set(
@@ -374,6 +449,7 @@ export function extractPreMarketMovers(
       movePct: round2(movePct),
       isExtended: hasExt,
       sessionTag: hasExt ? String(q.extended_type || "Ext") : "1D",
+      basketTier: classifyBasketTier(sym),
       volumeQuality: classifyPreMarketVolumeQuality(q),
     });
   }
@@ -472,7 +548,7 @@ export function buildMorningBrief({
   const vixRegime = classifyVixRegime(vixBench?.last);
   const gapContext = classifyGapBaseRate(spxBench?.change_pct);
   const temperature = computeMarketTemperatureProxy(marketPulse);
-  const movers = extractPreMarketMovers(quotesMap, basketSymbols, 5);
+  const movers = extractPreMarketMovers(quotesMap, basketSymbols, 6);
 
   const calendar = buildCalendarEvents({
     quotesMap,
@@ -493,6 +569,7 @@ export function buildMorningBrief({
       ? { en: "After-Hours", zh: "盘后时段" }
       : { en: "Pre-Open Brief", zh: "盘前简报" };
 
+  const basketCount = Array.isArray(basketSymbols) ? basketSymbols.length : GENERAL_MARKET_BASKET.length;
   const dataGaps = [
     {
       en: "Benchmarks use live index/ETF tape when continuous CME overnight futures ticks are unavailable.",
@@ -503,8 +580,8 @@ export function buildMorningBrief({
       zh: "市场温度为实时代理值（VIX + 板块宽度 + 10Y-2Y 利差）；Put/Call、高收益利差与 NAAIM 待接入。",
     },
     {
-      en: "Movers & calendar track the general flagship U.S. equity basket (SPY, QQQ, NVDA, AAPL, MSFT, AMZN, META, GOOGL, TSLA, AMD, AVGO, JPM); live macro release & Fed speaker API feed is not yet connected.",
-      zh: "异动与日历追踪通用美股旗舰篮子（SPY、QQQ、NVDA、AAPL、MSFT、AMZN、META、GOOGL、TSLA、AMD、AVGO、JPM）；美国宏观数据与美联储官员日程 API 尚未接入。",
+      en: `Movers & calendar track the curated ${basketCount}-ticker U.S. equity basket (${BASKET_BENCHMARKS.length} benchmarks, ${TOP_CAP_LEADERS.length} top-cap leaders, ${HIGH_BETA_LEADERS.length} liquid high-beta names; micro-caps excluded); live macro release & Fed speaker API feed is not yet connected.`,
+      zh: `异动与日历追踪 ${basketCount} 只高流动性美股通用篮子（${BASKET_BENCHMARKS.length} 大指数 + ${TOP_CAP_LEADERS.length} 只巨头蓝筹 + ${HIGH_BETA_LEADERS.length} 只高贝塔活跃股，已剔除低流动性微盘）；美国宏观数据与美联储官员日程 API 尚未接入。`,
     },
   ];
 
@@ -580,14 +657,16 @@ export function formatMorningBriefShareText(brief, lang = brief?.lang || "en") {
 
   if (brief.movers?.length) {
     const topMovers = brief.movers
-      .slice(0, 4)
+      .slice(0, 5)
       .map((m) => {
         const sign = m.movePct >= 0 ? "+" : "";
+        const tierTag = m.basketTier ? (isZh ? m.basketTier.labelZh : m.basketTier.labelEn) : "";
         const qTag = isZh ? m.volumeQuality.labelZh : m.volumeQuality.labelEn;
-        return `${m.symbol} ${sign}${m.movePct.toFixed(2)}% [${qTag}]`;
+        const tagStr = tierTag ? `${tierTag} | ${qTag}` : qTag;
+        return `${m.symbol} ${sign}${m.movePct.toFixed(2)}% [${tagStr}]`;
       })
       .join(" | ");
-    lines.push(isZh ? `热门篮子异动: ${topMovers}` : `Market Basket Movers: ${topMovers}`);
+    lines.push(isZh ? `巨头与高贝塔异动: ${topMovers}` : `Top-Cap & High-Beta Movers: ${topMovers}`);
   }
 
   if (brief.calendar?.length) {
