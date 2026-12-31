@@ -390,6 +390,40 @@ function validUuidOrNull(raw) {
   return UUID_RE.test(s) ? s : null;
 }
 
+function extractInvoiceSubscription(obj) {
+  const direct = obj?.subscription ? String(obj.subscription) : null;
+  if (direct) return direct;
+  const parentSub = obj?.parent?.subscription_details?.subscription
+    ? String(obj.parent.subscription_details.subscription)
+    : null;
+  if (parentSub) return parentSub;
+  const lineSub = obj?.lines?.data?.[0]?.parent?.subscription_item_details?.subscription
+    ? String(obj.lines.data[0].parent.subscription_item_details.subscription)
+    : null;
+  return lineSub;
+}
+
+function extractInvoiceMetadata(obj) {
+  const candidates = [
+    obj?.parent?.subscription_details?.metadata,
+    obj?.subscription_details?.metadata,
+    obj?.lines?.data?.[0]?.metadata,
+    obj?.metadata,
+  ];
+  for (const m of candidates) {
+    if (m && typeof m === "object" && (m.user_id || m.plan_id)) {
+      return m;
+    }
+  }
+  return (
+    obj?.parent?.subscription_details?.metadata ||
+    obj?.subscription_details?.metadata ||
+    obj?.lines?.data?.[0]?.metadata ||
+    obj?.metadata ||
+    {}
+  );
+}
+
 export function translateStripeEventToAction(event) {
   const type = String(event?.type || "").trim();
   const obj = event?.data?.object || {};
@@ -416,10 +450,10 @@ export function translateStripeEventToAction(event) {
   }
 
   if (type === "invoice.paid") {
-    const subId = obj.subscription ? String(obj.subscription) : null;
+    const subId = extractInvoiceSubscription(obj);
     if (!subId) return { action: "ignore", reason: "non_subscription_invoice" };
     const linePeriodEnd = obj.lines?.data?.[0]?.period?.end;
-    const subMeta = obj.subscription_details?.metadata || obj.metadata || {};
+    const subMeta = extractInvoiceMetadata(obj);
     return {
       action: "renew_member",
       user_id: validUuidOrNull(subMeta.user_id),
@@ -432,10 +466,10 @@ export function translateStripeEventToAction(event) {
   }
 
   if (type === "invoice.payment_failed") {
-    const subId = obj.subscription ? String(obj.subscription) : null;
+    const subId = extractInvoiceSubscription(obj);
     if (!subId) return { action: "ignore", reason: "non_subscription_invoice" };
     const linePeriodEnd = obj.lines?.data?.[0]?.period?.end;
-    const subMeta = obj.subscription_details?.metadata || obj.metadata || {};
+    const subMeta = extractInvoiceMetadata(obj);
     return {
       action: "mark_past_due",
       user_id: validUuidOrNull(subMeta.user_id),
@@ -451,7 +485,9 @@ export function translateStripeEventToAction(event) {
     const status = String(obj.status || "").toLowerCase();
     const subId = obj.id ? String(obj.id) : null;
     if (!subId) return { action: "ignore", reason: "missing_subscription_id" };
-    const periodEnd = isoFromUnixSec(obj.current_period_end);
+    const periodEnd = isoFromUnixSec(
+      obj.current_period_end || obj.items?.data?.[0]?.current_period_end
+    );
     const meta = obj.metadata || {};
     if (status === "active" || status === "trialing") {
       return {
@@ -499,7 +535,9 @@ export function translateStripeEventToAction(event) {
       customer_id: obj.customer ? String(obj.customer) : null,
       subscription_id: subId,
       payment_intent_id: null,
-      period_end: isoFromUnixSec(obj.ended_at || obj.current_period_end),
+      period_end: isoFromUnixSec(
+        obj.ended_at || obj.current_period_end || obj.items?.data?.[0]?.current_period_end
+      ),
     };
   }
 
@@ -568,17 +606,28 @@ export async function processStripeWebhookEvent({
   if (!srk) {
     return { ok: false, status: 503, error: "supabase_service_role_not_configured" };
   }
+  if (/[^\x21-\x7E]/.test(srk)) {
+    return { ok: false, status: 500, error: "invalid_supabase_service_role_key_format" };
+  }
   const baseUrl = resolveSupabaseBase(env);
+  if (!/^https?:\/\/[^/\s]+/i.test(baseUrl)) {
+    return { ok: false, status: 500, error: "invalid_supabase_url" };
+  }
+
+  const rpcHeaders = {
+    "Content-Type": "application/json",
+    apikey: srk,
+    Accept: "application/json",
+  };
+  // Legacy service_role JWTs use Authorization: Bearer; newer opaque secret keys authenticate via apikey.
+  if (!srk.startsWith("sb_secret_")) {
+    rpcHeaders.Authorization = `Bearer ${srk}`;
+  }
 
   try {
     const resp = await fetchImpl(`${baseUrl}/rest/v1/rpc/apply_stripe_entitlement_event`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        apikey: srk,
-        Authorization: `Bearer ${srk}`,
-        Accept: "application/json",
-      },
+      headers: rpcHeaders,
       body: JSON.stringify({
         p_event_id: eventId,
         p_event_type: eventType,
@@ -608,7 +657,8 @@ export async function processStripeWebhookEvent({
       action: data.action || translated.action,
       duplicate: Boolean(data.duplicate),
     };
-  } catch (_) {
-    return { ok: false, status: 502, error: "fulfillment_network_error" };
+  } catch (err) {
+    const detail = String(err?.name || "fetch_error").slice(0, 64);
+    return { ok: false, status: 502, error: "fulfillment_network_error", detail };
   }
 }

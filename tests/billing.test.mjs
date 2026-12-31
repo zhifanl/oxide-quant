@@ -295,7 +295,7 @@ test("End-to-end Stripe webhook event translation and idempotent fulfillment cov
   assert.equal(foundingAction.action, "activate_founding");
   assert.equal(foundingAction.user_id, TEST_USER_ID);
 
-  // 2. Invoice paid (renewal)
+  // 2. Invoice paid (legacy top-level subscription & Stripe 2026+ Basil/Endive nested parent.subscription_details)
   const renewAction = translateStripeEventToAction({
     type: "invoice.paid",
     data: {
@@ -308,6 +308,27 @@ test("End-to-end Stripe webhook event translation and idempotent fulfillment cov
   });
   assert.equal(renewAction.action, "renew_member");
   assert.ok(renewAction.period_end.startsWith("2027-"));
+
+  const endiveInvoiceAction = translateStripeEventToAction({
+    type: "invoice.paid",
+    data: {
+      object: {
+        customer: "cus_m2",
+        parent: {
+          type: "subscription_details",
+          subscription_details: {
+            subscription: "sub_endive_1",
+            metadata: { user_id: TEST_USER_ID, plan_id: "member_monthly" },
+          },
+        },
+        lines: { data: [{ period: { end: 1_830_000_000 } }] },
+      },
+    },
+  });
+  assert.equal(endiveInvoiceAction.action, "renew_member");
+  assert.equal(endiveInvoiceAction.subscription_id, "sub_endive_1");
+  assert.equal(endiveInvoiceAction.user_id, TEST_USER_ID);
+  assert.equal(endiveInvoiceAction.plan_id, "member_monthly");
 
   // 2b. Invoice payment failed & subscription past_due -> mark_past_due
   const failedInv = translateStripeEventToAction({
