@@ -89,7 +89,7 @@
           <svg class="icon-15 muted-icon"><use href="#ic-search"></use></svg>
           <span class="trig-icon-slot" id="trig-symbol-icon"></span>
           <span class="trig-sym" id="trig-symbol">LIVE</span>
-          <span class="trig-name" id="trig-name">Discovering live market universe...</span>
+          <span class="trig-name" id="trig-name">Loading market data...</span>
           <span class="trig-kbd">Cmd K</span>
         </button>
 
@@ -100,21 +100,21 @@
 
       <!-- Unified Task-Based Multi-Page Router Navigation (Never Hides Core Hubs) -->
       <nav class="primary-nav" id="primary-hub-nav" aria-label="Workspace Navigation">
-        <a href="./" class="nav-tab active" data-route="home" id="nav-link-home">Market Pulse</a>
-        <a href="./investor" class="nav-tab" data-route="investor" id="nav-link-investor">Research</a>
+        <a href="./" class="nav-tab active" data-route="home" id="nav-link-home">Market</a>
+        <a href="./investor" class="nav-tab" data-route="investor" id="nav-link-investor">Stocks</a>
         <a href="./portfolio" class="nav-tab" data-route="portfolio" id="nav-link-portfolio">Portfolio <span class="nav-count-badge" id="nav-portfolio-count" hidden></span></a>
         <a href="./coach" class="nav-tab" data-route="coach" id="nav-link-coach">Trade Coach</a>
         <a href="./screener" class="nav-tab" data-route="screener" id="nav-link-screener">Screener</a>
         <a href="./institutions" class="nav-tab" data-route="institutions" id="nav-link-masters">Smart Money 13F</a>
         <a href="./membership" class="nav-tab" data-route="membership" id="nav-link-membership">Membership</a>
         <a href="./workspace" class="nav-tab" data-route="workspace" id="nav-link-workspace">
-          Workspace
+          Saved Work
           <span class="status-chip" id="nav-sync-pill">LOCAL</span>
         </a>
 
         <span class="nav-divider" id="nav-quant-divider" hidden></span>
         <a href="./terminal" class="nav-tab" data-route="terminal" data-quant-tab="1" id="nav-link-terminal" hidden>Terminal</a>
-        <a href="./research" class="nav-tab" data-route="research" data-quant-tab="1" id="nav-link-research" hidden>Walk-Forward</a>
+        <a href="./research" class="nav-tab" data-route="research" data-quant-tab="1" id="nav-link-research" hidden>Walk-Forward Test</a>
         <a href="./broker" class="nav-tab" data-route="broker" data-quant-tab="1" id="nav-link-broker" hidden>
           Paper Broker
           <span class="status-chip" id="nav-live-pill">IDLE</span>
@@ -171,7 +171,7 @@
       <div class="watchlist-chips" id="watchlist-chips"></div>
       <button type="button" class="watchlist-add-btn" id="btn-watchlist-manage" title="Search 10,000+ live SEC securities, ETFs, mutual funds &amp; digital assets">
         <svg class="icon-13"><use href="#ic-plus"></use></svg>
-        <span>Search Live Universe</span>
+        <span>Search securities</span>
       </button>
     </div>
 
@@ -183,7 +183,7 @@
       <aside class="sidebar" id="control-sidebar"></aside>
       <main class="stage" id="route-outlet">
         <div class="surface-card">
-          <div class="empty-cell">Initializing OxideQuant modular runtime...</div>
+          <div class="empty-cell">Loading OxideQuant...</div>
         </div>
       </main>
     </div>
@@ -208,7 +208,7 @@
         </a>
         <a href="./workspace" class="mobile-sheet-tile" data-route="workspace">
           <svg class="icon-18"><use href="#ic-layers"></use></svg>
-          <span>Workspace</span>
+          <span>Saved Work</span>
         </a>
         <a href="./auth" class="mobile-sheet-tile" data-route="auth">
           <svg class="icon-18"><use href="#ic-user"></use></svg>
@@ -220,7 +220,7 @@
         </a>
       </div>
       <div class="mobile-sheet-quant-row">
-        <span class="mobile-sheet-sub">Pure Quant Lab</span>
+        <span class="mobile-sheet-sub">Quant Lab</span>
         <div class="mobile-sheet-grid mobile-sheet-grid-quant">
           <a href="./terminal" class="mobile-sheet-tile compact" data-route="terminal">
             <svg class="icon-16"><use href="#ic-terminal"></use></svg>
@@ -228,7 +228,7 @@
           </a>
           <a href="./research" class="mobile-sheet-tile compact" data-route="research">
             <svg class="icon-16"><use href="#ic-panels"></use></svg>
-            <span>Walk-Forward</span>
+            <span>Walk-Forward Test</span>
           </a>
           <a href="./broker" class="mobile-sheet-tile compact" data-route="broker">
             <svg class="icon-16"><use href="#ic-play"></use></svg>
@@ -257,11 +257,11 @@
     <nav class="mobile-bottom-nav" id="mobile-bottom-nav" aria-label="Mobile Primary Navigation">
       <a href="./" class="mb-nav-item active" data-route="home">
         <svg class="icon-18"><use href="#ic-radar"></use></svg>
-        <span>Pulse</span>
+        <span>Home</span>
       </a>
       <a href="./investor" class="mb-nav-item" data-route="investor">
         <svg class="icon-18"><use href="#ic-search"></use></svg>
-        <span>Research</span>
+        <span>Stocks</span>
       </a>
       <a href="./portfolio" class="mb-nav-item" data-route="portfolio">
         <span class="mb-nav-icon-wrap">

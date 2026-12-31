@@ -754,9 +754,9 @@ pub fn build_investor_dossier_with_source(
     let overall_verdict = if insufficient_data {
         "INSUFFICIENT DATA"
     } else if overall_score >= 78.0 {
-        "STRONG BUY"
+        "STRONG ACCUMULATE BIAS"
     } else if overall_score >= 66.0 {
-        "BUY / ACCUMULATE"
+        "ACCUMULATE BIAS"
     } else if overall_score >= 52.0 {
         "HOLD"
     } else if overall_score >= 40.0 {

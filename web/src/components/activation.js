@@ -19,7 +19,7 @@ export function markActivation(step) {
 }
 
 export const ACTIVATION_STEPS = [
-  { id: "audit", label: "Run a 60-second strategy audit", route: "terminal" },
-  { id: "dossier", label: "Open a stock dossier", route: "investor" },
-  { id: "paper", label: "Visit the paper trading desk", route: "broker" },
+  { id: "audit", label: "Run a 60-second strategy audit", labelZh: "运行 60 秒策略审计", route: "terminal" },
+  { id: "dossier", label: "Open a stock dossier", labelZh: "打开一只个股档案", route: "investor" },
+  { id: "paper", label: "Visit the paper trading desk", labelZh: "去模拟交易台看看", route: "broker" },
 ];
