@@ -33,7 +33,6 @@ pub struct LiveControlRequest {
     pub feed_mode: Option<LiveFeedMode>,
     pub speed_multiplier: Option<u32>,
     pub autonomous_interval_ms: Option<u64>,
-    pub twelve_data_key: Option<String>,
     pub params: Option<StrategyParameters>,
     pub risk: Option<ExecutionRiskConfig>,
     pub cloud_cash: Option<f64>,
@@ -138,7 +137,6 @@ pub async fn apply_desk_control(
                         &next_tf,
                         200,
                         None,
-                        req.twelve_data_key.as_deref(),
                     )
                     .await,
                 )

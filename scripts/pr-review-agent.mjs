@@ -178,6 +178,9 @@ function walkFiles(relDir, filterFn) {
   if (combinedEdgeSec.includes("X-Oxide-AI-Key")) {
     issues.push("cloudflare edge CORS still allows user-supplied X-Oxide-AI-Key header");
   }
+  if (combinedEdgeSec.includes("twelve_data_key") || doSrc.includes("twelve_data_key")) {
+    issues.push("cloudflare edge still accepts user-supplied twelve_data_key");
+  }
   if (!doSrc.includes('offeredProtocols.includes("oxide-auth")')) {
     issues.push("cloudflare/brokerDO.mjs missing conditional RFC 6455 Sec-WebSocket-Protocol check");
   }

@@ -317,13 +317,13 @@ test("loadEdgeMarketCandles handles STRESS, Edge Cache, Binance pagination + Coi
     return new Response("err", { status: 404 });
   };
 
-  const btcDeep = await loadEdgeMarketCandles(wasm, "BTC-USD", "1d", 5500, 0, null, "", false);
+  const btcDeep = await loadEdgeMarketCandles(wasm, "BTC-USD", "1d", 5500, 0, null, null, false);
   assert.ok(btcDeep.source.includes("Coin Metrics Historical Archive"));
   assert.ok(btcDeep.candles.length >= 100);
 
   // Repeat hits Edge Cache
   const prevPages = binancePages;
-  const btcCached = await loadEdgeMarketCandles(wasm, "BTC-USD", "1d", 5500, 0, null, "", false);
+  const btcCached = await loadEdgeMarketCandles(wasm, "BTC-USD", "1d", 5500, 0, null, null, false);
   assert.equal(binancePages, prevPages);
   assert.equal(btcCached.candles.length, btcDeep.candles.length);
 
@@ -343,7 +343,7 @@ test("loadEdgeMarketCandles handles STRESS, Edge Cache, Binance pagination + Coi
     }
     return new Response("err", { status: 404 });
   };
-  const eth4h = await loadEdgeMarketCandles(wasm, "ETH-USD", "4h", 60, 0, null, "", true);
+  const eth4h = await loadEdgeMarketCandles(wasm, "ETH-USD", "4h", 60, 0, null, null, true);
   assert.equal(eth4h.source, "Coinbase Exchange Live Spot Feed");
   assert.ok(eth4h.candles.length >= 35);
 
@@ -359,14 +359,15 @@ test("loadEdgeMarketCandles handles STRESS, Edge Cache, Binance pagination + Coi
     }
     return new Response("down", { status: 503 });
   };
-  const sol = await loadEdgeMarketCandles(wasm, "SOL-USD", "1d", 60, 0, null, "", true);
+  const sol = await loadEdgeMarketCandles(wasm, "SOL-USD", "1d", 60, 0, null, null, true);
   assert.equal(sol.source, "Solana · Live Spot Reference Feed");
 
-  // 5. Equity via TwelveData key
+  // 5. Equity via server-side Twelve Data key (env only)
   globalThis.fetch = async (url) => {
     assert.equal(new URL(url).hostname, "api.twelvedata.com");
     assert.equal(new URL(url).pathname, "/time_series");
     assert.ok(url.includes("interval=1h"));
+    assert.ok(url.includes("apikey=unit-test-server-td-key"));
     const values = Array.from({ length: 50 }, (_, i) => ({
       datetime: `2026-01-${String(1 + Math.floor(i / 24)).padStart(2, "0")} ${String(i % 24).padStart(
         2,
@@ -380,9 +381,20 @@ test("loadEdgeMarketCandles handles STRESS, Edge Cache, Binance pagination + Coi
     }));
     return new Response(JSON.stringify({ values }), { status: 200 });
   };
-  const tdEq = await loadEdgeMarketCandles(wasm, "AAPL", "1h", 60, 0, null, "unit-test-td-key", true);
+  const tdEq = await loadEdgeMarketCandles(wasm, "AAPL", "1h", 60, 0, null, { TWELVE_DATA_API_KEY: "unit-test-server-td-key" }, true);
   assert.equal(tdEq.source, "Twelve Data Live Adjusted Feed");
   assert.equal(tdEq.candles.length, 50);
+
+  // 5b. A user-supplied key string is ignored: no Twelve Data call, CNBC fallback serves
+  globalThis.fetch = async (url) => {
+    assert.notEqual(new URL(url).hostname, "api.twelvedata.com");
+    return new Response(
+      JSON.stringify({ barData: { companyName: "Apple Inc", priceBars: makeCnbcBars(70) } }),
+      { status: 200 }
+    );
+  };
+  const userKeyEq = await loadEdgeMarketCandles(wasm, "AAPL", "1d", 60, 0, null, "user-supplied-key", true);
+  assert.ok(userKeyEq.source.includes("Apple Inc"));
 
   // 6. Equity via CNBC Harmony: 15m (5M->15m bucket), 4h (session-safe 4h), 1w deep, and Mutual Fund forced 1d
   let seenUrl = "";
@@ -400,25 +412,25 @@ test("loadEdgeMarketCandles handles STRESS, Edge Cache, Binance pagination + Coi
       { status: 200 }
     );
   };
-  const eq15m = await loadEdgeMarketCandles(wasm, "NVDA", "15m", 60, 0, null, "", true);
+  const eq15m = await loadEdgeMarketCandles(wasm, "NVDA", "15m", 60, 0, null, null, true);
   assert.ok(seenUrl.includes("/5M/"));
   assert.ok(eq15m.source.includes("NVIDIA Corp"));
 
-  const eq4h = await loadEdgeMarketCandles(wasm, "NVDA", "4h", 60, 0, null, "", true);
+  const eq4h = await loadEdgeMarketCandles(wasm, "NVDA", "4h", 60, 0, null, null, true);
   assert.ok(seenUrl.includes("/60M/"));
   assert.ok(eq4h.candles.length >= 35);
 
-  const mf = await loadEdgeMarketCandles(wasm, "FXAIX", "15m", 60, 0, null, "", true);
+  const mf = await loadEdgeMarketCandles(wasm, "FXAIX", "15m", 60, 0, null, null, true);
   assert.equal(mf.timeframe, "1d");
   assert.ok(seenUrl.includes("/1D/"));
 
-  const eq1w = await loadEdgeMarketCandles(wasm, "NVDA", "1w", 1600, 0, null, "", true);
+  const eq1w = await loadEdgeMarketCandles(wasm, "NVDA", "1w", 1600, 0, null, null, true);
   assert.ok(seenUrl.includes("/1W/19700101000000/"));
   assert.ok(eq1w.candles.length >= 35);
 
   // 7. All upstreams unreachable -> controlled WASM fallback series
   globalThis.fetch = async () => new Response("down", { status: 503 });
-  const fb = await loadEdgeMarketCandles(wasm, "MSFT", "1d", 80, 7, null, "", true);
+  const fb = await loadEdgeMarketCandles(wasm, "MSFT", "1d", 80, 7, null, null, true);
   assert.equal(fb.source, "Controlled Fallback Series (Upstream Unreachable)");
   assert.equal(fb.candles.length, 50);
 });

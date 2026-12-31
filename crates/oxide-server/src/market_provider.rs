@@ -170,14 +170,13 @@ fn normalize_cnbc_equity_symbol(symbol: &str) -> String {
 /// Multi-provider zero-hardcoded live market data loader:
 /// 1. Controlled mathematical stress scenarios (`STRESS-*`) -> deterministic stress generator.
 /// 2. Digital Assets (`*-USD`) -> Binance Vision Global CDN -> Coinbase Exchange live public feeds.
-/// 3. Listed Equities, ETFs & Mutual Funds -> Optional Twelve Data BYOK -> CNBC Harmony Live Split/Dividend-Adjusted Feed.
+/// 3. Listed Equities, ETFs & Mutual Funds -> Server-side Twelve Data (env key, if set) -> CNBC Harmony Live Split/Dividend-Adjusted Feed.
 pub async fn load_market_candles(
     client: &reqwest::Client,
     symbol: &str,
     timeframe: &str,
     limit: usize,
     seed: Option<u64>,
-    twelve_data_key: Option<&str>,
 ) -> MarketDataset {
     let limit = limit.clamp(60, 12_000);
     let upper = sanitize_market_symbol(symbol);
@@ -290,11 +289,10 @@ pub async fn load_market_candles(
             };
         }
     } else {
-        let api_key = twelve_data_key
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-            .map(String::from)
-            .or_else(|| std::env::var("TWELVE_DATA_API_KEY").ok());
+        // Server-side key only; user-supplied keys are never accepted.
+        let api_key = std::env::var("TWELVE_DATA_API_KEY")
+            .ok()
+            .filter(|k| !k.trim().is_empty());
 
         if let Some(key) = api_key.as_deref() {
             if let Ok(candles) =

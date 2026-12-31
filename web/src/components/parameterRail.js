@@ -94,15 +94,13 @@ export function mountParameterRail(sidebarEl, onRunBacktest) {
         <summary class="disclosure-summary">
           <span class="summary-left">
             <svg class="icon-13"><use href="#ic-upload"></use></svg>
-            <span>Import OHLCV CSV or API Key</span>
+            <span>Import OHLCV CSV</span>
           </span>
           <svg class="icon-13 chevron-rot"><use href="#ic-chevron-down"></use></svg>
         </summary>
         <div class="disclosure-body">
           <label class="field-label" for="input-csv-file">Custom OHLCV CSV File</label>
           <input type="file" id="input-csv-file" accept=".csv,text/csv" class="file-control" />
-          <label class="field-label mt-8" for="input-td-key">Optional Twelve Data Key (BYOK)</label>
-          <input type="password" id="input-td-key" class="text-input" value="${escapeHtml(state.twelveDataKey)}" placeholder="Optional API key for global feeds" />
         </div>
       </details>
     </div>
@@ -332,9 +330,6 @@ export function mountParameterRail(sidebarEl, onRunBacktest) {
   });
 
   $("input-csv-file").addEventListener("change", (e) => handleCsvUpload(e.target.files?.[0], onRunBacktest));
-  $("input-td-key").addEventListener("change", (e) => {
-    state.twelveDataKey = e.target.value.trim();
-  });
 
   [
     "param-target-vol", "param-capital", "param-risk-pct", "param-atr-mult",

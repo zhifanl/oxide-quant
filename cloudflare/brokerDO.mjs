@@ -150,7 +150,7 @@ export class AutonomousBrokerDO extends DurableObject {
 
     if (!symbol || candles.length < 35) {
       if (!symbol) symbol = await this.resolveDefaultLiveDeskSymbol(preferredSymbol);
-      const ds = await loadEdgeMarketCandles(wasm, symbol, timeframe, 200, 0);
+      const ds = await loadEdgeMarketCandles(wasm, symbol, timeframe, 200, 0, null, this.env);
       symbol = ds.symbol;
       dataSource = ds.source;
       candles = ds.candles;
@@ -473,7 +473,7 @@ export class AutonomousBrokerDO extends DurableObject {
         200,
         0,
         null,
-        payload.twelve_data_key
+        this.env
       );
       this.setMeta("data_source", ds.source);
       rawSnap = JSON.parse(

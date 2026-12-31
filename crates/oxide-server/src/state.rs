@@ -235,7 +235,7 @@ impl DeskRegistry {
             .map(|s| s.to_ascii_uppercase())
             .unwrap_or_else(|| self.default_symbol.clone());
 
-        let init_ds = load_market_candles(&self.client, &clean_sym, "1h", 200, None, None).await;
+        let init_ds = load_market_candles(&self.client, &clean_sym, "1h", 200, None).await;
         let broker = PaperBroker::new(
             init_ds.symbol,
             init_ds.timeframe,

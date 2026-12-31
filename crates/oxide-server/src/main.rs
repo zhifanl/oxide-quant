@@ -111,7 +111,6 @@ struct BacktestRequest {
     #[serde(default = "default_limit")]
     limit: usize,
     seed: Option<u64>,
-    twelve_data_key: Option<String>,
     custom_candles: Option<Vec<Candle>>,
     custom_source: Option<String>,
     #[serde(default = "default_strategy")]
@@ -131,7 +130,6 @@ struct CompareRequest {
     #[serde(default = "default_limit")]
     limit: usize,
     seed: Option<u64>,
-    twelve_data_key: Option<String>,
     custom_candles: Option<Vec<Candle>>,
     custom_source: Option<String>,
     #[serde(default)]
@@ -148,7 +146,6 @@ struct OptimizeRequest {
     timeframe: String,
     #[serde(default = "default_limit")]
     limit: usize,
-    twelve_data_key: Option<String>,
     custom_candles: Option<Vec<Candle>>,
     #[serde(default = "default_strategy")]
     strategy_id: StrategyId,
@@ -165,7 +162,6 @@ struct PortfolioRequest {
     symbols: Vec<String>,
     #[serde(default = "default_limit")]
     limit: usize,
-    twelve_data_key: Option<String>,
     #[serde(default = "default_alloc_mode")]
     allocation_mode: PortfolioAllocationMode,
     #[serde(default)]
@@ -182,7 +178,6 @@ struct PortfolioRequest {
 #[derive(Deserialize)]
 struct ScreenerRequest {
     symbols: Option<Vec<String>>,
-    twelve_data_key: Option<String>,
     #[serde(default = "default_strategy")]
     strategy_id: StrategyId,
     #[serde(default)]
@@ -197,7 +192,6 @@ struct InvestorDossierRequest {
     symbol: String,
     #[serde(default = "default_limit")]
     limit: usize,
-    twelve_data_key: Option<String>,
     custom_candles: Option<Vec<Candle>>,
     custom_source: Option<String>,
 }
@@ -230,7 +224,6 @@ struct CandlesQuery {
     #[serde(default = "default_limit")]
     limit: usize,
     seed: Option<u64>,
-    twelve_data_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -240,7 +233,6 @@ struct CompareTickersRequest {
     limit: usize,
     #[serde(default = "default_rf_pct")]
     risk_free_rate_pct: f64,
-    twelve_data_key: Option<String>,
 }
 
 fn default_compare_limit() -> usize {
@@ -484,7 +476,7 @@ async fn run_headless_cli(client: &reqwest::Client, args: &[String]) {
         .unwrap_or(400);
 
     let audit = run_engine_validation_suite();
-    let ds = load_market_candles(client, &symbol, &timeframe, limit, Some(42), None).await;
+    let ds = load_market_candles(client, &symbol, &timeframe, limit, Some(42)).await;
     let params = StrategyParameters::default();
     let risk = ExecutionRiskConfig::default();
     let cmp = compare_all_strategies(
@@ -744,7 +736,6 @@ async fn api_candles(
         &q.timeframe,
         lim,
         q.seed,
-        q.twelve_data_key.as_deref(),
     )
     .await;
     Json(serde_json::json!({
@@ -785,9 +776,8 @@ async fn api_compare_tickers(
     let mut set = JoinSet::new();
     for (idx, sym) in syms.into_iter().enumerate() {
         let client = state.http_client.clone();
-        let td = req.twelve_data_key.clone();
         set.spawn(async move {
-            let ds = load_market_candles(&client, &sym, "1d", lim, None, td.as_deref()).await;
+            let ds = load_market_candles(&client, &sym, "1d", lim, None).await;
             (idx, ds)
         });
     }
@@ -881,7 +871,6 @@ async fn api_investor_dossier(
             "1d",
             lim,
             None,
-            req.twelve_data_key.as_deref()
         ),
         fetch_fundamental_snapshot(&state.http_client, &sym),
     );
@@ -931,7 +920,6 @@ async fn api_backtest(
                 &req.timeframe,
                 req.limit,
                 req.seed,
-                req.twelve_data_key.as_deref(),
             )
             .await;
             (ds.symbol, ds.timeframe, ds.source, ds.candles)
@@ -978,7 +966,6 @@ async fn api_compare(
                 &req.timeframe,
                 req.limit,
                 req.seed,
-                req.twelve_data_key.as_deref(),
             )
             .await;
             (ds.symbol, ds.timeframe, ds.source, ds.candles)
@@ -1012,7 +999,6 @@ async fn api_optimize(
             &req.timeframe,
             req.limit.clamp(250, 2_520),
             None,
-            req.twelve_data_key.as_deref(),
         )
         .await
         .candles
@@ -1063,9 +1049,8 @@ async fn api_portfolio(
     let mut set = JoinSet::new();
     for sym in unique_syms.clone() {
         let client = state.http_client.clone();
-        let td_key = req.twelve_data_key.clone();
         set.spawn(async move {
-            load_market_candles(&client, &sym, "1d", limit, None, td_key.as_deref()).await
+            load_market_candles(&client, &sym, "1d", limit, None).await
         });
     }
 
@@ -1154,11 +1139,10 @@ async fn api_screener(
     for sym_ref in &syms {
         let sym = sym_ref.clone();
         let client = state.http_client.clone();
-        let td_key = req.twelve_data_key.clone();
         let sem_cl = Arc::clone(&sem);
         set.spawn(async move {
             let _permit = sem_cl.acquire_owned().await;
-            load_market_candles(&client, &sym, "1d", 160, None, td_key.as_deref()).await
+            load_market_candles(&client, &sym, "1d", 160, None).await
         });
     }
 
