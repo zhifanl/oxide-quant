@@ -3,13 +3,16 @@
  * Auto-detects official CSV exports from:
  *   1. Wealthsimple (Custom Activity Statement CSV + Monthly Activity CSV — TFSA/RRSP/FHSA/Personal, CAD/USD, TSX .TO)
  *   2. Questrade (Account Activity CSV)
- *   3. Interactive Brokers (IBKR Activity Statement & Flex Query CSV)
- *   4. Fidelity (History CSV)
- *   5. Charles Schwab (Transactions CSV)
- *   6. Robinhood (Account Activity CSV)
- *   7. Webull (Orders CSV)
- *   8. Coinbase (Transaction History CSV)
- *   9. Generic Brokerage CSV fallback
+ *   3. TD Direct Investing (WebBroker / Easy Trade Activity CSV)
+ *   4. RBC Direct Investing (Activity CSV)
+ *   5. BMO InvestorLine (Transaction History CSV)
+ *   6. Interactive Brokers (IBKR Activity Statement & Flex Query CSV)
+ *   7. Fidelity (History CSV)
+ *   8. Charles Schwab (Transactions CSV)
+ *   9. Robinhood (Account Activity CSV)
+ *  10. Webull (Orders CSV)
+ *  11. Coinbase (Transaction History CSV)
+ *  12. Generic Brokerage CSV fallback
  *
  * Computes deterministic SHA-256 deduplication hashes so re-importing a newer monthly export
  * appends only brand-new executions with zero duplicate rows.
@@ -252,6 +255,21 @@ export function cleanNum(raw) {
   return negParen ? -Math.abs(n) : n;
 }
 
+const MONTH_MAP = {
+  JAN: "01",
+  FEB: "02",
+  MAR: "03",
+  APR: "04",
+  MAY: "05",
+  JUN: "06",
+  JUL: "07",
+  AUG: "08",
+  SEP: "09",
+  OCT: "10",
+  NOV: "11",
+  DEC: "12",
+};
+
 function normalizeIsoTimestamp(raw) {
   const s = String(raw || "").trim();
   if (!s) return "";
@@ -286,6 +304,17 @@ function normalizeIsoTimestamp(raw) {
     }
     return `${y}-${m}-${d}T16:00:00Z`;
   }
+  // Named month formats used by Canadian bank CSVs: "15-Jan-2026" or "Jan 15, 2026"
+  const dmyNamed = s.match(/^(\d{1,2})[-\s]([A-Za-z]{3})[a-z]*[-\s,]+\s*(\d{4})$/);
+  if (dmyNamed) {
+    const mon = MONTH_MAP[dmyNamed[2].toUpperCase()];
+    if (mon) return `${dmyNamed[3]}-${mon}-${dmyNamed[1].padStart(2, "0")}T16:00:00Z`;
+  }
+  const mdyNamed = s.match(/^([A-Za-z]{3})[a-z]*[\s-]+(\d{1,2}),?\s+(\d{4})$/);
+  if (mdyNamed) {
+    const mon = MONTH_MAP[mdyNamed[1].toUpperCase()];
+    if (mon) return `${mdyNamed[3]}-${mon}-${mdyNamed[2].padStart(2, "0")}T16:00:00Z`;
+  }
   // Fallback Date.parse
   const parsed = Date.parse(s);
   if (Number.isFinite(parsed)) {
@@ -293,6 +322,14 @@ function normalizeIsoTimestamp(raw) {
   }
   return "";
 }
+
+const CANADIAN_BROKERS = new Set([
+  "Wealthsimple",
+  "Questrade",
+  "TD Direct Investing",
+  "RBC Direct Investing",
+  "BMO InvestorLine",
+]);
 
 function normalizeSymbol(rawSym, broker = "", currency = "USD", exchangeHint = "") {
   let sym = String(rawSym || "")
@@ -304,8 +341,9 @@ function normalizeSymbol(rawSym, broker = "", currency = "USD", exchangeHint = "
     .replace(/^NASDAQ:/, "")
     .replace(/^NYSE:/, "");
   if (!sym) return "";
-  // Wealthsimple / Questrade Canadian suffixes
-  if (sym.endsWith("-CA")) sym = `${sym.slice(0, -3)}.TO`;
+  // Canadian exchange suffixes used by Wealthsimple, Questrade, TD, RBC, BMO
+  if (sym.endsWith("-CA") || sym.endsWith(":CA")) sym = `${sym.slice(0, -3)}.TO`;
+  if (sym.endsWith("-T")) sym = `${sym.slice(0, -2)}.TO`;
   if (sym.endsWith(".TSX")) sym = `${sym.slice(0, -4)}.TO`;
   if (
     (exchangeHint.toUpperCase().includes("TSX") || exchangeHint.toUpperCase().includes("TSE")) &&
@@ -317,7 +355,7 @@ function normalizeSymbol(rawSym, broker = "", currency = "USD", exchangeHint = "
   if (broker === "Coinbase" && !sym.includes("-") && sym !== "USD" && sym !== "USDC" && sym !== "CAD") {
     sym = `${sym}-USD`;
   }
-  if ((broker === "Wealthsimple" || broker === "Questrade") && currency === "CAD") {
+  if (CANADIAN_BROKERS.has(broker) && currency === "CAD") {
     // Keep explicit .TO / .V / -USD intact; clean stray spaces
     sym = sym.replace(/\s+/g, "");
   }
@@ -326,8 +364,11 @@ function normalizeSymbol(rawSym, broker = "", currency = "USD", exchangeHint = "
 
 function classifySideText(txt) {
   if (!txt) return "";
-  if (/\b(DRIP|REINVEST|DIVIDEND REINVEST)\b/.test(txt)) return "drip";
-  if (/\b(DIV|DIVIDEND|CDIV|DIST|DISTRIBUTION)\b/.test(txt) && !/\b(BUY|SELL|BOUGHT|SOLD)\b/.test(txt)) {
+  if (/\b(DRIP|REINVEST(?:MENT)?|DIVIDEND REINVEST(?:MENT)?)\b/.test(txt)) return "drip";
+  if (
+    /\b(DIV|DIVIDENDS?|CDIV|TXPDDV|DIST|DISTRIBUTIONS?)\b/.test(txt) &&
+    !/\b(BUY|SELL|BOUGHT|SOLD)\b/.test(txt)
+  ) {
     return "dividend";
   }
   if (/\b(SELL|SOLD|SLD|STC|STO|SELL TO CLOSE|SELL TO OPEN|YOU SOLD)\b/.test(txt)) return "sell";
@@ -345,8 +386,9 @@ export function mapActionToSide(rawAction, rawDescription = "") {
 
 function extractWealthsimpleFromDescription(desc) {
   const s = String(desc || "");
-  // Pattern 1: "AAPL - Apple Inc.: Bought 2.5000 shares @ $225.10" or "VFV - Vanguard...: Sold 10 shares"
-  const mSym = s.match(/^([A-Z0-9.\-]{1,10})\s*[-–:]/);
+  // Pattern 1: "AAPL - Apple Inc.: Bought 2.5000 shares @ $225.10" or "VFV.TO - Vanguard..."
+  // Pattern 2: "Vanguard S&P 500 (VFV.TO)"
+  const mSym = s.match(/^([A-Z0-9.\-]{1,10})\s*[-–:]/) || s.match(/\(([A-Z0-9.\-]{1,10})\)/);
   const mQty = s.match(/(?:bought|sold|reinvested)\s+([\d,.]+)\s*(?:shares?|units?)/i);
   const mPx = s.match(/@\s*\$?([\d,.]+)/);
   return {
@@ -354,6 +396,50 @@ function extractWealthsimpleFromDescription(desc) {
     quantity: mQty ? cleanNum(mQty[1]) : NaN,
     price: mPx ? cleanNum(mPx[1]) : NaN,
   };
+}
+
+function detectPreambleBroker(matrix, limit) {
+  for (let i = 0; i < Math.min(matrix.length, limit); i++) {
+    const line = matrix[i].join(" ").toLowerCase();
+    if (line.includes("td direct investing") || line.includes("webbroker") || line.includes("td easy trade")) {
+      return "TD Direct Investing";
+    }
+    if (line.includes("rbc direct investing")) {
+      return "RBC Direct Investing";
+    }
+    if (line.includes("bmo investorline") || line.includes("bmo invest")) {
+      return "BMO InvestorLine";
+    }
+  }
+  return "";
+}
+
+function extractPreambleMetadata(matrix, headerIndex) {
+  let account = "";
+  let currency = "";
+  if (headerIndex <= 0) return { account, currency };
+  for (let i = 0; i < headerIndex; i++) {
+    const row = matrix[i];
+    const line = row.join(" ").trim();
+    if (!account) {
+      if (/^account(?:\s*(?:name|type|number|#))?\s*:?\s*$/i.test(row[0] || "") && row[1]) {
+        account = row[1].trim();
+      } else {
+        const mAcct = line.match(/\baccount(?:\s*(?:name|type|number|#))?\s*:\s*([^,]+)/i);
+        if (mAcct) account = mAcct[1].trim();
+      }
+    }
+    if (!currency) {
+      if (/^currency\s*:?\s*$/i.test(row[0] || "") && row[1]) {
+        const c = row[1].trim().toUpperCase().slice(0, 6);
+        if (/^[A-Z]{3}$/.test(c)) currency = c;
+      } else {
+        const mCurr = line.match(/\bcurrency\s*:\s*([A-Z]{3})\b/i);
+        if (mCurr) currency = mCurr[1].toUpperCase();
+      }
+    }
+  }
+  return { account, currency };
 }
 
 export function findHeaderRow(matrix) {
@@ -365,6 +451,8 @@ export function findHeaderRow(matrix) {
       r[1].toLowerCase() === "header"
   );
   if (isIbkrMulti) return { format: "Interactive Brokers", headerIndex: -1 };
+
+  const preambleBroker = detectPreambleBroker(matrix, 10);
 
   for (let idx = 0; idx < Math.min(matrix.length, 20); idx++) {
     const lower = matrix[idx].map((c) => c.toLowerCase().trim());
@@ -397,13 +485,42 @@ export function findHeaderRow(matrix) {
       return { format: "Interactive Brokers", headerIndex: idx };
     }
 
+    // Canadian Big-3 bank brokerages: TD Direct Investing, RBC Direct Investing, BMO InvestorLine
+    if (
+      joined.includes("trade date") &&
+      joined.includes("settle date") &&
+      joined.includes("net amount") &&
+      joined.includes("commission")
+    ) {
+      return { format: preambleBroker || "TD Direct Investing", headerIndex: idx };
+    }
+    if (
+      joined.includes("activity") &&
+      (joined.includes("symbol description") ||
+        (joined.includes("settlement date") && joined.includes("value") && joined.includes("currency")))
+    ) {
+      return { format: preambleBroker || "RBC Direct Investing", headerIndex: idx };
+    }
+    if (
+      (joined.includes("transaction date") && joined.includes("settlement date") && joined.includes("commission")) ||
+      (joined.includes("trade date") &&
+        joined.includes("settlement date") &&
+        joined.includes("transaction type") &&
+        joined.includes("commission"))
+    ) {
+      return { format: preambleBroker || "BMO InvestorLine", headerIndex: idx };
+    }
+
     // Wealthsimple & standard transaction tables
     if (
-      (joined.includes("transaction") || joined.includes("type")) &&
+      (joined.includes("transaction") || joined.includes("type") || joined.includes("action") || joined.includes("activity")) &&
       (joined.includes("account") || joined.includes("description") || joined.includes("symbol")) &&
       (joined.includes("date") || joined.includes("transaction_date")) &&
-      (joined.includes("amount") || joined.includes("quantity") || joined.includes("balance"))
+      (joined.includes("amount") || joined.includes("quantity") || joined.includes("balance") || joined.includes("value"))
     ) {
+      if (preambleBroker) {
+        return { format: preambleBroker, headerIndex: idx };
+      }
       if (
         joined.includes("transaction_date") ||
         (joined.includes("transaction") && joined.includes("description") && joined.includes("balance")) ||
@@ -419,10 +536,10 @@ export function findHeaderRow(matrix) {
       (joined.includes("date") || joined.includes("time")) &&
       (joined.includes("qty") || joined.includes("quantity") || joined.includes("shares"))
     ) {
-      return { format: "Generic CSV", headerIndex: idx };
+      return { format: preambleBroker || "Generic CSV", headerIndex: idx };
     }
   }
-  return { format: "Generic CSV", headerIndex: 0 };
+  return { format: preambleBroker || "Generic CSV", headerIndex: 0 };
 }
 
 async function computeDedupeHash(str) {
@@ -525,6 +642,7 @@ export async function parseBrokerageCsv(rawCsvText, options = {}) {
     rawFills = res.fills;
     skippedRows = res.skipped;
   } else {
+    const preamble = extractPreambleMetadata(matrix, detected.headerIndex);
     const header = matrix[detected.headerIndex].map((h) => h.toLowerCase().trim());
     const colIndex = (...aliases) => {
       for (const a of aliases) {
@@ -540,6 +658,7 @@ export async function parseBrokerageCsv(rawCsvText, options = {}) {
 
     const iDate = colIndex(
       "transaction_date",
+      "transaction date",
       "executed_at",
       "trade date",
       "activity date",
@@ -556,11 +675,12 @@ export async function parseBrokerageCsv(rawCsvText, options = {}) {
       "transaction type",
       "type",
       "action",
+      "activity",
       "side",
       "trans code",
       "buy/sell"
     );
-    const iDesc = colIndex("description", "notes", "name", "memo");
+    const iDesc = colIndex("description", "symbol description", "notes", "name", "memo");
     const iQty = colIndex("quantity transacted", "quantity", "shares", "filled", "qty", "units");
     const iPrice = (() => {
       const priceAliases = [
@@ -590,6 +710,7 @@ export async function parseBrokerageCsv(rawCsvText, options = {}) {
       "subtotal",
       "amount ($)",
       "amount",
+      "value",
       "proceeds"
     );
     const iFee = colIndex(
@@ -634,9 +755,9 @@ export async function parseBrokerageCsv(rawCsvText, options = {}) {
       let price = iPrice >= 0 ? cleanNum(r[iPrice]) : NaN;
       const amount = iAmount >= 0 ? cleanNum(r[iAmount]) : NaN;
       const fee = iFee >= 0 ? Math.abs(cleanNum(r[iFee]) || 0) : 0;
-      const currency = ((iCurr >= 0 ? r[iCurr] : "") || "USD").toUpperCase().slice(0, 6) || "USD";
+      const currency = ((iCurr >= 0 ? r[iCurr] : "") || preamble.currency || "USD").toUpperCase().slice(0, 6) || "USD";
       const exchHint = iExch >= 0 ? r[iExch] : "";
-      const acctRaw = (iAcct >= 0 ? r[iAcct] : "") || options.defaultAccount || "Primary";
+      const acctRaw = (iAcct >= 0 ? r[iAcct] : "") || preamble.account || options.defaultAccount || "Primary";
 
       // Wealthsimple monthly statements often pack symbol / shares / unit price into Description
       if ((!rawSym || !Number.isFinite(qty) || !Number.isFinite(price)) && rawDesc) {

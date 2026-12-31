@@ -260,3 +260,127 @@ test("parseBrokerageCsv handles generic CSV, overrides, malformed rows, <2 rows 
     crypto.subtle.digest = origDigest;
   }
 });
+
+test("parseBrokerageCsv auto-detects and parses TD Direct Investing CSV with preamble metadata and TXPDDV", async () => {
+  const tdCsv = [
+    "As of Date,2026-03-15",
+    "Account,TD Direct Investing - TFSA 123456A",
+    "Currency,CAD",
+    "Trade Date,Settle Date,Description,Action,Quantity,Price,Commission,Net Amount",
+    '15-Jan-2026,17-Jan-2026,"VFV.TO - VANGUARD S&P 500 INDEX ETF",BUY,10,135.50,9.99,-1364.99',
+    '28-Jan-2026,28-Jan-2026,"ROYAL BANK OF CANADA (RY.TO)",TXPDDV,,,,45.20',
+    '05-Feb-2026,07-Feb-2026,"VFV.TO - VANGUARD S&P 500 INDEX ETF",SELL,-4,142.00,9.99,558.01',
+    '10-Feb-2026,10-Feb-2026,"TD BANK CONTRIBUTION",CONTRIBUTION,,,,5000.00',
+    '12-Feb-2026,12-Feb-2026,"NON-RESIDENT TAX",WHTX02,,,,-6.78',
+  ].join("\n");
+
+  const parsed = await parseBrokerageCsv(tdCsv);
+  assert.equal(parsed.detectedBroker, "TD Direct Investing");
+  assert.equal(parsed.fills.length, 3);
+  assert.equal(parsed.skippedRows, 2);
+
+  assert.equal(parsed.fills[0].symbol, "VFV.TO");
+  assert.equal(parsed.fills[0].side, "buy");
+  assert.equal(parsed.fills[0].quantity, 10);
+  assert.equal(parsed.fills[0].price, 135.5);
+  assert.equal(parsed.fills[0].fee, 9.99);
+  assert.equal(parsed.fills[0].currency, "CAD");
+  assert.equal(parsed.fills[0].account_label, "TD Direct Investing - TFSA 123456A");
+  assert.equal(parsed.fills[0].executed_at, "2026-01-15T16:00:00Z");
+
+  assert.equal(parsed.fills[1].symbol, "RY.TO");
+  assert.equal(parsed.fills[1].side, "dividend");
+  assert.equal(parsed.fills[1].price, 45.2);
+
+  assert.equal(parsed.fills[2].side, "sell");
+  assert.equal(parsed.fills[2].quantity, 4);
+  assert.equal(parsed.fills[2].price, 142);
+
+  // Header-only TD CSV without preamble still auto-detects as TD Direct Investing
+  const tdNoPreamble = [
+    "Trade Date,Settle Date,Symbol,Description,Action,Quantity,Price,Commission,Net Amount",
+    "2026-03-01,2026-03-03,XEQT-CA,ISHARES CORE EQUITY ETF,BUY,20,33.25,0.00,-665.00",
+  ].join("\n");
+  const tdBare = await parseBrokerageCsv(tdNoPreamble);
+  assert.equal(tdBare.detectedBroker, "TD Direct Investing");
+  assert.equal(tdBare.fills.length, 1);
+  assert.equal(tdBare.fills[0].symbol, "XEQT.TO");
+});
+
+test("parseBrokerageCsv auto-detects and parses RBC Direct Investing CSV with Dividends and Reinvestment", async () => {
+  const rbcCsv = [
+    "RBC Direct Investing Activity Export",
+    "Account: 88776655 - FHSA",
+    "Date,Activity,Symbol,Symbol Description,Quantity,Price,Settlement Date,Account,Value,Currency,Description",
+    '"Jan 12, 2026",Buy,XEQT:CA,ISHARES CORE EQUITY ETF,25,33.10,"Jan 14, 2026",FHSA-88776655,-837.45,CAD,Bought 25 XEQT',
+    '"Jan 30, 2026",Dividends,XEQT.TO,ISHARES CORE EQUITY ETF,,,"Jan 30, 2026",FHSA-88776655,18.40,CAD,Cash dividend',
+    '"Feb 02, 2026",Reinvestment,XEQT.TO,ISHARES CORE EQUITY ETF,0.55,33.45,"Feb 02, 2026",FHSA-88776655,-18.40,CAD,DRIP reinvestment',
+    '"Feb 10, 2026",Sell,XEQT.TO,ISHARES CORE EQUITY ETF,-10,34.50,"Feb 12, 2026",FHSA-88776655,335.05,CAD,Sold 10 XEQT',
+    '"Feb 15, 2026",Deposits & Contributions,,,,"Feb 15, 2026",FHSA-88776655,2000.00,CAD,FHSA contribution',
+    '"Feb 20, 2026",Return of Capital,XEQT.TO,ISHARES CORE EQUITY ETF,,,"Feb 20, 2026",FHSA-88776655,4.10,CAD,ROC adjustment',
+  ].join("\n");
+
+  const parsed = await parseBrokerageCsv(rbcCsv);
+  assert.equal(parsed.detectedBroker, "RBC Direct Investing");
+  assert.equal(parsed.fills.length, 4);
+  assert.equal(parsed.skippedRows, 2);
+
+  assert.equal(parsed.fills[0].symbol, "XEQT.TO");
+  assert.equal(parsed.fills[0].side, "buy");
+  assert.equal(parsed.fills[0].currency, "CAD");
+  assert.equal(parsed.fills[0].account_label, "FHSA-88776655");
+  assert.equal(parsed.fills[0].executed_at, "2026-01-12T16:00:00Z");
+
+  assert.equal(parsed.fills[1].side, "dividend");
+  assert.equal(parsed.fills[1].price, 18.4);
+
+  assert.equal(parsed.fills[2].side, "drip");
+  assert.equal(parsed.fills[2].quantity, 0.55);
+
+  assert.equal(parsed.fills[3].side, "sell");
+  assert.equal(parsed.fills[3].quantity, 10);
+
+  // Header-only RBC CSV without preamble still auto-detects as RBC Direct Investing
+  const rbcBare = await parseBrokerageCsv(rbcCsv.split("\n").slice(2).join("\n"));
+  assert.equal(rbcBare.detectedBroker, "RBC Direct Investing");
+  assert.equal(rbcBare.fills.length, 4);
+});
+
+test("parseBrokerageCsv auto-detects and parses BMO InvestorLine CSV variants and preserves dedupe hash", async () => {
+  const bmoCsv = [
+    "BMO InvestorLine - Transaction History",
+    "Account Type: RRSP-9911",
+    "Currency: CAD",
+    "Transaction Date,Settlement Date,Action,Symbol,Description,Quantity,Price,Commission,Amount,Currency",
+    "2026-01-18,2026-01-20,Buy,ZSP-T,BMO S&P 500 INDEX ETF,15,88.40,9.95,-1335.95,CAD",
+    "2026-02-04,2026-02-04,Distribution,ZSP-T,BMO S&P 500 INDEX ETF,,,0,22.50,CAD",
+    "2026-02-20,2026-02-24,Sell,ZSP-T,BMO S&P 500 INDEX ETF,5,91.00,9.95,445.05,CAD",
+    "2026-02-25,2026-02-25,Contribution,,RRSP Cash Contribution,,,0,3000.00,CAD",
+  ].join("\n");
+
+  const parsed1 = await parseBrokerageCsv(bmoCsv);
+  const parsed2 = await parseBrokerageCsv(bmoCsv);
+  assert.equal(parsed1.detectedBroker, "BMO InvestorLine");
+  assert.equal(parsed1.fills.length, 3);
+  assert.equal(parsed1.skippedRows, 1);
+
+  assert.equal(parsed1.fills[0].symbol, "ZSP.TO");
+  assert.equal(parsed1.fills[0].side, "buy");
+  assert.equal(parsed1.fills[0].fee, 9.95);
+  assert.equal(parsed1.fills[0].account_label, "RRSP-9911");
+  assert.equal(parsed1.fills[0].dedupe_hash, parsed2.fills[0].dedupe_hash);
+
+  assert.equal(parsed1.fills[1].side, "dividend");
+  assert.equal(parsed1.fills[1].price, 22.5);
+  assert.equal(parsed1.fills[2].side, "sell");
+
+  // Alternate BMO Trade Date + Transaction Type variant without preamble
+  const bmoAlt = [
+    "Trade Date,Settlement Date,Transaction Type,Symbol,Description,Quantity,Price,Commission,Net Amount,Currency",
+    "2026-03-02,2026-03-04,Buy,BMO.TO,BANK OF MONTREAL,10,132.00,9.95,-1329.95,CAD",
+  ].join("\n");
+  const parsedAlt = await parseBrokerageCsv(bmoAlt);
+  assert.equal(parsedAlt.detectedBroker, "BMO InvestorLine");
+  assert.equal(parsedAlt.fills.length, 1);
+  assert.equal(parsedAlt.fills[0].symbol, "BMO.TO");
+});
