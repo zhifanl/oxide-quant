@@ -10,6 +10,12 @@
 import { ASSET_PREFIX, notifyStore, state } from "../store.js";
 import { fmtCompactUsd, fmtPct, fmtPrice, showToast } from "../utils/format.js";
 import { getLang, translatePhrase } from "../utils/i18n.js";
+import {
+  buildCoachCitations,
+  buildCoachDeepDiveBrief,
+  enforceCoachBriefGrounding,
+  extractCoachUserNumbers,
+} from "./coachBrief.js";
 import { build13fInterpretation } from "./filing13fBrief.js";
 
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
@@ -469,43 +475,13 @@ export function buildGroundedTelemetry(scope, raw) {
 
   if (scope === "psychology") {
     const s = raw.summary || {};
-    const facts = [
-      {
-        label: "Discipline Score",
-        value: `${(raw.discipline_score ?? 0).toFixed(0)}/100 (${raw.discipline_grade || "—"})`,
-        targetId: "coach-score-card",
-      },
-      {
-        label: "Win Rate / Profit Factor",
-        value: `${(s.win_rate_pct ?? 0).toFixed(1)}% / ${(s.profit_factor ?? 0).toFixed(2)}x (${s.closed_round_trips ?? 0} closed)`,
-        targetId: "coach-kpi-strip",
-      },
-      {
-        label: "Disposition Hold Ratio",
-        value: `${(s.disposition_hold_ratio ?? 1).toFixed(2)}x (Losers ${(s.avg_loser_hold_days ?? 0).toFixed(1)}d vs Winners ${(s.avg_winner_hold_days ?? 0).toFixed(1)}d)`,
-        targetId: "coach-bias-grid",
-      },
-      {
-        label: "Revenge / Tilt Trades",
-        value: `${s.tilt_trade_count ?? 0} trades (${(s.tilt_win_rate_pct ?? 0).toFixed(0)}% win vs ${(s.calm_win_rate_pct ?? 0).toFixed(0)}% calm)`,
-        targetId: "coach-bias-grid",
-      },
-      {
-        label: "FOMO Chased Entries",
-        value: `${s.fomo_trade_count ?? 0} buys (${(s.fomo_win_rate_pct ?? 0).toFixed(0)}% win vs ${(s.pullback_win_rate_pct ?? 0).toFixed(0)}% pullback)`,
-        targetId: "coach-bias-grid",
-      },
-      {
-        label: "Active vs Zero-Churn Hold",
-        value: `${fmtCompactUsd(s.total_net_pnl ?? 0)} vs ${fmtCompactUsd(s.zero_churn_hold_pnl ?? 0)}`,
-        targetId: "coach-kpi-strip",
-      },
-    ];
+    const facts = buildCoachCitations(raw, getLang());
     const context = {
       lot_method: raw.lot_method,
       discipline_score: raw.discipline_score,
       discipline_grade: raw.discipline_grade,
       trader_archetype: raw.trader_archetype,
+      user_number_anchors: extractCoachUserNumbers(raw),
       summary: s,
       bias_cards: raw.bias_cards || [],
       by_horizon: raw.by_horizon || [],
@@ -782,112 +758,7 @@ export function synthesizeDeterministicBrief(scope, raw, question = "", facts = 
   }
 
   if (scope === "psychology") {
-    const isZh = state.lang === "zh";
-    const s = raw.summary || {};
-    const cards = [...(raw.bias_cards || [])].sort(
-      (a, b) => (a.score_0_to_100 ?? 100) - (b.score_0_to_100 ?? 100)
-    );
-    const bestHorizon = (raw.by_horizon || [])[0];
-    const tone =
-      (raw.discipline_score ?? 0) >= 75
-        ? "bullish"
-        : (raw.discipline_score ?? 0) >= 55
-        ? "neutral"
-        : (raw.discipline_score ?? 0) >= 40
-        ? "cautious"
-        : "bearish";
-
-    if (isZh) {
-      const archZh = translatePhrase(raw.trader_archetype || "Behavioral Profile");
-      let summaryZh = translatePhrase(raw.headline_diagnosis || "");
-      if (qLow.includes("revenge") || qLow.includes("tilt") || qLow.includes("loss") || qLow.includes("报复") || qLow.includes("情绪")) {
-        summaryZh = `亏损后交易行为显示：您共发生了 ${s.tilt_trade_count ?? 0} 笔亏损后 48 小时内快速返场或加码交易，胜率为 ${(s.tilt_win_rate_pct ?? 0).toFixed(0)}%（净盈亏 ${fmtCompactUsd(s.tilt_net_pnl ?? 0)}），显著低于冷静交易的 ${(s.calm_win_rate_pct ?? 0).toFixed(0)}% 胜率。亏损后单笔买入仓位平均为盈利后的 ${(s.post_loss_size_ratio ?? 1).toFixed(2)} 倍。`;
-      } else if (qLow.includes("fomo") || qLow.includes("chase") || qLow.includes("entry") || qLow.includes("rsi") || qLow.includes("追高") || qLow.includes("回调")) {
-        summaryZh = `入场纪律扫描标记出 ${s.fomo_trade_count ?? 0} 笔高位追涨 (FOMO) 买入（RSI >= 68 或高于 50 日线 12%），胜率为 ${(s.fomo_win_rate_pct ?? 0).toFixed(0)}%（净盈亏 ${fmtCompactUsd(s.fomo_net_pnl ?? 0)}），而回调非超买区买入胜率达到 ${(s.pullback_win_rate_pct ?? 0).toFixed(0)}%。`;
-      } else if (qLow.includes("disposition") || qLow.includes("early") || qLow.includes("winner") || qLow.includes("loser") || qLow.includes("mfe") || qLow.includes("止盈") || qLow.includes("处置")) {
-        summaryZh = `处置效应诊断显示：亏损单平均持仓 ${(s.avg_loser_hold_days ?? 0).toFixed(1)} 天，盈利单平均持仓 ${(s.avg_winner_hold_days ?? 0).toFixed(1)} 天（持仓比 ${(s.disposition_hold_ratio ?? 1).toFixed(2)}x）；平均单笔盈利 ${fmtPct(s.avg_winner_pct ?? 0)} vs 平均亏损 ${fmtPct(s.avg_loser_pct ?? 0)}${s.avg_mfe_capture_pct != null ? `，持仓最大浮盈捕获率 (MFE) 为 ${s.avg_mfe_capture_pct.toFixed(0)}%` : ""}。`;
-      } else if (qLow.includes("churn") || qLow.includes("hold") || qLow.includes("overtrad") || qLow.includes("fee") || qLow.includes("折腾") || qLow.includes("频繁")) {
-        summaryZh = `过度交易对照：${s.total_fills ?? 0} 笔主动交易累计净盈亏 ${fmtCompactUsd(s.total_net_pnl ?? 0)}（手续费 ${fmtCompactUsd(s.total_fees_paid ?? 0)}），对比原地持有每笔原始买单的零折腾收益 ${fmtCompactUsd(s.zero_churn_hold_pnl ?? 0)}（主动择时差额 ${s.churn_alpha_vs_hold_usd >= 0 ? "+" : "-"}${fmtCompactUsd(Math.abs(s.churn_alpha_vs_hold_usd ?? 0))}）。`;
-      } else if (qLow.includes("rule") || qLow.includes("checklist") || qLow.includes("fix") || qLow.includes("plan") || qLow.includes("清单") || qLow.includes("纪律")) {
-        const topRule = translatePhrase((raw.recommended_guardrails || [])[0] || "Maintain pre-trade thesis notes in your Investment Journal before every new entry and review monthly MFE capture.");
-        summaryZh = `首要行为改进建议：${topRule}${bestHorizon ? ` 您最强的统计盈利优势出现在「${translatePhrase(bestHorizon.label)}」周期（胜率 ${bestHorizon.win_rate_pct.toFixed(0)}%，净盈亏 ${fmtCompactUsd(bestHorizon.net_pnl)}）。` : ""}`;
-      }
-
-      return {
-        scope,
-        source_mode: "quant_engine",
-        model: "交易行为金融审计引擎",
-        stance_badge: `${raw.discipline_grade || "—"} · ${archZh}`,
-        stance_tone: tone,
-        headline: `${archZh} — 交易纪律评分 ${(raw.discipline_score ?? 0).toFixed(0)}/100（共审计 ${s.closed_round_trips ?? 0} 笔已平仓交易）`,
-        executive_summary: summaryZh,
-        key_drivers: [
-          bestHorizon
-            ? `最强持仓周期优势：${translatePhrase(bestHorizon.label)}（${bestHorizon.trades} 笔交易，胜率 ${bestHorizon.win_rate_pct.toFixed(0)}%，盈亏比 ${bestHorizon.profit_factor.toFixed(2)}x）。`
-            : `已审计 ${s.total_fills ?? 0} 笔成交，覆盖 ${s.open_positions_count ?? 0} 个当前持仓与 ${s.closed_round_trips ?? 0} 笔已平仓交易。`,
-          `冷静按计划交易的胜率达 ${(s.calm_win_rate_pct ?? 0).toFixed(0)}%，明显优于亏损后情绪追单的 ${(s.tilt_win_rate_pct ?? 0).toFixed(0)}% 胜率。`,
-          `历史 K 线已精准校对 ${s.market_enriched_trades ?? 0} 笔已平仓交易的入场 RSI、持仓 MAE/MFE 及平仓后 30 日走势。`,
-        ],
-        risk_watchpoints: cards
-          .slice(0, 3)
-          .filter((c) => c.severity !== "healthy")
-          .map((c) => `${translatePhrase(c.title)}：${translatePhrase(c.headline_metric)} — ${translatePhrase(c.evidence)}`)
-          .concat(
-            cards.every((c) => c.severity === "healthy")
-              ? ["暂未发现严重心理资金漏损；建议继续在每笔成交前记录情绪标签以保持纪律。"]
-              : []
-          )
-          .slice(0, 3),
-        action_plan: (raw.recommended_guardrails || []).map((g) => translatePhrase(g)).join(" | "),
-        citations: facts.map((x) => ({ ...x, label: translatePhrase(x.label), verified: true })),
-        verified_citations_count: facts.length,
-        total_citations_count: facts.length,
-      };
-    }
-
-    let summaryText = raw.headline_diagnosis || "Import trade history to evaluate psychological patterns.";
-    if (qLow.includes("revenge") || qLow.includes("tilt") || qLow.includes("loss")) {
-      summaryText = `Post-loss behavior shows ${s.tilt_trade_count ?? 0} rapid (<=48h) or oversized re-entries with a ${(s.tilt_win_rate_pct ?? 0).toFixed(0)}% win rate (${fmtCompactUsd(s.tilt_net_pnl ?? 0)} net) versus ${(s.calm_win_rate_pct ?? 0).toFixed(0)}% win rate on calm entries. Post-loss buy notional averaged ${(s.post_loss_size_ratio ?? 1).toFixed(2)}x post-win trade size.`;
-    } else if (qLow.includes("fomo") || qLow.includes("chase") || qLow.includes("entry") || qLow.includes("rsi")) {
-      summaryText = `Entry discipline flagged ${s.fomo_trade_count ?? 0} overextended FOMO buys (RSI >= 68 or >12% above 50D SMA), winning ${(s.fomo_win_rate_pct ?? 0).toFixed(0)}% (${fmtCompactUsd(s.fomo_net_pnl ?? 0)} net) compared to ${(s.pullback_win_rate_pct ?? 0).toFixed(0)}% win rate on disciplined non-extended entries.`;
-    } else if (qLow.includes("disposition") || qLow.includes("early") || qLow.includes("winner") || qLow.includes("loser") || qLow.includes("mfe")) {
-      summaryText = `Disposition analysis shows losers held ${(s.avg_loser_hold_days ?? 0).toFixed(1)} days vs winners ${(s.avg_winner_hold_days ?? 0).toFixed(1)} days (${(s.disposition_hold_ratio ?? 1).toFixed(2)}x ratio), with average win ${fmtPct(s.avg_winner_pct ?? 0)} vs average loss ${fmtPct(s.avg_loser_pct ?? 0)}${s.avg_mfe_capture_pct != null ? ` and ${s.avg_mfe_capture_pct.toFixed(0)}% MFE profit capture` : ""}.`;
-    } else if (qLow.includes("churn") || qLow.includes("hold") || qLow.includes("overtrad") || qLow.includes("fee")) {
-      summaryText = `Overtrading audit: active trading produced ${fmtCompactUsd(s.total_net_pnl ?? 0)} net across ${s.total_fills ?? 0} fills (${fmtCompactUsd(s.total_fees_paid ?? 0)} in fees) versus ${fmtCompactUsd(s.zero_churn_hold_pnl ?? 0)} if every initial buy had simply been held without selling (${s.churn_alpha_vs_hold_usd >= 0 ? "+" : "-"}${fmtCompactUsd(Math.abs(s.churn_alpha_vs_hold_usd ?? 0))} active differential).`;
-    } else if (qLow.includes("rule") || qLow.includes("checklist") || qLow.includes("fix") || qLow.includes("plan")) {
-      summaryText = `Top priority behavioral fix: ${(raw.recommended_guardrails || [])[0] || "Standardize entry sizing and log pre-trade thesis stops."}${bestHorizon ? ` Your strongest statistical edge appears in ${bestHorizon.label} holds (${bestHorizon.win_rate_pct.toFixed(0)}% win rate, ${fmtCompactUsd(bestHorizon.net_pnl)} net).` : ""}`;
-    }
-
-    return {
-      scope,
-      source_mode: "quant_engine",
-      model: "Behavioral Finance Auditor",
-      stance_badge: `${raw.discipline_grade || "—"} · ${raw.trader_archetype || "Evaluated"}`,
-      stance_tone: tone,
-      headline: `${raw.trader_archetype || "Behavioral Profile"} — ${(raw.discipline_score ?? 0).toFixed(0)}/100 Discipline Score (${s.closed_round_trips ?? 0} closed round-trips audited)`,
-      executive_summary: summaryText,
-      key_drivers: [
-        bestHorizon
-          ? `Strongest holding-horizon edge: ${bestHorizon.label} (${bestHorizon.trades} trades, ${bestHorizon.win_rate_pct.toFixed(0)}% win rate, ${bestHorizon.profit_factor.toFixed(2)}x profit factor).`
-          : `Analyzed ${s.total_fills ?? 0} synced fills across ${s.open_positions_count ?? 0} open positions and ${s.closed_round_trips ?? 0} closed trades.`,
-        `Calm non-tilt trades achieved ${(s.calm_win_rate_pct ?? 0).toFixed(0)}% win rate vs ${(s.tilt_win_rate_pct ?? 0).toFixed(0)}% on post-loss tilt re-entries.`,
-        `Market-candle enrichment verified exact entry RSI, intra-trade MAE/MFE, and 30D post-exit drift on ${s.market_enriched_trades ?? 0} closed trades.`,
-      ],
-      risk_watchpoints: cards
-        .slice(0, 3)
-        .filter((c) => c.severity !== "healthy")
-        .map((c) => `${c.title}: ${c.headline_metric} — ${c.evidence}`)
-        .concat(
-          cards.every((c) => c.severity === "healthy")
-            ? ["No severe behavioral leaks detected; continue tagging emotions before each fill to monitor regime shifts."]
-            : []
-        )
-        .slice(0, 3),
-      action_plan: (raw.recommended_guardrails || []).join(" | "),
-      citations: facts.map((x) => ({ ...x, verified: true })),
-      verified_citations_count: facts.length,
-      total_citations_count: facts.length,
-    };
+    return buildCoachDeepDiveBrief(raw, { lang: getLang(), question });
   }
 
   // research / terminal
@@ -984,7 +855,7 @@ export async function generateGroundedAiInsight({
 
       const systemText =
         (scope === "psychology"
-          ? "You are an institutional behavioral finance & trading psychology coach. Analyze strictly the audited trade-history & behavioral metrics JSON provided. Rules: (1) Every percentage, dollar leak, hold-day ratio, win rate, ticker, date, or MFE/MAE figure you state MUST match the supplied JSON — never invent numbers. (2) Diagnose psychological patterns (Disposition Effect, Revenge/Tilt, FOMO chasing, Panic Selling, Overtrading vs Zero-Churn Hold, Position Sizing) constructively. (3) Provide concrete, measurable pre-trade rules in action_plan. (4) Zero emojis, zero internal software jargon, 4 to 6 exact citations."
+          ? "You are an institutional behavioral finance & trading ledger auditor. Analyze strictly the audited trade-history & behavioral metrics JSON provided. Rules: (1) headline MUST be a single crisp one-line verdict citing at least two of the user's own exact audited numbers from the JSON (such as net P&L, largest dollar leak, closed trade count, win rate, worst/best ticker, or Active vs Zero-Churn delta). (2) Every percentage, dollar leak, hold-day ratio, win rate, ticker, date, or MFE/MAE figure you state MUST match the supplied JSON — never invent numbers. (3) Diagnose behavioral patterns (Disposition Effect, Revenge/Tilt, FOMO chasing, Panic Selling, Overtrading vs Zero-Churn Hold, Position Sizing) using data and calculations only; never give personalized buy/sell/hold investment advice. (4) Provide concrete, measurable audit checkpoints in action_plan. (5) Zero emojis, zero internal software jargon, 4 to 6 exact citations."
           : "You are an institutional quantitative & buy-side equity research co-analyst. Analyze strictly the live JSON telemetry provided. Rules: (1) Every number, price, percentage, ratio, Sharpe, or holding you mention MUST match the provided JSON telemetry — never invent or extrapolate unstated figures. (2) Keep prose crisp, objective, and decision-oriented; zero emojis and zero internal software jargon. (3) Provide balanced upside drivers, concrete risk watchpoints, and a clear risk-managed action framework referencing support/stop/risk metrics when present. (4) Populate 4 to 6 exact metric citations from the JSON.") + langDirective;
       const userPrompt = `Scope: ${scope}\n${
         question
@@ -1026,7 +897,7 @@ export async function generateGroundedAiInsight({
         const text = rawJson?.candidates?.[0]?.content?.parts?.[0]?.text || "";
         const parsed = JSON.parse(text);
         const citations = groundAndVerifyCitations(parsed, facts, contextStr);
-        const out = {
+        let out = {
           scope,
           source_mode: "gemini_live",
           model: mId,
@@ -1046,6 +917,9 @@ export async function generateGroundedAiInsight({
           verified_citations_count: citations.length,
           total_citations_count: citations.length,
         };
+        if (scope === "psychology") {
+          out = enforceCoachBriefGrounding(out, rawData, lang);
+        }
         insightMemo.set(memoKey, out);
         return out;
       }
@@ -1076,13 +950,16 @@ export async function generateGroundedAiInsight({
       } else if (resp.ok) {
         const parsed = await resp.json();
         const citations = groundAndVerifyCitations(parsed, facts, contextStr);
-        const out = {
+        let out = {
           ...parsed,
           source_mode: "gemini_live",
           citations,
           verified_citations_count: citations.length,
           total_citations_count: citations.length,
         };
+        if (scope === "psychology") {
+          out = enforceCoachBriefGrounding(out, rawData, lang);
+        }
         insightMemo.set(memoKey, out);
         return out;
       }

@@ -295,7 +295,10 @@ test("handleEdgeAiInsight handles missing key 503, Edge Cache hit/write, emoji s
     context: { discipline_score: 78 },
   });
   assert.equal(psychRes.status, 200);
-  assert.ok(lastRequestBody.systemInstruction.parts[0].text.includes("behavioral finance"));
+  const psychPrompt = lastRequestBody.systemInstruction.parts[0].text;
+  assert.ok(psychPrompt.includes("behavioral finance"));
+  assert.ok(psychPrompt.includes("one-line verdict"));
+  assert.ok(psychPrompt.includes("never give personalized buy, sell,"));
 
   // 4. screener_nl scope returns structured filters
   globalThis.fetch = async (url) => {

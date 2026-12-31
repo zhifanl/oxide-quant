@@ -1019,14 +1019,18 @@ export function createPageController({ navigateTo }) {
 
       aiBriefCtrl = mountAiBriefCard($("coach-ai-brief-slot"), {
         scope: "psychology",
-        title: "AI Trading Psychology Coach",
-        subtitle: "Grounded strictly in your audited Disposition Ratio, Tilt Clusters, FOMO RSI entries & MAE/MFE metrics",
+        title: t("AI Ledger Audit Brief", "AI 交易账本审计简报"),
+        subtitle: t(
+          "One-line verdict + deep dive grounded strictly in your own audited numbers (calculation & audit data only, not advice)",
+          "一句话结论 + 深度拆解，所有数字均严格溯源至你的真实成交记录（仅数据统计，不构成投资建议）"
+        ),
         getRawData: () => state.psychologyReport,
         followUpChips: [
-          "Diagnose My Revenge & Tilt Trades",
-          "Did I Cut Winners Too Early (MFE)?",
-          "FOMO Chasing vs. Pullback Win Rate",
-          "Build My 5-Rule Pre-Trade Checklist",
+          t("Where Is My Biggest Dollar Leak?", "我最大的资金漏损在哪里？"),
+          t("Diagnose My Revenge & Tilt Trades", "拆解我的情绪返场与报复交易"),
+          t("Did I Cut Winners Too Early (MFE)?", "我是否过早止盈（MFE 捕获率）？"),
+          t("FOMO Chasing vs. Pullback Win Rate", "高位追涨 vs 回调入场胜率对比"),
+          t("Active Trading vs. Zero-Churn Hold", "主动交易 vs 原地持有（零折腾）对比"),
         ],
       });
 

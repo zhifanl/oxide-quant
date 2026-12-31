@@ -14,6 +14,7 @@ import {
 } from "../services/aiInsights.js";
 import { subscribeStore } from "../store.js";
 import { escapeHtml, showToast } from "../utils/format.js";
+import { t } from "../utils/i18n.js";
 
 function toneBadgeClass(tone) {
   if (tone === "bullish") return "badge-pass";
@@ -37,21 +38,36 @@ export function mountAiBriefCard(
   let expanded = false;
   let cachedModels = [];
 
+  const isCoach = scope === "psychology";
+  const expandClosedLabel = () =>
+    isCoach
+      ? t("Deep Dive & Ask AI", "展开深度拆解")
+      : t("Expand Brief & Ask AI", "展开分析并提问");
+  const expandOpenLabel = () =>
+    isCoach
+      ? t("Hide Deep Dive", "收起深度拆解")
+      : t("Collapse Brief", "收起分析");
+
   slotEl.innerHTML = `
     <div class="surface-card ai-brief-card" data-ai-scope="${escapeHtml(scope)}">
       <div class="card-header ai-brief-compact-head" style="flex-wrap:wrap;gap:10px;cursor:pointer;" data-ai-role="compact-header">
         <div style="min-width:0;flex:1;">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="route-breadcrumb" style="margin:0;">AI CO-ANALYST</span>
+            <span class="route-breadcrumb" style="margin:0;" data-ai-role="kicker">${escapeHtml(
+              isCoach
+                ? t("ONE-LINE VERDICT · YOUR NUMBERS", "一句话结论 · 您的交易数据")
+                : t("AI CO-ANALYST", "AI 联合分析师")
+            )}</span>
             <span class="badge" data-ai-role="stance-badge">ANALYZING</span>
             <span class="pill-tag mono-val" data-ai-role="engine-pill">Evaluating...</span>
             <span class="pill-tag mono-val" data-ai-role="grounding-pill">Grounded Telemetry</span>
           </div>
-          <div style="margin-top:5px;font-size:13px;font-weight:600;color:var(--text-primary);line-height:1.4;" data-ai-role="headline">Synthesizing live telemetry...</div>
+          <div style="margin-top:5px;font-size:13.5px;font-weight:600;color:var(--text-primary);line-height:1.45;" data-ai-role="headline">Synthesizing live telemetry...</div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:7px;" data-ai-role="compact-citations"></div>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <button type="button" class="btn-tonal compact" data-ai-role="btn-toggle-expand">
-            <span data-ai-role="expand-label">Expand Brief &amp; Ask AI</span>
+            <span data-ai-role="expand-label">${escapeHtml(expandClosedLabel())}</span>
           </button>
           <button type="button" class="btn-outline compact" data-ai-role="btn-toggle-drawer">
             <svg class="icon-13"><use href="#ic-sliders"></use></svg>
@@ -100,11 +116,19 @@ export function mountAiBriefCard(
 
         <div class="grid-2col-balanced" style="gap:12px;">
           <div style="padding:10px 12px;border:1px solid var(--border-subtle);border-radius:var(--radius-sm);background:var(--bg-elevated);">
-            <div class="field-label" style="margin-bottom:6px;color:var(--pos-color);">UPSIDE DRIVERS &amp; STRENGTHS</div>
+            <div class="field-label" style="margin-bottom:6px;color:var(--pos-color);" data-ai-role="drivers-heading">${escapeHtml(
+              isCoach
+                ? t("VERIFIED STRENGTHS & EDGE", "已验证优势与纪律")
+                : t("UPSIDE DRIVERS & STRENGTHS", "上行驱动与优势")
+            )}</div>
             <ul class="thesis-list bull" style="padding:0;margin:0;font-size:12px;" data-ai-role="drivers"></ul>
           </div>
           <div style="padding:10px 12px;border:1px solid var(--border-subtle);border-radius:var(--radius-sm);background:var(--bg-elevated);">
-            <div class="field-label" style="margin-bottom:6px;color:var(--neg-color);">RISK WATCHPOINTS &amp; CONSTRAINTS</div>
+            <div class="field-label" style="margin-bottom:6px;color:var(--neg-color);" data-ai-role="risks-heading">${escapeHtml(
+              isCoach
+                ? t("BEHAVIORAL LEAKS & COST", "行为漏损与成本")
+                : t("RISK WATCHPOINTS & CONSTRAINTS", "风险关注点与约束")
+            )}</div>
             <ul class="thesis-list bear" style="padding:0;margin:0;font-size:12px;" data-ai-role="risks"></ul>
           </div>
         </div>
@@ -135,8 +159,10 @@ export function mountAiBriefCard(
     expanded = Boolean(next);
     const body = qEl("body");
     const lbl = qEl("expand-label");
+    const compactCits = qEl("compact-citations");
     if (body) body.hidden = !expanded;
-    if (lbl) lbl.textContent = expanded ? "Collapse Brief" : "Expand Brief & Ask AI";
+    if (compactCits) compactCits.hidden = expanded;
+    if (lbl) lbl.textContent = expanded ? expandOpenLabel() : expandClosedLabel();
   }
 
   async function syncDrawerModels() {
@@ -182,19 +208,46 @@ export function mountAiBriefCard(
     const headEl = qEl("headline");
     const sumEl = qEl("summary");
     const citEl = qEl("citations");
+    const compactCitEl = qEl("compact-citations");
     const drvEl = qEl("drivers");
     const rskEl = qEl("risks");
     const actEl = qEl("action-plan");
+    const kickerEl = qEl("kicker");
+    const drvHeadEl = qEl("drivers-heading");
+    const rskHeadEl = qEl("risks-heading");
+    const lblEl = qEl("expand-label");
+
+    if (kickerEl) {
+      kickerEl.textContent = isCoach
+        ? t("ONE-LINE VERDICT · YOUR NUMBERS", "一句话结论 · 您的交易数据")
+        : t("AI CO-ANALYST", "AI 联合分析师");
+    }
+    if (drvHeadEl) {
+      drvHeadEl.textContent = isCoach
+        ? t("VERIFIED STRENGTHS & EDGE", "已验证优势与纪律")
+        : t("UPSIDE DRIVERS & STRENGTHS", "上行驱动与优势");
+    }
+    if (rskHeadEl) {
+      rskHeadEl.textContent = isCoach
+        ? t("BEHAVIORAL LEAKS & COST", "行为漏损与成本")
+        : t("RISK WATCHPOINTS & CONSTRAINTS", "风险关注点与约束");
+    }
+    if (lblEl) {
+      lblEl.textContent = expanded ? expandOpenLabel() : expandClosedLabel();
+    }
 
     if (enginePill) {
       enginePill.textContent =
         res.source_mode === "gemini_live"
           ? `Gemini Live · ${res.model}`
-          : "Quant Synthesis · $0 Gemini Ready";
+          : t("Quant Synthesis · $0 Gemini Ready", "量化审计合成 · $0 Gemini 就绪");
     }
     if (groundPill) {
       const cnt = res.verified_citations_count ?? (res.citations?.length || 0);
-      groundPill.textContent = `Grounded: ${cnt} Verified Metrics`;
+      groundPill.textContent = t(
+        `Grounded: ${cnt} Verified Metrics`,
+        `已核验：${cnt} 项实测指标`
+      );
     }
     if (stanceEl) {
       stanceEl.textContent = res.stance_badge || "EVALUATED";
@@ -206,8 +259,9 @@ export function mountAiBriefCard(
         ? `${res.executive_summary} (${res.fallback_reason})`
         : res.executive_summary || "";
     }
-    if (citEl) {
-      citEl.innerHTML = (res.citations || [])
+    const bindCitationPills = (container, list) => {
+      if (!container) return;
+      container.innerHTML = list
         .map(
           (c, i) => `
           <button type="button" class="pill-tag mono-val" data-cit-idx="${i}" style="cursor:pointer;border:1px solid var(--border-subtle);background:rgba(56,189,248,0.08);" title="Click to highlight verified metric on page">
@@ -216,10 +270,10 @@ export function mountAiBriefCard(
           </button>`
         )
         .join("");
-
-      citEl.querySelectorAll("button[data-cit-idx]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const cit = res.citations[Number(btn.dataset.citIdx)];
+      container.querySelectorAll("button[data-cit-idx]").forEach((btn) => {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const cit = list[Number(btn.dataset.citIdx)];
           if (cit?.targetId) {
             const target = document.getElementById(cit.targetId);
             if (target) {
@@ -235,6 +289,12 @@ export function mountAiBriefCard(
           showToast(`Verified against live telemetry: ${cit.label} = ${cit.value}`);
         });
       });
+    };
+    const allCitations = res.citations || [];
+    bindCitationPills(citEl, allCitations);
+    if (compactCitEl) {
+      compactCitEl.hidden = expanded;
+      bindCitationPills(compactCitEl, allCitations.slice(0, isCoach ? 4 : 3));
     }
     if (drvEl) {
       drvEl.innerHTML = (res.key_drivers || [])

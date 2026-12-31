@@ -14,6 +14,7 @@
     "web/src/utils/i18n.js",
     "web/src/services/alertEngine.js",
     "web/src/services/brokerImporter.js",
+    "web/src/services/coachBrief.js",
     "web/src/services/liveTicker.js",
     "web/src/services/membership.js",
     "web/src/services/portfolioHealth.js",
