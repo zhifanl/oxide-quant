@@ -9,6 +9,21 @@ import { notifyStore, saveJsonStorage, state, subscribeStore } from "../store.js
 import { renderTickerIconHtml } from "../utils/entityIcons.js";
 import { $, escapeHtml, fmtPct, fmtPrice, showToast } from "../utils/format.js";
 
+function syncNavAuditPill() {
+  const pill = $("nav-audit-pill");
+  if (!pill) return;
+  const rep = state.validationReport;
+  const passed = rep?.passed_count;
+  const total = rep?.total_checks;
+  if (typeof passed === "number" && typeof total === "number" && total > 0) {
+    pill.textContent = `${passed}/${total}`;
+    pill.hidden = false;
+  } else {
+    pill.textContent = "";
+    pill.hidden = true;
+  }
+}
+
 export function recordRecentSymbol(symbol) {
   const clean = String(symbol || "").trim().toUpperCase();
   if (!clean || clean === "STRESS-REGIME") return;
@@ -368,9 +383,7 @@ export function initShellChrome({ openCommandModal }) {
   }
   window.addEventListener("resize", updateShellStickyOffset);
 
-  if (state.validationReport && $("nav-audit-pill")) {
-    $("nav-audit-pill").textContent = `${state.validationReport.passed_count}/${state.validationReport.total_checks}`;
-  }
+  syncNavAuditPill();
 
   $("brand-home-link")?.addEventListener("click", (e) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
@@ -496,8 +509,6 @@ export function initShellChrome({ openCommandModal }) {
       syncSyntheticWarningBanner(state.backtestResult.data_source);
       updateShellStickyOffset();
     }
-    if (topic === "audit" && state.validationReport && $("nav-audit-pill")) {
-      $("nav-audit-pill").textContent = `${state.validationReport.passed_count}/${state.validationReport.total_checks}`;
-    }
+    if (topic === "audit") syncNavAuditPill();
   });
 }
