@@ -143,7 +143,7 @@ export function createPageController({ navigateTo }) {
       <section class="route-view active">
         <div class="section-hero hero-with-pulse-art">
           <div>
-            <div class="route-breadcrumb">MORNING MARKET OVERVIEW</div>
+            <div class="route-breadcrumb">MORNING MARKET PULSE</div>
             <h2>Morning Market Overview</h2>
             <p>Benchmarks, sectors, watchlist, holdings and upcoming events in one view.</p>
           </div>
@@ -391,7 +391,7 @@ export function createPageController({ navigateTo }) {
             <div class="mb-holdings-panel">
               <div class="mb-holdings-head">
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <strong style="font-size:12.5px;">${isZh ? "你的持仓影响" : "Your Holdings Impact"}</strong>
+                  <strong style="font-size:12.5px;">${isZh ? "持仓今日影响" : "Holdings Today"}</strong>
                   ${renderGoldLockBadgeHtml(lang)}
                 </div>
                 <button type="button" class="btn-outline xs" id="btn-mb-add-holdings">${isZh ? "前往持仓录入" : "Add Holdings"}</button>
@@ -419,7 +419,7 @@ export function createPageController({ navigateTo }) {
             <div class="mb-holdings-panel">
               <div class="mb-holdings-head">
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <strong style="font-size:12.5px;">${isZh ? "你的持仓影响" : "Your Holdings Impact"}</strong>
+                  <strong style="font-size:12.5px;">${isZh ? "持仓今日影响" : "Holdings Today"}</strong>
                   <span class="pill-tag mono-val">${overlay.holdingsCount} ${isZh ? "只持仓" : "Holdings"}</span>
                 </div>
                 <button type="button" class="btn-outline xs" id="btn-mb-add-holdings">${isZh ? "管理持仓" : "Manage Holdings"}</button>
@@ -993,9 +993,9 @@ export function createPageController({ navigateTo }) {
       renderPulse();
       renderWatchlistAndCatalysts();
       render13fPulse();
-      if (force) showToast(getLang() === "zh" ? "已刷新市场总览与自选股走势" : "Refreshed market overview & watchlist sparklines");
+      if (force) showToast(getLang() === "zh" ? "已刷新市场脉搏与自选股走势" : "Refreshed market pulse & watchlist sparklines");
     } catch (err) {
-      showToast(getLang() === "zh" ? `市场总览刷新提醒：${err?.message || err}` : `Market overview refresh warning: ${err?.message || err}`);
+      showToast(getLang() === "zh" ? `市场脉搏刷新提醒：${err?.message || err}` : `Market pulse refresh warning: ${err?.message || err}`);
     } finally {
       loadingPulse = false;
       if ($("btn-home-refresh")) $("btn-home-refresh").disabled = false;

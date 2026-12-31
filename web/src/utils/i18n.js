@@ -15,7 +15,7 @@ const STORAGE_KEY = "oxide_lang_v63";
 const ZH_EXACT = new Map([
   // ==================== TOPBAR, SHELL & MODALS ====================
   ["Market", "市场"],
-  ["Market Pulse", "市场总览"],
+  ["Market Pulse", "市场脉搏"],
   ["Stocks", "个股"],
   ["Research", "个股"],
   ["Portfolio", "投资组合"],
@@ -86,7 +86,7 @@ const ZH_EXACT = new Map([
   ["Verifying...", "验证中..."],
   ["Invalid invitation code. Please check your passkey and try again.", "邀请码不正确，请检查后重试。"],
   ["Too many attempts. Please wait a few minutes and try again.", "尝试次数过多，请稍后再试。"],
-  ["Market Pulse & 13F", "市场总览与机构 13F"],
+  ["Market Pulse & 13F", "市场脉搏与机构 13F"],
   ["20Y Financials & Targets", "20年财报与目标价"],
   ["AI Trade Coach & Quant", "AI 交易教练与量化"],
 
@@ -163,8 +163,8 @@ const ZH_EXACT = new Map([
   ["Friction Drag & Parameter Plateau", "交易摩擦损耗与参数高原稳健性"],
 
   // ==================== MARKET PULSE HOME (/) ====================
-  ["MORNING MARKET OVERVIEW", "晨间市场总览"],
-  ["Morning Market Overview", "晨间市场总览"],
+  ["MORNING MARKET PULSE", "晨间市场脉搏"],
+  ["Morning Market Pulse", "晨间市场脉搏"],
   [
     "Benchmarks, sectors, watchlist, holdings and upcoming events in one view.",
     "基准、板块、自选、持仓和近期事件，一页看全。",
@@ -1202,7 +1202,7 @@ const ZH_EXACT = new Map([
   ["Manage Alerts", "管理预警"],
   ["Dismiss", "忽略"],
   ["Home", "首页"],
-  ["Pulse", "首页"],
+  ["Pulse", "脉搏"],
   ["Coach", "教练"],
   ["More", "更多"],
   ["All Research & Quant Hubs", "全部投研与量化模块"],

@@ -726,7 +726,7 @@ test("i18n translates exact phrases, dynamic callback patterns, t(), and lossles
   storageMap.set("oxide_lang_v63", "zh");
   initI18n();
   assert.equal(dom.doc.documentElement.lang, "zh-CN");
-  assert.equal(dom.textNodes[0].nodeValue, "市场总览");
+  assert.equal(dom.textNodes[0].nodeValue, "市场脉搏");
   // Skipped elements remain untouched in English
   assert.equal(dom.textNodes[2].nodeValue, "Market Pulse");
   assert.equal(dom.textNodes[3].nodeValue, "Market Pulse");
@@ -740,7 +740,7 @@ test("i18n translates exact phrases, dynamic callback patterns, t(), and lossles
   observerCb?.(); // Second mutation while pendingFrame set is coalesced
   assert.equal(rafQueue.length, 1);
   rafQueue.shift()();
-  assert.equal(dom.textNodes[0].nodeValue, "市场总览");
+  assert.equal(dom.textNodes[0].nodeValue, "市场脉搏");
 
   // Click toggle button switches back to English losslessly
   dom.toggleBtn.click();
