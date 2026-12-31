@@ -279,6 +279,7 @@ export const state = {
 
   // Routing & Layout
   activeRoute: "home",
+  legalActiveTab: "terms",
   railCollapsed: false,
   theme: safeGetStorage("oxide_theme_v3", "dark"),
   colorblindSafe: Boolean(savedPrefs?.colorblind_safe),

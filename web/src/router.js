@@ -5,6 +5,11 @@ import { applyLanguageToSubtree } from "./utils/i18n.js";
 const ASSET_VER = "?v=6.13.0";
 
 const QUANT_ROUTES = new Set(["terminal", "research", "broker", "audit"]);
+const PUBLIC_LEGAL_ROUTES = new Set(["legal", "terms", "privacy", "refund", "disclaimers"]);
+
+export function isPublicLegalRoute(route) {
+  return PUBLIC_LEGAL_ROUTES.has(String(route || "").toLowerCase());
+}
 
 const ROUTE_TABLE = {
   home: {
@@ -71,6 +76,36 @@ const ROUTE_TABLE = {
     title: "Account Profile & Sign-In",
     hasSymbolParam: false,
     loader: () => import(`./pages/authPage.js${ASSET_VER}`),
+  },
+  legal: {
+    title: "Legal & Compliance Hub",
+    hasSymbolParam: false,
+    legalTab: "terms",
+    loader: () => import(`./pages/legalPage.js${ASSET_VER}`),
+  },
+  terms: {
+    title: "Terms of Service",
+    hasSymbolParam: false,
+    legalTab: "terms",
+    loader: () => import(`./pages/legalPage.js${ASSET_VER}`),
+  },
+  privacy: {
+    title: "Privacy Policy (PIPEDA & BC PIPA)",
+    hasSymbolParam: false,
+    legalTab: "privacy",
+    loader: () => import(`./pages/legalPage.js${ASSET_VER}`),
+  },
+  refund: {
+    title: "14-Day Refund & Auto-Renewal Policy",
+    hasSymbolParam: false,
+    legalTab: "refund",
+    loader: () => import(`./pages/legalPage.js${ASSET_VER}`),
+  },
+  disclaimers: {
+    title: "Disclaimers, Backtest Disclosure & CASL",
+    hasSymbolParam: false,
+    legalTab: "disclaimers",
+    loader: () => import(`./pages/legalPage.js${ASSET_VER}`),
   },
 };
 
@@ -227,6 +262,9 @@ export async function navigateTo(rawRoute, options = {}) {
   }
 
   state.activeRoute = route;
+  if (def.legalTab) {
+    state.legalActiveTab = def.legalTab;
+  }
   const href = buildRouteHref(route, state.symbol);
   if (pushHistory && window.location.pathname !== href) {
     window.history.pushState({ route, symbol: state.symbol }, "", href);

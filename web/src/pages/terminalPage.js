@@ -1,5 +1,8 @@
 import { markActivation } from "../components/activation.js";
 import { createTerminalChartsManager } from "../charts/terminalCharts.js";
+import { buildRouteHref } from "../router.js";
+import { BACKTEST_HYPOTHETICAL_DISCLOSURE } from "../services/legalContent.js";
+import { t } from "../utils/i18n.js";
 import { applyColorblindMode } from "../charts/theme.js";
 import { mountAiBriefCard } from "../components/aiBriefCard.js";
 import { mountParameterRail } from "../components/parameterRail.js";
@@ -298,6 +301,15 @@ export function createPageController({ navigateTo, setExperienceMode }) {
               <tbody id="blotter-tbody"></tbody>
             </table>
           </div>
+        </div>
+
+        <div class="info-callout tax-disclaimer" role="note">
+          ${escapeHtml(
+            state.lang === "zh" ? BACKTEST_HYPOTHETICAL_DISCLOSURE.zh : BACKTEST_HYPOTHETICAL_DISCLOSURE.en
+          )}
+          <a href="${buildRouteHref("disclaimers")}" data-route="disclaimers" style="margin-left:6px;">${escapeHtml(
+            t("Read full Disclaimers", "查看完整免责声明")
+          )}</a>
         </div>
       </section>
     `;

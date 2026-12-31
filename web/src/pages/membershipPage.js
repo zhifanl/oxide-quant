@@ -1,3 +1,5 @@
+import { buildRouteHref } from "../router.js";
+import { CHECKOUT_DISCLOSURE } from "../services/legalContent.js";
 import {
   MEMBERSHIP_RULES,
   MEMBERSHIP_RULES_ZH,
@@ -347,6 +349,22 @@ export function createPageController({ navigateTo }) {
                   </div>
                 </div>`;
               }).join("")}
+            </div>
+
+            <div class="info-callout legal-checkout-disclosure" role="note">
+              <strong>${escapeHtml(state.lang === "zh" ? CHECKOUT_DISCLOSURE.zh.heading : CHECKOUT_DISCLOSURE.en.heading)}</strong>
+              <p style="margin:6px 0 8px;font-size:12px;line-height:1.5;color:var(--text-secondary);">${escapeHtml(
+                state.lang === "zh" ? CHECKOUT_DISCLOSURE.zh.body : CHECKOUT_DISCLOSURE.en.body
+              )}</p>
+              <div class="legal-inline-links">
+                <a href="${buildRouteHref("terms")}" data-route="terms">${escapeHtml(t("Terms of Service", "服务条款"))}</a>
+                <span aria-hidden="true">·</span>
+                <a href="${buildRouteHref("privacy")}" data-route="privacy">${escapeHtml(t("Privacy Policy (PIPEDA / BC PIPA)", "隐私政策"))}</a>
+                <span aria-hidden="true">·</span>
+                <a href="${buildRouteHref("refund")}" data-route="refund">${escapeHtml(t("14-Day Refund & Auto-Renewal", "14天退款与自动续费"))}</a>
+                <span aria-hidden="true">·</span>
+                <a href="${buildRouteHref("disclaimers")}" data-route="disclaimers">${escapeHtml(t("Disclaimers & CASL", "免责声明与 CASL"))}</a>
+              </div>
             </div>
 
             <div class="surface-card">

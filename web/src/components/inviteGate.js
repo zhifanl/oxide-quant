@@ -6,12 +6,15 @@
  *   against the one-way digest (never stores plaintext passkeys in client code).
  */
 
+import { isPublicLegalRoute } from "../router.js";
 import {
   ASSET_PREFIX,
   CLOUDFLARE_EDGE_API_BASE,
   getEdgeInviteToken,
   notifyStore,
   setEdgeInviteToken,
+  state,
+  subscribeStore,
 } from "../store.js";
 import { $, showToast } from "../utils/format.js";
 import { t } from "../utils/i18n.js";
@@ -21,6 +24,7 @@ const FALLBACK_DIGEST_HEX = "13a8af6c056369992fd5739031970e1b8434eea02d64baa3a15
 const LOCAL_TOKEN_KEY = "oxide_invite_session_hash_v1";
 
 let serverGateSupported = null;
+let sessionUnlocked = false;
 
 async function sha256Hex(input) {
   const bytes = new TextEncoder().encode(input);
@@ -187,7 +191,13 @@ async function submitInviteCode(rawCode) {
   return { unlocked: false, errorKey: "invalid" };
 }
 
+function syncGateForCurrentRoute() {
+  const shouldLock = !sessionUnlocked && !isPublicLegalRoute(state.activeRoute);
+  setLockedVisualState(shouldLock);
+}
+
 export async function lockInviteSession() {
+  sessionUnlocked = false;
   setEdgeInviteToken("");
   try {
     localStorage.removeItem(LOCAL_TOKEN_KEY);
@@ -204,7 +214,7 @@ export async function lockInviteSession() {
   if (inp) inp.value = "";
   const errEl = $("invite-gate-error");
   if (errEl) errEl.hidden = true;
-  setLockedVisualState(true);
+  syncGateForCurrentRoute();
 }
 
 export async function initInviteGate() {
@@ -240,9 +250,10 @@ export async function initInviteGate() {
     try {
       const res = await submitInviteCode(code);
       if (res.unlocked) {
+        sessionUnlocked = true;
         if (errEl) errEl.hidden = true;
         input.value = "";
-        setLockedVisualState(false);
+        syncGateForCurrentRoute();
         notifyStore("invite_unlocked");
         showToast(t("Access granted — welcome to OxideQuant", "邀请码验证通过 — 欢迎进入 OxideQuant"));
       } else {
@@ -275,7 +286,13 @@ export async function initInviteGate() {
     lockInviteSession();
   });
 
-  // Immediately verify session cookie / static digest; starts locked & blurred in HTML to prevent flash
-  const unlocked = await checkInviteStatus();
-  setLockedVisualState(!unlocked);
+  subscribeStore((topic) => {
+    if (topic === "route") {
+      syncGateForCurrentRoute();
+    }
+  });
+
+  // Immediately verify session cookie / static digest; allow public legal routes to render unblocked
+  sessionUnlocked = await checkInviteStatus();
+  syncGateForCurrentRoute();
 }

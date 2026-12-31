@@ -6867,3 +6867,137 @@ textarea.text-input {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==================== LEGAL & COMPLIANCE HUB, FOOTER & CASL CONSENT ==================== */
+.app-legal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.app-legal-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+.app-legal-links a,
+.invite-legal-links a,
+.legal-inline-links a {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.app-legal-links a:hover,
+.invite-legal-links a:hover,
+.legal-inline-links a:hover {
+  color: var(--accent-primary);
+}
+
+.invite-legal-links {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.legal-inline-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.legal-doc-card {
+  max-width: 960px;
+}
+
+.legal-doc-body {
+  padding: 16px 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.legal-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.legal-section:first-of-type {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.legal-section-heading {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.legal-para {
+  margin: 0;
+  font-size: 12.8px;
+  line-height: 1.62;
+  color: var(--text-secondary);
+}
+
+.legal-bullet-list {
+  margin: 2px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  line-height: 1.56;
+  color: var(--text-secondary);
+}
+
+.auth-casl-box {
+  padding: 11px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.auth-casl-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.48;
+  color: var(--text-muted);
+}
+
+@media (max-width: 768px) {
+  .app-legal-footer {
+    padding: 12px 14px calc(76px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+@media print {
+  .app-legal-footer,
+  .legal-tabs-bar {
+    display: none !important;
+  }
+}

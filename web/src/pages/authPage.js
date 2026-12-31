@@ -13,6 +13,7 @@ import {
   updateAccountPassword,
 } from "../services/cloudSync.js";
 import { buildRouteHref } from "../router.js";
+import { CASL_CONSENT_COPY, LEGAL_VERSION } from "../services/legalContent.js";
 import {
   APP_BASE,
   ASSET_PREFIX,
@@ -21,6 +22,7 @@ import {
   subscribeStore,
 } from "../store.js";
 import { $, escapeHtml, fmtPct, fmtUsd, showToast } from "../utils/format.js";
+import { t } from "../utils/i18n.js";
 
 const GOOGLE_SVG = `<svg class="oauth-icon" viewBox="0 0 24 24" aria-hidden="true">
   <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
@@ -733,12 +735,14 @@ export function createPageController({ navigateTo, setExperienceMode }) {
 
     const pwWrap = $("auth-password-field-wrap");
     const otpWrap = $("auth-otp-verify-wrap");
+    const caslWrap = $("auth-casl-consent-wrap");
     const confirmActions = $("auth-signup-confirm-actions");
     const submitBtn = $("btn-auth-submit");
     if (!pwWrap || !otpWrap || !submitBtn) return;
 
     $("auth-otp-code").value = "";
     if (confirmActions) confirmActions.hidden = true;
+    if (caslWrap) caslWrap.hidden = tabName !== "signup";
     setFeedback("");
 
     if (tabName === "otp") {
@@ -840,6 +844,25 @@ export function createPageController({ navigateTo, setExperienceMode }) {
                   <div id="auth-otp-verify-wrap" hidden>
                     <label class="field-label" for="auth-otp-code" id="auth-otp-label">6-Digit Confirmation / One-Time Code (optional)</label>
                     <input type="text" id="auth-otp-code" class="text-input mono-val" placeholder="123456" maxlength="10" autocomplete="one-time-code" />
+                  </div>
+
+                  <div id="auth-casl-consent-wrap" class="auth-casl-box" hidden>
+                    <label class="room-checkbox-row" style="align-items:flex-start;">
+                      <input type="checkbox" id="auth-casl-optin" />
+                      <span>${escapeHtml(
+                        state.lang === "zh" ? CASL_CONSENT_COPY.zh.checkboxLabel : CASL_CONSENT_COPY.en.checkboxLabel
+                      )}</span>
+                    </label>
+                    <p class="auth-casl-hint">${escapeHtml(
+                      state.lang === "zh" ? CASL_CONSENT_COPY.zh.checkboxHint : CASL_CONSENT_COPY.en.checkboxHint
+                    )}</p>
+                    <p class="auth-casl-hint">
+                      ${escapeHtml(
+                        state.lang === "zh" ? CASL_CONSENT_COPY.zh.termsAckPrefix : CASL_CONSENT_COPY.en.termsAckPrefix
+                      )}<a href="${buildRouteHref("terms")}" data-route="terms">${escapeHtml(t("Terms", "服务条款"))}</a>, <a href="${buildRouteHref("privacy")}" data-route="privacy">${escapeHtml(t("Privacy Policy", "隐私政策"))}</a>, <a href="${buildRouteHref("refund")}" data-route="refund">${escapeHtml(t("Refund Policy", "退款政策"))}</a>, ${escapeHtml(t("and", "及"))} <a href="${buildRouteHref("disclaimers")}" data-route="disclaimers">${escapeHtml(t("Disclaimers", "免责声明"))}</a>${escapeHtml(
+                        state.lang === "zh" ? CASL_CONSENT_COPY.zh.termsAckSuffix : CASL_CONSENT_COPY.en.termsAckSuffix
+                      )}
+                    </p>
                   </div>
 
                   <div id="auth-turnstile-wrap" class="mt-8" hidden>
@@ -1043,10 +1066,30 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             }
 
             const redirectTo = `${window.location.origin}${APP_BASE}/workspace`;
+            const caslOptIn = Boolean($("auth-casl-optin")?.checked);
+            const caslConsentAt = new Date().toISOString();
+            try {
+              localStorage.setItem(
+                "oxide_casl_consent_v1",
+                JSON.stringify({
+                  email,
+                  casl_marketing_opt_in: caslOptIn,
+                  casl_consent_at: caslConsentAt,
+                  legal_terms_version: LEGAL_VERSION,
+                })
+              );
+            } catch (_) {}
             const { data, error } = await state.sb.auth.signUp({
               email,
               password,
-              options: { emailRedirectTo: redirectTo },
+              options: {
+                emailRedirectTo: redirectTo,
+                data: {
+                  casl_marketing_opt_in: caslOptIn,
+                  casl_consent_at: caslConsentAt,
+                  legal_terms_version: LEGAL_VERSION,
+                },
+              },
             });
             if (error) throw error;
 
