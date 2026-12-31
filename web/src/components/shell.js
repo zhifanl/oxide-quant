@@ -1,6 +1,7 @@
 import { applyColorblindMode, applyTheme } from "../charts/theme.js";
 import { navigateTo, syncExperienceModeChrome } from "../router.js";
-import { renderAuthHeaderBadge } from "../services/cloudSync.js";
+import { evaluateAlerts, snoozeAlert } from "../services/alertEngine.js";
+import { renderAuthHeaderBadge, updatePriceAlertState } from "../services/cloudSync.js";
 import { sendBrokerControl, updateHeaderBrokerPill } from "../services/engine.js";
 import { fetchMarketPulse, fetchWatchlistQuotes, getInstrumentMeta } from "../services/liveIntel.js";
 import { notifyStore, saveJsonStorage, state, subscribeStore } from "../store.js";
@@ -97,63 +98,11 @@ export function syncSyntheticWarningBanner(sourceLabel = "") {
 }
 
 export function evaluateActivePriceAlerts() {
-  const alerts = (state.priceAlerts || []).filter((a) => a && a.is_active !== false);
-  if (!alerts.length) {
-    state.triggeredAlerts = [];
-    const b = $("alert-triggered-banner");
-    if (b) {
-      b.hidden = true;
-      b.innerHTML = "";
-    }
-    updateShellStickyOffset();
-    return [];
-  }
-
-  const hits = [];
-  for (const a of alerts) {
-    const sym = String(a.symbol || "").toUpperCase();
-    const q = state.watchlistQuotes.get(sym);
-    const dos = state.investorDossier?.symbol === sym ? state.investorDossier : null;
-    const price = q?.last ?? dos?.last_price ?? null;
-    const pe = q?.forward_pe ?? dos?.fundamentals?.forward_pe ?? null;
-    const rsi = dos?.rsi_14 ?? null;
-    const srCode = dos?.technical_guide?.sr_status_code || "";
-    const hasThr =
-      a.threshold_value !== null &&
-      a.threshold_value !== undefined &&
-      a.threshold_value !== "" &&
-      Number.isFinite(Number(a.threshold_value));
-    const thr = hasThr ? Number(a.threshold_value) : NaN;
-
-    let matched = false;
-    let detail = "";
-    if (a.condition_type === "price_above" && price != null && hasThr && price >= thr) {
-      matched = true;
-      detail = `${sym} @ ${fmtPrice(price)} >= ${fmtPrice(thr)}`;
-    } else if (a.condition_type === "price_below" && price != null && hasThr && price <= thr) {
-      matched = true;
-      detail = `${sym} @ ${fmtPrice(price)} <= ${fmtPrice(thr)}`;
-    } else if (a.condition_type === "pe_below" && pe != null && hasThr && pe > 0 && pe <= thr) {
-      matched = true;
-      detail = `${sym} Fwd P/E ${pe.toFixed(1)}x <= ${thr.toFixed(1)}x`;
-    } else if (a.condition_type === "rsi_below" && rsi != null && hasThr && rsi <= thr) {
-      matched = true;
-      detail = `${sym} RSI(14) ${rsi.toFixed(1)} <= ${thr.toFixed(0)}`;
-    } else if (a.condition_type === "rsi_above" && rsi != null && hasThr && rsi >= thr) {
-      matched = true;
-      detail = `${sym} RSI(14) ${rsi.toFixed(1)} >= ${thr.toFixed(0)}`;
-    } else if (a.condition_type === "resistance_break" && srCode === "PRIOR_RESISTANCE_BROKEN") {
-      matched = true;
-      detail = `${sym} broke above prior 20D resistance`;
-    } else if (a.condition_type === "support_break" && srCode === "PRIOR_SUPPORT_BROKEN") {
-      matched = true;
-      detail = `${sym} broke below prior 20D support`;
-    }
-
-    if (matched) {
-      hits.push({ alert: a, detail });
-    }
-  }
+  const hits = evaluateAlerts({
+    alerts: state.priceAlerts || [],
+    quotesMap: state.watchlistQuotes,
+    dossier: state.investorDossier,
+  });
 
   state.triggeredAlerts = hits;
   const banner = $("alert-triggered-banner");
@@ -166,17 +115,30 @@ export function evaluateActivePriceAlerts() {
   }
 
   const first = hits[0];
+  const isPersistent = first.persistent !== false;
   banner.hidden = false;
   banner.innerHTML = `
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
       <svg class="icon-14" style="color:var(--accent-primary)"><use href="#ic-bell"></use></svg>
       <strong>ALERT TRIGGERED (${hits.length})</strong>
+      ${isPersistent ? `<span class="badge badge-pass">NON-EXPIRING</span>` : ""}
       <span>${escapeHtml(first.detail)}${first.alert.note ? ` — ${escapeHtml(first.alert.note)}` : ""}</span>
     </div>
-    <div style="display:flex;align-items:center;gap:6px;">
-      <button type="button" class="btn-tonal xs" id="btn-alert-banner-inspect">Inspect ${escapeHtml(first.alert.symbol)}</button>
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+      ${
+        first.alert.symbol
+          ? `<button type="button" class="btn-tonal xs" id="btn-alert-banner-inspect">Inspect ${escapeHtml(first.alert.symbol)}</button>`
+          : ""
+      }
       <button type="button" class="btn-outline xs" id="btn-alert-banner-manage">Manage Alerts</button>
-      <button type="button" class="btn-outline xs" id="btn-alert-banner-dismiss">Dismiss</button>
+      ${
+        isPersistent
+          ? `<button type="button" class="btn-outline xs" id="btn-alert-banner-snooze">Snooze 24h</button>`
+          : ""
+      }
+      <button type="button" class="btn-outline xs" id="btn-alert-banner-dismiss">${
+        isPersistent ? "Pause" : "Dismiss"
+      }</button>
     </div>
   `;
   banner.querySelector("#btn-alert-banner-inspect")?.addEventListener("click", () => {
@@ -185,19 +147,20 @@ export function evaluateActivePriceAlerts() {
   banner.querySelector("#btn-alert-banner-manage")?.addEventListener("click", () => {
     navigateTo("workspace");
   });
+  banner.querySelector("#btn-alert-banner-snooze")?.addEventListener("click", async () => {
+    const snoozed = snoozeAlert(first.alert, 24);
+    await updatePriceAlertState(first.alert.id, {
+      is_active: true,
+      triggered_at: snoozed.triggered_at,
+      snoozed_until: snoozed.snoozed_until,
+    });
+    evaluateActivePriceAlerts();
+  });
   banner.querySelector("#btn-alert-banner-dismiss")?.addEventListener("click", async () => {
-    first.alert.is_active = false;
-    first.alert.triggered_at = new Date().toISOString();
-    saveJsonStorage("oxide_price_alerts_v6", state.priceAlerts);
-    if (state.sb && state.user && first.alert.id) {
-      try {
-        await state.sb
-          .from("price_alerts")
-          .update({ is_active: false, triggered_at: first.alert.triggered_at })
-          .eq("id", first.alert.id);
-      } catch (_) {}
-    }
-    notifyStore("alerts");
+    await updatePriceAlertState(first.alert.id, {
+      is_active: false,
+      triggered_at: new Date().toISOString(),
+    });
     evaluateActivePriceAlerts();
   });
   updateShellStickyOffset();

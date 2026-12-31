@@ -4,6 +4,12 @@ import {
   getStoredFreeAiKey,
   setStoredFreeAiKey,
 } from "../services/aiInsights.js";
+import {
+  describeAlertCondition,
+  isAlertSnoozed,
+  NO_THRESHOLD_CONDITIONS,
+  rearmAlert,
+} from "../services/alertEngine.js";
 import { buildRouteHref } from "../router.js";
 import {
   deleteJournalEntry,
@@ -13,6 +19,7 @@ import {
   persistJournalEntry,
   persistPriceAlert,
   signOutCloud,
+  updatePriceAlertState,
 } from "../services/cloudSync.js";
 import { fetchWatchlistQuotes, getInstrumentMeta, searchLiveSymbols } from "../services/liveIntel.js";
 import {
@@ -104,24 +111,32 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           <div class="surface-card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">Price &amp; Technical Alerts</h2>
-                <span class="card-subtitle">Evaluated automatically against live watchlist &amp; dossier telemetry</span>
+                <h2 class="card-title">Non-Expiring Alerts</h2>
+                <span class="card-subtitle">Price, IV/Vol, earnings, valuation &amp; technical rules — stay armed until paused or deleted</span>
               </div>
               <span class="pill-tag mono-val" id="ws-alerts-count">0 Active</span>
             </div>
             <div class="form-grid-pad">
-              <form id="ws-alert-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-bottom:12px;">
+              <form id="ws-alert-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;">
                 <input type="text" id="ws-alert-sym" class="text-input mono-val" placeholder="Symbol (e.g. NVDA)" style="width:110px;" required maxlength="16" />
                 <select id="ws-alert-cond" class="select-input">
                   <option value="price_below">Price Below ($)</option>
                   <option value="price_above">Price Above ($)</option>
+                  <option value="iv_above">IV / Vol Above (%)</option>
+                  <option value="iv_below">IV / Vol Below (%)</option>
+                  <option value="earnings_within_days">Earnings Within (days)</option>
                   <option value="pe_below">Fwd P/E Below (x)</option>
                   <option value="rsi_below">RSI(14) Below</option>
                   <option value="rsi_above">RSI(14) Above</option>
                   <option value="resistance_break">20D Resistance Break</option>
                   <option value="support_break">20D Support Break</option>
                 </select>
-                <input type="number" step="any" min="0" inputmode="decimal" id="ws-alert-val" class="text-input mono-val" placeholder="Threshold" style="width:105px;" />
+                <input type="number" step="any" min="0" inputmode="decimal" id="ws-alert-val" class="text-input mono-val" placeholder="Threshold ($)" style="width:115px;" />
+                <input type="text" id="ws-alert-note" class="text-input" placeholder="Note or YYYY-MM-DD earnings date (optional)" style="flex:1;min-width:150px;" maxlength="120" />
+                <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-secondary);white-space:nowrap;">
+                  <input type="checkbox" id="ws-alert-persistent" checked />
+                  <span>Non-expiring</span>
+                </label>
                 <button type="submit" class="btn-primary compact">Add Alert</button>
               </form>
               <div class="saved-list" id="ws-alerts-list"></div>
@@ -677,24 +692,44 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       const activeCnt = alerts.filter((a) => a.is_active !== false).length;
       if ($("ws-alerts-count")) $("ws-alerts-count").textContent = `${activeCnt} Active`;
       if (!alerts.length) {
-        alertsList.innerHTML = `<div class="empty-cell">No price or technical alerts configured yet. Add one above or click "+ Alert" on any Ticker Research Dossier.</div>`;
+        alertsList.innerHTML = `<div class="empty-cell">No alerts configured yet. Add a non-expiring price, IV/Vol, earnings, or technical rule above.</div>`;
       } else {
         alertsList.innerHTML = "";
         for (const a of alerts) {
           const row = document.createElement("div");
           row.className = "saved-wl-row";
           const q = state.watchlistQuotes.get(a.symbol);
-          const condTxt = String(a.condition_type || "").replace(/_/g, " ");
+          const condTxt = describeAlertCondition(a.condition_type, a.threshold_value);
+          const snoozed = isAlertSnoozed(a);
+          const statusTxt = a.is_active === false ? "PAUSED" : snoozed ? "SNOOZED" : "ARMED";
+          const persistentTag = a.persistent !== false ? `<span class="badge badge-pass">NON-EXPIRING</span>` : "";
           row.innerHTML = `
             <div class="saved-wl-meta">
-              <strong>${escapeHtml(a.symbol)} · ${escapeHtml(condTxt)}${a.threshold_value != null ? ` ${a.threshold_value}` : ""}</strong>
-              <span>${q?.last != null ? `Spot ${fmtPrice(q.last)} · ` : ""}${a.is_active !== false ? "ACTIVE" : "TRIGGERED / DISMISSED"}${a.note ? ` · ${escapeHtml(a.note)}` : ""}</span>
+              <strong style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">${escapeHtml(a.symbol)} · ${escapeHtml(condTxt)} ${persistentTag}</strong>
+              <span>${q?.last != null ? `Spot ${fmtPrice(q.last)} · ` : ""}${statusTxt}${a.note ? ` · ${escapeHtml(a.note)}` : ""}</span>
             </div>
             <div class="saved-wl-actions">
+              <button type="button" class="btn-outline xs btn-al-toggle">${a.is_active === false || snoozed ? "Re-arm" : "Pause"}</button>
               <button type="button" class="btn-outline xs btn-al-open">Inspect</button>
               <button type="button" class="icon-btn xs btn-al-del" title="Delete alert"><svg class="icon-13"><use href="#ic-trash"></use></svg></button>
             </div>
           `;
+          row.querySelector(".btn-al-toggle").addEventListener("click", async () => {
+            if (a.is_active === false || snoozed) {
+              const armed = rearmAlert(a);
+              await updatePriceAlertState(a.id, {
+                is_active: true,
+                snoozed_until: armed.snoozed_until,
+                triggered_at: armed.triggered_at,
+              });
+              showToast(`Re-armed alert for ${a.symbol}`, { tone: "success" });
+            } else {
+              await updatePriceAlertState(a.id, { is_active: false });
+              showToast(`Paused alert for ${a.symbol}`, { tone: "info" });
+            }
+            evaluateActivePriceAlerts();
+            renderTables();
+          });
           row.querySelector(".btn-al-open").addEventListener("click", () => navigateTo("investor", { symbol: a.symbol }));
           bindTwoClickDelete(row.querySelector(".btn-al-del"), async () => {
             await deletePriceAlert(a.id);
@@ -918,18 +953,32 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         const cond = $("ws-alert-cond")?.value || "";
         const valInp = $("ws-alert-val");
         if (!valInp) return;
-        const noThr = cond === "resistance_break" || cond === "support_break";
+        const noThr = NO_THRESHOLD_CONDITIONS.has(cond);
         valInp.hidden = noThr;
-        if (noThr) valInp.value = "";
+        if (noThr) {
+          valInp.value = "";
+        } else if (cond === "iv_above" || cond === "iv_below") {
+          valInp.placeholder = "IV / Vol (%)";
+        } else if (cond === "earnings_within_days") {
+          valInp.placeholder = "Days (e.g. 7)";
+        } else if (cond === "pe_below") {
+          valInp.placeholder = "Fwd P/E (x)";
+        } else if (cond === "rsi_below" || cond === "rsi_above") {
+          valInp.placeholder = "RSI (0-100)";
+        } else {
+          valInp.placeholder = "Threshold ($)";
+        }
       });
 
       $("ws-alert-form")?.addEventListener("submit", async (e) => {
         e.preventDefault();
         const sym = ($("ws-alert-sym")?.value || "").trim().toUpperCase();
         const cond = $("ws-alert-cond")?.value || "price_below";
-        const needsVal = cond !== "resistance_break" && cond !== "support_break";
+        const needsVal = !NO_THRESHOLD_CONDITIONS.has(cond);
         const rawVal = ($("ws-alert-val")?.value || "").trim();
         const val = rawVal !== "" ? Number(rawVal) : null;
+        const note = ($("ws-alert-note")?.value || "").trim();
+        const persistent = $("ws-alert-persistent")?.checked !== false;
         if (!sym) {
           showToast("Enter a ticker symbol first", { tone: "warn" });
           $("ws-alert-sym")?.focus();
@@ -947,13 +996,17 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             symbol: sym,
             condition_type: cond,
             threshold_value: needsVal ? Number(val.toFixed(2)) : null,
+            note,
+            persistent,
+            snoozed_until: null,
           });
           $("ws-alert-sym").value = "";
           $("ws-alert-val").value = "";
+          if ($("ws-alert-note")) $("ws-alert-note").value = "";
           await fetchWatchlistQuotes([sym], false).catch(() => {});
           evaluateActivePriceAlerts();
           renderTables();
-          showToast(`Saved alert for ${sym}`, { tone: "success" });
+          showToast(`Saved ${persistent ? "non-expiring " : ""}alert for ${sym}`, { tone: "success" });
         } finally {
           if (subBtn) subBtn.disabled = false;
         }

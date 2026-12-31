@@ -1161,6 +1161,8 @@ export async function persistPriceAlert(alert) {
     threshold_value: alert.threshold_value != null ? Number(alert.threshold_value) : null,
     note: String(alert.note || "").slice(0, 200),
     is_active: alert.is_active !== false,
+    persistent: alert.persistent !== false,
+    snoozed_until: alert.snoozed_until || null,
     created_at: alert.created_at || new Date().toISOString(),
   };
   if (state.sb && state.user) {
@@ -1180,6 +1182,22 @@ export async function persistPriceAlert(alert) {
   saveJsonStorage("oxide_price_alerts_v6", state.priceAlerts);
   notifyStore("alerts");
   return row;
+}
+
+export async function updatePriceAlertState(id, patch = {}) {
+  const cleanPatch = {};
+  if (typeof patch.is_active === "boolean") cleanPatch.is_active = patch.is_active;
+  if (typeof patch.persistent === "boolean") cleanPatch.persistent = patch.persistent;
+  if ("snoozed_until" in patch) cleanPatch.snoozed_until = patch.snoozed_until || null;
+  if ("triggered_at" in patch) cleanPatch.triggered_at = patch.triggered_at || null;
+  if (state.sb && state.user && id) {
+    await runCloudMutation(state.sb.from("price_alerts").update(cleanPatch).eq("id", id));
+  }
+  state.priceAlerts = (state.priceAlerts || []).map((a) =>
+    a.id === id ? { ...a, ...cleanPatch } : a
+  );
+  saveJsonStorage("oxide_price_alerts_v6", state.priceAlerts);
+  notifyStore("alerts");
 }
 
 export async function deletePriceAlert(id) {
