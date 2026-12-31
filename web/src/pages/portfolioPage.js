@@ -15,6 +15,7 @@ import {
   executePortfolioDisciplines,
 } from "../services/engine.js";
 import { fetchWatchlistQuotes, getInstrumentMeta } from "../services/liveIntel.js";
+import { bindPortfolioHealthEvents, renderPortfolioHealthShell } from "./portfolioHealthPanel.js";
 import { ALLOC_LABELS, saveJsonStorage, state, subscribeStore } from "../store.js";
 import { renderTickerIconHtml } from "../utils/entityIcons.js";
 import {
@@ -212,6 +213,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           <button type="button" class="subtab-btn ${tab === "optimizer" ? "active" : ""}" data-ptab="optimizer">Optimizer, Frontier &amp; Crisis Replay</button>
           <button type="button" class="subtab-btn ${tab === "holdings" ? "active" : ""}" data-ptab="holdings">My Holdings, P&amp;L &amp; Tax-Loss (${lotsCount})</button>
           <button type="button" class="subtab-btn ${tab === "income" ? "active" : ""}" data-ptab="income">Dividends &amp; DRIP Income Lab</button>
+          <button type="button" class="subtab-btn ${tab === "health" ? "active" : ""}" data-ptab="health">Health Check &amp; Wheel</button>
         </div>
 
         <!-- ==================== TAB 1: OPTIMIZER, FRONTIER & CRISIS REPLAY ==================== -->
@@ -668,6 +670,11 @@ export function createPageController({ navigateTo, setExperienceMode }) {
             </div>
           </div>
         </div>
+
+        <!-- ==================== TAB 4: PORTFOLIO HEALTH CHECK & WHEEL CALENDAR ==================== -->
+        <div data-ptab-pane="health" style="display:${tab === "health" ? "flex" : "none"};flex-direction:column;gap:14px;">
+          ${renderPortfolioHealthShell()}
+        </div>
       </section>
     `;
   }
@@ -685,6 +692,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     }
   }
 
+  let healthCtrl = null;
+
   function switchSubtab(nextTab) {
     state.portfolioActiveSubtab = nextTab;
     document.querySelectorAll("#port-subtabs .subtab-btn").forEach((b) => {
@@ -700,6 +709,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     } else if (nextTab === "income") {
       syncDripFromHoldings();
       recomputeDrip();
+    } else if (nextTab === "health") {
+      healthCtrl?.refreshHealthPanel(false);
     }
   }
 
@@ -1681,6 +1692,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         $(id)?.addEventListener("input", () => recomputeDrip());
       }
 
+      healthCtrl = bindPortfolioHealthEvents(navigateTo);
+
       unsubStore = subscribeStore(async (topic) => {
         if (topic === "portfolio_symbols") {
           renderPresets();
@@ -1691,6 +1704,12 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         }
         if (topic === "portfolio_lots" && activeTab() === "holdings") {
           await refreshHoldingsView();
+        }
+        if (
+          (topic === "portfolio_lots" || topic === "synced_trades" || topic === "option_contracts") &&
+          activeTab() === "health"
+        ) {
+          await healthCtrl?.refreshHealthPanel(false);
         }
         if (topic === "portfolio_disciplines" && $("port-style-check-details")?.open) {
           renderStyleCheck();
@@ -1706,6 +1725,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       } else if (activeTab() === "income") {
         syncDripFromHoldings();
         await recomputeDrip();
+      } else if (activeTab() === "health") {
+        await healthCtrl?.refreshHealthPanel(false);
       }
 
       if (state.portfolioReport) {

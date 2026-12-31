@@ -212,6 +212,7 @@ export const state = {
   portfolioActiveSubtab: "optimizer",
   portfolioBuilderExpanded: false,
   portfolioLots: loadJsonStorage("oxide_portfolio_lots_v6", []),
+  optionContracts: loadJsonStorage("oxide_option_contracts_v1", []),
   syncedTrades: loadJsonStorage("oxide_synced_trades_v61", []),
   psychologyReport: null,
   taxReport: null,

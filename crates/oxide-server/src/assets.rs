@@ -54,6 +54,9 @@ fn embedded_src_module(rel: &str) -> Option<&'static str> {
         "services/brokerImporter.js" => {
             Some(include_str!("../../../web/src/services/brokerImporter.js"))
         }
+        "services/portfolioHealth.js" => {
+            Some(include_str!("../../../web/src/services/portfolioHealth.js"))
+        }
         "services/roomTracker.js" => Some(include_str!("../../../web/src/services/roomTracker.js")),
         "charts/theme.js" => Some(include_str!("../../../web/src/charts/theme.js")),
         "charts/gestures.js" => Some(include_str!("../../../web/src/charts/gestures.js")),
@@ -91,6 +94,9 @@ fn embedded_src_module(rel: &str) -> Option<&'static str> {
         }
         "pages/screenerPage.js" => Some(include_str!("../../../web/src/pages/screenerPage.js")),
         "pages/portfolioPage.js" => Some(include_str!("../../../web/src/pages/portfolioPage.js")),
+        "pages/portfolioHealthPanel.js" => {
+            Some(include_str!("../../../web/src/pages/portfolioHealthPanel.js"))
+        }
         "pages/coachPage.js" => Some(include_str!("../../../web/src/pages/coachPage.js")),
         "pages/coachTaxPanel.js" => Some(include_str!("../../../web/src/pages/coachTaxPanel.js")),
         "pages/coachRoomPanel.js" => Some(include_str!("../../../web/src/pages/coachRoomPanel.js")),

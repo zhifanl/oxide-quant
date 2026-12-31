@@ -15,6 +15,7 @@
     "web/src/services/brokerImporter.js",
     "web/src/services/liveTicker.js",
     "web/src/services/membership.js",
+    "web/src/services/portfolioHealth.js",
     "web/src/services/roomTracker.js"
   ],
   "reporter": [
