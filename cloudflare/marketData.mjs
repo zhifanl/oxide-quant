@@ -1944,13 +1944,14 @@ export async function fetchEdgeMarketPulse(ctx = null) {
 }
 
 export async function fetchEdgeWatchlistQuotes(wasm, symbols, includeSparklines = false, ctx = null) {
+  const maxBatch = includeSparklines ? 25 : 100;
   const unique = Array.from(
     new Set(
       (symbols || [])
         .map((s) => String(s || "").trim().toUpperCase())
         .filter((s) => s && !s.startsWith("STRESS-"))
     )
-  ).slice(0, 25);
+  ).slice(0, maxBatch);
   if (!unique.length) return { fetched_at: new Date().toISOString(), quotes: [] };
 
   const aliasToOrig = new Map();
@@ -1967,32 +1968,37 @@ export async function fetchEdgeWatchlistQuotes(wasm, symbols, includeSparklines 
   }
 
   const rawByOrig = new Map();
+  const chunks = [];
   for (let i = 0; i < cnbcSyms.length; i += 25) {
-    const chunk = cnbcSyms.slice(i, i + 25);
-    try {
-      const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
-        chunk.join("|")
-      )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1`;
-      const resp = await fetch(url, {
-        headers: {
-          "User-Agent":
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-          Accept: "application/json",
-        },
-        signal: AbortSignal.timeout(7_000),
-      });
-      if (!resp.ok) continue;
-      const json = await resp.json();
-      const rawFq = json?.FormattedQuoteResult?.FormattedQuote;
-      const list = Array.isArray(rawFq) ? rawFq : rawFq ? [rawFq] : [];
-      for (const q of list) {
-        const qSym = String(q?.symbol || "").trim().toUpperCase();
-        for (const orig of aliasToOrig.get(qSym) || []) {
-          rawByOrig.set(orig, q);
-        }
-      }
-    } catch (_) {}
+    chunks.push(cnbcSyms.slice(i, i + 25));
   }
+  await Promise.all(
+    chunks.map(async (chunk) => {
+      try {
+        const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
+          chunk.join("|")
+        )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1`;
+        const resp = await fetch(url, {
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            Accept: "application/json",
+          },
+          signal: AbortSignal.timeout(7_000),
+        });
+        if (!resp.ok) return;
+        const json = await resp.json();
+        const rawFq = json?.FormattedQuoteResult?.FormattedQuote;
+        const list = Array.isArray(rawFq) ? rawFq : rawFq ? [rawFq] : [];
+        for (const q of list) {
+          const qSym = String(q?.symbol || "").trim().toUpperCase();
+          for (const orig of aliasToOrig.get(qSym) || []) {
+            rawByOrig.set(orig, q);
+          }
+        }
+      } catch (_) {}
+    })
+  );
 
   const sparkMap = new Map();
   if (includeSparklines && wasm) {

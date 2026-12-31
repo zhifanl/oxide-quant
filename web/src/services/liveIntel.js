@@ -722,13 +722,14 @@ export async function fetchSectorTrends(force = false) {
 }
 
 export async function fetchWatchlistQuotes(symbols, includeSparklines = false) {
+  const maxBatch = includeSparklines ? 25 : 100;
   const unique = Array.from(
     new Set(
       (symbols || [])
         .map((s) => String(s || "").trim().toUpperCase())
         .filter((s) => s && !s.startsWith("STRESS-"))
     )
-  ).slice(0, 25);
+  ).slice(0, maxBatch);
   if (!unique.length) return [];
 
   const endpoints = [];
