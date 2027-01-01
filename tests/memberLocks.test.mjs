@@ -6,6 +6,8 @@ import {
   getAlertQuotaStatus,
   getMemberLockSpec,
   isMemberFeatureUnlocked,
+  isRouteMemberGated,
+  memberLockSurfaceForRoute,
   renderGoldLockBadgeHtml,
   renderGoldLockCardHtml,
 } from "../web/src/services/memberLocks.js";
@@ -43,11 +45,13 @@ test("isMemberFeatureUnlocked unlocks active member/trial/founding and locks gue
   );
 });
 
-test("all 4 member lock surfaces render bilingual EN/zh gold-lock cards with explicit sample labels and membership CTA", () => {
+test("all 6 member lock surfaces render bilingual EN/zh gold-lock cards with explicit sample labels and membership CTA", () => {
   const keys = [
     "coach_deep_audit",
     "morning_brief_holdings",
     "institutional_audit_full",
+    "institutions_13f",
+    "investor_research",
     "alerts_quota",
   ];
   assert.deepEqual(Object.keys(MEMBER_LOCK_SURFACES).sort(), [...keys].sort());
@@ -197,4 +201,20 @@ test("buildMemberHoldingsOverlay aggregates real holdings, 1D P&L impact, and 7D
   const empty = buildMemberHoldingsOverlay({ portfolioLots: [], quotesMap: quotes });
   assert.equal(empty.holdingsCount, 0);
   assert.equal(empty.estDailyPct, null);
+});
+
+test("13F and stock research routes are member-gated, other routes are not", () => {
+  assert.equal(memberLockSurfaceForRoute("institutions"), "institutions_13f");
+  assert.equal(memberLockSurfaceForRoute("investor"), "investor_research");
+  assert.equal(isRouteMemberGated("institutions"), true);
+  assert.equal(isRouteMemberGated("investor"), true);
+  assert.equal(isRouteMemberGated("home"), false);
+  assert.equal(isRouteMemberGated("coach"), false);
+  assert.equal(memberLockSurfaceForRoute("home"), null);
+  assert.equal(memberLockSurfaceForRoute(null), null);
+
+  const zh13f = getMemberLockSpec("institutions_13f", "zh");
+  assert.match(zh13f.title, /机构 13F/);
+  const zhStock = getMemberLockSpec("investor_research", "zh");
+  assert.match(zhStock.title, /个股研究/);
 });

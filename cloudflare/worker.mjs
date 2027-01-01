@@ -550,6 +550,23 @@ export default {
       // 2. 2-Tier Cloudflare Edge Cache + Workers KV SEC 13F & Universe Endpoint
       if (path === "/api/intel" && request.method === "GET") {
         const action = url.searchParams.get("action") || "universe";
+        // Member-only data: 13F holdings + stock-research feeds.
+        // discover_institutions / universe / search stay open: home page and
+        // global search use them for visitors.
+        const MEMBER_INTEL_ACTIONS = new Set([
+          "institution_13f",
+          "reverse_13f",
+          "analyst_targets",
+          "xbrl_financials",
+          "insider_flow",
+          "company_filings",
+        ]);
+        if (MEMBER_INTEL_ACTIONS.has(action)) {
+          const entCheck = await checkMemberEntitlement(request, env);
+          if (!entCheck.ok) {
+            return replyJson(entCheck.body, entCheck.status, { "X-Oxide-Colo": colo });
+          }
+        }
         const { data, status, cacheStatus, kvKey } = await fetchCachedIntel(
           env,
           ctx,
@@ -697,7 +714,7 @@ export default {
 
       if (path === "/api/ai/insight" && request.method === "POST") {
         const payload = await readBoundedJson(request);
-        if (payload?.scope === "psychology" || payload?.scope === "institutions") {
+        if (payload?.scope === "psychology" || payload?.scope === "institutions" || payload?.scope === "investor") {
           const entCheck = await checkMemberEntitlement(request, env);
           if (!entCheck.ok) {
             return replyJson(entCheck.body, entCheck.status, { "X-Oxide-Colo": colo });
@@ -776,6 +793,10 @@ export default {
       }
 
       if (path === "/api/valuation/dcf" && request.method === "POST") {
+        const entCheck = await checkMemberEntitlement(request, env);
+        if (!entCheck.ok) {
+          return replyJson(entCheck.body, entCheck.status, { "X-Oxide-Colo": colo });
+        }
         const req = await readBoundedJson(request);
         return replyRawJson(wasm.wasm_compute_dcf_json(JSON.stringify(req)), 200, {
           "X-Oxide-Colo": colo,
@@ -816,6 +837,10 @@ export default {
       }
 
       if (path === "/api/compare/tickers" && request.method === "POST") {
+        const entCheck = await checkMemberEntitlement(request, env);
+        if (!entCheck.ok) {
+          return replyJson(entCheck.body, entCheck.status, { "X-Oxide-Colo": colo });
+        }
         const req = await readBoundedJson(request);
         const syms = Array.from(
           new Set(
@@ -858,6 +883,10 @@ export default {
       }
 
       if (path === "/api/investor/dossier" && request.method === "POST") {
+        const entCheck = await checkMemberEntitlement(request, env);
+        if (!entCheck.ok) {
+          return replyJson(entCheck.body, entCheck.status, { "X-Oxide-Colo": colo });
+        }
         const req = await readBoundedJson(request);
         const symbol = await resolveSymbolOrDefault(env, ctx, req.symbol);
         const limit = Math.max(160, Math.min(12_000, Number(req.limit) || 12_000));
