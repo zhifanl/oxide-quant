@@ -753,16 +753,22 @@ pub fn build_investor_dossier_with_source(
 
     let overall_verdict = if insufficient_data {
         "INSUFFICIENT DATA"
-    } else if overall_score >= 78.0 {
-        "STRONG ACCUMULATE BIAS"
+    } else if overall_score >= 85.0 {
+        "STRONG BUY"
+    } else if overall_score >= 75.0 {
+        "BUY"
     } else if overall_score >= 66.0 {
-        "ACCUMULATE BIAS"
-    } else if overall_score >= 52.0 {
+        "ACCUMULATE"
+    } else if overall_score >= 58.0 {
         "HOLD"
-    } else if overall_score >= 40.0 {
-        "CAUTIOUS"
+    } else if overall_score >= 50.0 {
+        "NEUTRAL"
+    } else if overall_score >= 42.0 {
+        "REDUCE"
+    } else if overall_score >= 34.0 {
+        "SELL"
     } else {
-        "AVOID"
+        "STRONG SELL"
     }
     .to_string();
 
@@ -1791,14 +1797,16 @@ fn score_checks(checks: &[RubricCriterionCheck]) -> f64 {
 }
 
 fn discipline_verdict(score: f64) -> String {
-    if score >= 80.0 {
-        "HIGH CONVICTION"
-    } else if score >= 60.0 {
-        "CONSTRUCTIVE"
+    if score >= 85.0 {
+        "STRONG BUY"
+    } else if score >= 70.0 {
+        "BUY"
+    } else if score >= 55.0 {
+        "HOLD"
     } else if score >= 40.0 {
-        "WATCHLIST ONLY"
+        "REDUCE"
     } else {
-        "PASS / AVOID"
+        "SELL"
     }
     .to_string()
 }
