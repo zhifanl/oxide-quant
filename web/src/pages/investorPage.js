@@ -32,7 +32,12 @@ import {
   fetchReverse13fHolders,
   fetchXbrlFinancials,
 } from "../services/liveIntel.js";
+import {
+  isMemberFeatureUnlocked,
+  renderGoldLockCardHtml,
+} from "../services/memberLocks.js";
 import { notifyStore, saveJsonStorage, state, subscribeStore } from "../store.js";
+import { getLang } from "../utils/i18n.js";
 import { renderInstitutionIconHtml, renderTickerIconHtml } from "../utils/entityIcons.js";
 import {
   $,
@@ -133,6 +138,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   let cmpDisplayMode = "rebased"; // "rebased" | "relative"
   let lastCompareReport = null;
   let aiBriefCtrl = null;
+  let lockedUnsub = null;
+  let outletRef = null;
   let liveTickerCtrl = null;
   let lastTickPrice = null;
   let flashTimer = null;
@@ -3188,8 +3195,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     }
   }
 
-  return {
-    async mount(outlet) {
+  async function mountFull(outlet) {
       markActivation("dossier");
       outlet.innerHTML = template();
       const chartEl = $("tv-investor-chart");
@@ -3639,6 +3645,13 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         if (topic === "invite_unlocked") {
           startLiveTickerForActiveSymbol();
         }
+        if (
+          (topic === "auth" || topic === "entitlement") &&
+          !isMemberFeatureUnlocked(state.user, state.entitlement) &&
+          outletRef
+        ) {
+          mountPage(outletRef);
+        }
       });
       syncHeroActionButtons();
 
@@ -3657,9 +3670,94 @@ export function createPageController({ navigateTo, setExperienceMode }) {
       }
       startLiveTickerForActiveSymbol();
       requestAnimationFrame(onResize);
-    },
+  }
+
+  function teardown() {
+    liveTickerCtrl?.destroy();
+    liveTickerCtrl = null;
+    if (flashTimer) {
+      clearTimeout(flashTimer);
+      flashTimer = null;
+    }
+    aiBriefCtrl?.destroy();
+    aiBriefCtrl = null;
+    if (detachPinch) detachPinch();
+    detachPinch = null;
+    if (detachDragZoom) detachDragZoom();
+    detachDragZoom = null;
+    if (unsubStore) unsubStore();
+    unsubStore = null;
+    if (lockedUnsub) lockedUnsub();
+    lockedUnsub = null;
+    if (onResize) window.removeEventListener("resize", onResize);
+    onResize = null;
+    if (onDocClick) document.removeEventListener("click", onDocClick);
+    onDocClick = null;
+    if (chart) {
+      chart.remove();
+      chart = null;
+    }
+    if (cmpChart) {
+      cmpChart.remove();
+      cmpChart = null;
+    }
+    if (valBandChart) {
+      valBandChart.remove();
+      valBandChart = null;
+    }
+    if (analystConeChart) {
+      analystConeChart.remove();
+      analystConeChart = null;
+    }
+  }
+
+  function renderLocked(outlet) {
+    const isZh = getLang() === "zh";
+    const sym = state.symbol ? ` · ${escapeHtml(state.symbol)}` : "";
+    outlet.innerHTML = `
+      <section class="route-view active">
+        <div class="section-hero">
+          <div>
+            <div class="route-breadcrumb">${isZh ? "个股研究" : "STOCK RESEARCH"}${sym}</div>
+            <h2>${isZh ? "个股研究" : "Stock Research"}</h2>
+            <p>${isZh
+              ? "评级、财报、估值、目标价、内部人交易，一页看全。这个页面是会员功能，访客不能使用。"
+              : "Rating, financials, valuation, analyst targets, and insider trades on one page. This page is for members; visitors cannot use it."}</p>
+          </div>
+        </div>
+        ${renderGoldLockCardHtml("investor_research", {
+          lang: getLang(),
+          ctaHref: buildRouteHref("membership"),
+        })}
+      </section>
+    `;
+  }
+
+  async function mountPage(outlet) {
+    outletRef = outlet;
+    teardown();
+    if (!isMemberFeatureUnlocked(state.user, state.entitlement)) {
+      renderLocked(outlet);
+      lockedUnsub = subscribeStore((topic) => {
+        if (topic === "auth" || topic === "entitlement") {
+          if (isMemberFeatureUnlocked(state.user, state.entitlement)) mountPage(outlet);
+        } else if (topic === "lang") {
+          renderLocked(outlet);
+        }
+      });
+      return;
+    }
+    await mountFull(outlet);
+  }
+
+  return {
+    mount: mountPage,
 
     async onSymbolChange() {
+      if (!isMemberFeatureUnlocked(state.user, state.entitlement)) {
+        if (outletRef) renderLocked(outletRef);
+        return;
+      }
       liveTickerCtrl?.destroy();
       liveTickerCtrl = null;
       activeXbrlPayload = null;
@@ -3683,34 +3781,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     },
 
     unmount() {
-      liveTickerCtrl?.destroy();
-      liveTickerCtrl = null;
-      if (flashTimer) {
-        clearTimeout(flashTimer);
-        flashTimer = null;
-      }
-      aiBriefCtrl?.destroy();
-      if (detachPinch) detachPinch();
-      if (detachDragZoom) detachDragZoom();
-      if (unsubStore) unsubStore();
-      if (onResize) window.removeEventListener("resize", onResize);
-      if (onDocClick) document.removeEventListener("click", onDocClick);
-      if (chart) {
-        chart.remove();
-        chart = null;
-      }
-      if (cmpChart) {
-        cmpChart.remove();
-        cmpChart = null;
-      }
-      if (valBandChart) {
-        valBandChart.remove();
-        valBandChart = null;
-      }
-      if (analystConeChart) {
-        analystConeChart.remove();
-        analystConeChart = null;
-      }
+      teardown();
     },
   };
 }

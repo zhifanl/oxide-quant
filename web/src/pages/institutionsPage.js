@@ -65,6 +65,8 @@ export function createPageController({ navigateTo, setExperienceMode }) {
   let activeSearchQuery = "";
   let holdingsFilterQuery = "";
   let aiBriefCtrl = null;
+  let lockedUnsub = null;
+  let outletRef = null;
   let load13fSeq = 0;
   let activeView = "all"; // "all" | "new_buys" | "added" | "trimmed" | "exits" | "options"
   let sort13fCol = "weight_pct";
@@ -862,8 +864,7 @@ export function createPageController({ navigateTo, setExperienceMode }) {
     aiBriefCtrl?.refresh();
   }
 
-  return {
-    async mount(outlet) {
+  async function mountFull(outlet) {
       outlet.innerHTML = template();
       syncInstAuditLockUi();
 
@@ -1017,6 +1018,10 @@ export function createPageController({ navigateTo, setExperienceMode }) {
           renderActive13F();
         }
         if (topic === "lang" || topic === "auth" || topic === "entitlement") {
+          if (!isMemberFeatureUnlocked(state.user, state.entitlement) && outletRef) {
+            mountPage(outletRef);
+            return;
+          }
           syncInstAuditLockUi();
           renderActive13F();
         }
@@ -1032,15 +1037,65 @@ export function createPageController({ navigateTo, setExperienceMode }) {
         renderInstitutionList();
         if (state.active13fReport) renderActive13F();
       }
-    },
+  }
+
+  function teardown() {
+    aiBriefCtrl?.destroy();
+    aiBriefCtrl = null;
+    if (unsubStore) unsubStore();
+    unsubStore = null;
+    if (lockedUnsub) lockedUnsub();
+    lockedUnsub = null;
+  }
+
+  function renderLocked(outlet) {
+    const isZh = getLang() === "zh";
+    outlet.innerHTML = `
+      <section class="route-view active">
+        <div class="section-hero">
+          <div>
+            <div class="route-breadcrumb">${isZh ? "机构持仓 / SEC 13F" : "SMART MONEY / SEC 13F"}</div>
+            <h2>${isZh ? "机构 13F 持仓" : "Institutional 13F Holdings"}</h2>
+            <p>${isZh
+              ? "看大基金上个季度买了什么、加了什么、减了什么、退出了什么。这个页面是会员功能，访客不能使用。"
+              : "See what large funds bought, added, trimmed, or exited last quarter. This page is for members; visitors cannot use it."}</p>
+          </div>
+        </div>
+        ${renderGoldLockCardHtml("institutions_13f", {
+          lang: getLang(),
+          ctaHref: buildRouteHref("membership"),
+        })}
+      </section>
+    `;
+  }
+
+  async function mountPage(outlet) {
+    outletRef = outlet;
+    teardown();
+    if (!isMemberFeatureUnlocked(state.user, state.entitlement)) {
+      renderLocked(outlet);
+      lockedUnsub = subscribeStore((topic) => {
+        if (topic === "auth" || topic === "entitlement") {
+          if (isMemberFeatureUnlocked(state.user, state.entitlement)) mountPage(outlet);
+        } else if (topic === "lang") {
+          renderLocked(outlet);
+        }
+      });
+      return;
+    }
+    await mountFull(outlet);
+  }
+
+  return {
+    mount: mountPage,
 
     async onSymbolChange() {
+      if (!isMemberFeatureUnlocked(state.user, state.entitlement)) return;
       renderActive13F();
     },
 
     unmount() {
-      aiBriefCtrl?.destroy();
-      if (unsubStore) unsubStore();
+      teardown();
     },
   };
 }

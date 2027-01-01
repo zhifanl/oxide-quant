@@ -157,6 +157,60 @@ export const MEMBER_LOCK_SURFACES = Object.freeze({
     ],
   },
 
+  institutions_13f: {
+    key: "institutions_13f",
+    badgeEn: "MEMBER ONLY",
+    badgeZh: "会员专属",
+    sampleTagEn: "SAMPLE PREVIEW · ILLUSTRATIVE DATA",
+    sampleTagZh: "示例预览 · 仅作展示",
+    titleEn: "Unlock Institutional 13F Holdings",
+    titleZh: "解锁机构 13F 持仓",
+    valuePropEn:
+      "See what large funds bought, added, trimmed, or exited last quarter, with position weights and quarter-over-quarter changes. 13F filings are quarterly and disclosed with a lag, and the page shows that lag plainly.",
+    valuePropZh:
+      "看大基金上个季度买了什么、加了什么、减了什么、退出了什么，仓位权重和季度变化都列清楚。13F 是季度披露、存在滞后，页面会把滞后天数写明。",
+    ctaEn: "Unlock with Membership",
+    ctaZh: "开通会员解锁",
+    sampleMetrics: [
+      { labelEn: "Sample Top-5 Weight", labelZh: "示例前五大权重", value: "61.4%", tone: "pos" },
+      { labelEn: "Sample New Buys", labelZh: "示例新建仓", value: "3", tone: "pos" },
+      { labelEn: "Sample Exits", labelZh: "示例清仓退出", value: "2", tone: "warn" },
+    ],
+    sampleRows: [
+      {
+        en: "Sample: top holding is 33.5% of disclosed equity value, added 4.1% this quarter.",
+        zh: "示例：第一大持仓占披露市值 33.5%，本季加仓 4.1%。",
+      },
+    ],
+  },
+
+  investor_research: {
+    key: "investor_research",
+    badgeEn: "MEMBER ONLY",
+    badgeZh: "会员专属",
+    sampleTagEn: "SAMPLE PREVIEW · ILLUSTRATIVE DATA",
+    sampleTagZh: "示例预览 · 仅作展示",
+    titleEn: "Unlock Stock Research",
+    titleZh: "解锁个股研究",
+    valuePropEn:
+      "One page per stock: composite rating, up to 20 years of financials, valuation bands, analyst targets, insider trades, and who owns it in 13F filings.",
+    valuePropZh:
+      "一只股票一页看全：综合评级、最多 20 年财报、估值区间、华尔街目标价、内部人交易，还有哪些机构在 13F 里持有它。",
+    ctaEn: "Unlock with Membership",
+    ctaZh: "开通会员解锁",
+    sampleMetrics: [
+      { labelEn: "Sample Rating", labelZh: "示例评级", value: "73 / 100", tone: "pos" },
+      { labelEn: "Sample Valuation", labelZh: "示例估值分位", value: "P/E 62nd pct", tone: "warn" },
+      { labelEn: "Sample Analyst Target", labelZh: "示例目标价中枢", value: "+12% vs price", tone: "pos" },
+    ],
+    sampleRows: [
+      {
+        en: "Sample: revenue grew 5 years straight, free cash flow positive, insiders net sellers this quarter.",
+        zh: "示例：营收连续 5 年增长，自由现金流为正，本季内部人净卖出。",
+      },
+    ],
+  },
+
   alerts_quota: {
     key: "alerts_quota",
     badgeEn: "FREE QUOTA REACHED",
@@ -199,6 +253,20 @@ export const MEMBER_LOCK_SURFACES = Object.freeze({
     ],
   },
 });
+
+/** Routes that require membership. Visitors see the gold-lock preview only. */
+export const MEMBER_GATED_ROUTES = Object.freeze({
+  institutions: "institutions_13f",
+  investor: "investor_research",
+});
+
+export function memberLockSurfaceForRoute(route) {
+  return MEMBER_GATED_ROUTES[String(route || "").toLowerCase()] || null;
+}
+
+export function isRouteMemberGated(route) {
+  return memberLockSurfaceForRoute(route) !== null;
+}
 
 export function isMemberFeatureUnlocked(user, serverEntitlement = null, nowMs = Date.now()) {
   return hasActiveTerminalAccess(user, serverEntitlement, nowMs);

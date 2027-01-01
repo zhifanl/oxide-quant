@@ -113,19 +113,23 @@ export function syncSyntheticWarningBanner(sourceLabel = "") {
   `;
 }
 
+const MEMBER_NAV_LINK_IDS = ["nav-link-coach", "nav-link-investor", "nav-link-masters"];
+
 export function syncMemberNavLocks() {
-  const coachLink = $("nav-link-coach");
-  if (!coachLink) return;
   const unlocked = isMemberFeatureUnlocked(state.user, state.entitlement);
-  const existing = coachLink.querySelector(".gold-lock-nav-icon");
-  if (unlocked) {
-    existing?.remove();
-  } else if (!existing) {
-    const icon = document.createElement("span");
-    icon.className = "gold-lock-nav-icon";
-    icon.setAttribute("aria-hidden", "true");
-    icon.innerHTML = '<svg class="icon-12"><use href="#ic-lock"></use></svg>';
-    coachLink.appendChild(icon);
+  for (const id of MEMBER_NAV_LINK_IDS) {
+    const link = $(id);
+    if (!link) continue;
+    const existing = link.querySelector(".gold-lock-nav-icon");
+    if (unlocked) {
+      existing?.remove();
+    } else if (!existing) {
+      const icon = document.createElement("span");
+      icon.className = "gold-lock-nav-icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.innerHTML = '<svg class="icon-12"><use href="#ic-lock"></use></svg>';
+      link.appendChild(icon);
+    }
   }
 }
 
