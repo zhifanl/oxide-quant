@@ -17,7 +17,7 @@ export const SECURITY_HEADERS = {
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: https:",
     "frame-src https://challenges.cloudflare.com",
-    "connect-src 'self' ws: wss: https://oxide-quant.zhifanli2000.workers.dev https://ocelzaeagahhwmreothi.supabase.co wss://ocelzaeagahhwmreothi.supabase.co https://challenges.cloudflare.com https://generativelanguage.googleapis.com https://quote.cnbc.com https://ts-api.cnbc.com https://symlookup.cnbc.com https://api.queryly.com https://api.rss2json.com https://data-api.binance.vision https://api.exchange.coinbase.com https://api.coinbase.com https://www.bankofcanada.ca",
+    "connect-src 'self' ws: wss: https://oxidequant.ca https://www.oxidequant.ca https://oxide-quant.zhifanli2000.workers.dev https://ocelzaeagahhwmreothi.supabase.co wss://ocelzaeagahhwmreothi.supabase.co https://challenges.cloudflare.com https://generativelanguage.googleapis.com https://quote.cnbc.com https://ts-api.cnbc.com https://symlookup.cnbc.com https://api.queryly.com https://api.rss2json.com https://data-api.binance.vision https://api.exchange.coinbase.com https://api.coinbase.com https://www.bankofcanada.ca",
     "object-src 'none'",
     "base-uri 'self'",
     "frame-ancestors 'none'",
@@ -73,6 +73,8 @@ export function resolveAllowedOrigin(request, env) {
   if (
     origin.startsWith("http://localhost:") ||
     origin.startsWith("http://127.0.0.1:") ||
+    origin === "https://oxidequant.ca" ||
+    origin === "https://www.oxidequant.ca" ||
     origin === "https://oxide-quant.zhifanli2000.workers.dev" ||
     origin === "https://zhifanl.github.io" ||
     (origin.startsWith("https://") && origin.endsWith(".zhifanli2000.workers.dev")) ||

@@ -45,6 +45,7 @@ jobs:
           }
 
           const CF = "https://oxide-quant.zhifanli2000.workers.dev";
+          const DOMAIN = "https://oxidequant.ca";
           const GH = "https://zhifanl.github.io/oxide-quant";
           const SB = "https://ocelzaeagahhwmreothi.supabase.co/functions/v1/live-intel";
 
@@ -102,6 +103,16 @@ jobs:
             const j = await r.json();
             if (j.required !== true || j.unlocked !== false) throw new Error(JSON.stringify(j));
             return "required=true, unlocked=false (unauthenticated)";
+          });
+
+          await check("Custom domain oxidequant.ca loads and gate holds", async () => {
+            const [homeR, validateR] = await Promise.all([
+              fetch(`${DOMAIN}/`, { signal: AbortSignal.timeout(12000) }),
+              fetch(`${DOMAIN}/api/validate`, { signal: AbortSignal.timeout(12000) }),
+            ]);
+            if (!homeR.ok) throw new Error(`home HTTP ${homeR.status}`);
+            if (validateR.status !== 401) throw new Error(`expected 401 without invite, got HTTP ${validateR.status}`);
+            return "home 200, /api/validate 401 invite_required";
           });
 
           await check("GitHub Pages WASM Mirror", async () => {

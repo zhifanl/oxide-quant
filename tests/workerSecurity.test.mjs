@@ -115,6 +115,8 @@ test("CORS enforces https:// on workers.dev previews, custom ALLOWED_ORIGINS, an
   for (const allowedOrigin of [
     "http://localhost:8080",
     "http://127.0.0.1:5173",
+    "https://oxidequant.ca",
+    "https://www.oxidequant.ca",
     "https://oxide-quant.zhifanli2000.workers.dev",
     "https://zhifanl.github.io",
   ]) {

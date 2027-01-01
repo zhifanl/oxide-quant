@@ -89,7 +89,17 @@ test("resolveBillingConfig, resolveSafeReturnOrigin, and fetchFoundingSeatStats 
   const evilReq = new Request("https://untrusted.invalid/api/billing/checkout", {
     headers: { Origin: "https://untrusted.invalid" },
   });
-  assert.notEqual(resolveSafeReturnOrigin(evilReq, {}), "https://untrusted.invalid");
+  assert.equal(resolveSafeReturnOrigin(evilReq, {}), "https://oxidequant.ca");
+
+  for (const origin of [
+    "https://oxidequant.ca",
+    "https://www.oxidequant.ca",
+    "https://oxide-quant.zhifanli2000.workers.dev",
+    "https://zhifanl.github.io",
+  ]) {
+    const req = new Request(`${origin}/api/billing/checkout`, { headers: { Origin: origin } });
+    assert.equal(resolveSafeReturnOrigin(req, {}), origin);
+  }
 
   // Allowed localhost origin is preserved
   const localReq = new Request(`${LOCAL_ORIGIN}/api/billing/checkout`, {
