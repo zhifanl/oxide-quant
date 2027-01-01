@@ -7262,3 +7262,131 @@ html[data-theme="light"] .btn-gold-unlock {
   }
 }
 
+
+/* ==================== 13F INSTITUTIONS: MOBILE (<=768px) ====================
+   Audit at 375px: 8-column holdings table overflowed with no scroll cue,
+   filter/seg pills and xs buttons were <44px tap targets, search box
+   min-width 240px crowded the toolbar, KPI grid collapsed to 1 column
+   (very tall), directory list ate the first screen, inline 130x28px
+   holding filter was hard to tap. Desktop rules above are unchanged. */
+@media (max-width: 768px) {
+  .inst-toolbar-top,
+  .inst-more-filters,
+  .inst-filing-header,
+  .inst-book-toolbar {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .inst-search-box {
+    min-width: 0;
+    flex: 1 1 100%;
+  }
+  .inst-search-box .text-input,
+  #input-13f-holding-filter {
+    min-height: 44px;
+    font-size: 16px; /* prevents iOS focus zoom */
+  }
+  #input-13f-holding-filter {
+    width: 100% !important;
+    height: 44px !important;
+  }
+  .inst-search-group .btn-tonal,
+  .inst-search-group .btn-outline,
+  .inst-filing-actions .btn-outline,
+  .inst-filing-actions .btn-primary {
+    min-height: 44px;
+    flex: 1 1 auto;
+  }
+  /* Filters wrap into full-width rows with real tap targets */
+  .inst-cat-row,
+  .inst-more-group,
+  .inst-more-controls,
+  .inst-book-tools-right {
+    width: 100%;
+  }
+  .inst-shell-card .filter-pill,
+  .inst-shell-card .seg-item {
+    min-height: 44px;
+    padding: 10px 14px;
+    font-size: 13px;
+  }
+  .inst-shell-card .seg-control {
+    display: flex;
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .inst-shell-card .seg-control .seg-item {
+    flex: 1 1 auto;
+  }
+  .inst-dir-pager .btn-outline,
+  #btn-13f-more-filters {
+    min-height: 44px;
+    min-width: 88px;
+  }
+  /* Directory: shorter so filing content is reachable, bigger rows */
+  .inst-dir-list {
+    max-height: 180px;
+  }
+  .inst-dir-item {
+    min-height: 52px;
+    padding: 11px 12px;
+  }
+  .inst-dir-name {
+    font-size: 13.5px;
+    white-space: normal;
+  }
+  .inst-dir-sub {
+    font-size: 11.5px;
+  }
+  .inst-filing-title {
+    font-size: 16px;
+    overflow-wrap: anywhere;
+  }
+  .inst-filing-actions {
+    width: 100%;
+  }
+  /* KPI: 2 columns instead of 1 tall column */
+  .inst-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .fp-stat {
+    padding: 9px 10px;
+  }
+  .fp-stat strong {
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  /* Holdings table: horizontal scroll, sticky first column with shadow cue,
+     larger rows/headers for tapping sort columns */
+  .inst-filing-panel .table-scroll {
+    -webkit-overflow-scrolling: touch;
+    max-height: 65vh;
+  }
+  .inst-filing-panel .quant-table {
+    min-width: 640px;
+    font-size: 12.5px;
+  }
+  .inst-filing-panel .quant-table th {
+    padding: 12px 10px;
+  }
+  .inst-filing-panel .quant-table td {
+    padding: 11px 10px;
+  }
+  .inst-filing-panel td.sticky-sym-col,
+  .inst-filing-panel th.sticky-sym-col {
+    box-shadow: 10px 0 12px -10px rgba(0, 0, 0, 0.55);
+    max-width: 150px;
+  }
+  .inst-row-company {
+    max-width: 130px;
+  }
+  .inst-weight-track {
+    width: 52px;
+  }
+  .inst-edu-note {
+    padding: 11px 12px;
+    font-size: 12px;
+  }
+}
