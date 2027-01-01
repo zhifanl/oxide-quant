@@ -328,14 +328,14 @@ export const MEMBERSHIP_TIERS = [
     tagline: "The full private terminal",
     taglineZh: "完整私人终端",
     features: [
-      "Trade Coach: Canada ACB / US FIFO cost basis + psychological bias audits",
+      "Trade Coach: Canada average-cost / US FIFO cost basis + behaviour audits",
       "Stock dossier, backtest with Validation Badge, walk-forward optimizer",
       "Live SEC 13F explorer and sector rotation heatmap",
       "Paper trading desk, web and mobile, one membership",
       "Non-expiring alerts & Members-only opt-in Wheel Income & Risk-Reward Lab",
     ],
     featuresZh: [
-      "Trade Coach：加拿大 ACB / 美国 FIFO 成本 + 心理偏差审计",
+      "Trade Coach：加拿大平均成本 / 美国先买先卖 + 交易行为审计",
       "个股 dossier、带 Validation Badge 的回测、walk-forward 优化",
       "实时 SEC 13F 探索与板块轮动热力图",
       "Paper 交易台，网页与移动端一个会员",

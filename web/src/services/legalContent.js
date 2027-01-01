@@ -549,7 +549,7 @@ export const LEGAL_DOCUMENTS = {
         {
           heading: "1. Not Financial, Investment, Tax, or Legal Advice",
           paragraphs: [
-            "Nothing on OxideQuant — including Morning Pulse briefs, Ticker Research dossiers, SEC 13F trackers, Trade Coach psychology audits, AI-generated summaries, or Canadian ACB / TFSA / RRSP / FHSA contribution-room estimators — constitutes personalized financial, investment, tax, accounting, or legal advice.",
+            "Nothing on OxideQuant — including Morning Pulse briefs, Ticker Research dossiers, SEC 13F trackers, Trade Coach behaviour audits, AI-generated summaries, or Canadian ACB / TFSA / RRSP / FHSA contribution-room estimators — constitutes personalized financial, investment, tax, accounting, or legal advice.",
             "Canadian tax-room and Adjusted Cost Base (ACB) calculations are simplified self-help estimates. Always confirm official contribution room via CRA My Account and consult a qualified CPA, tax specialist, or licensed advisor before making investment or tax decisions.",
           ],
           bullets: [],
@@ -604,7 +604,7 @@ export const LEGAL_DOCUMENTS = {
         {
           heading: "1. 非财务、投资、税务或法律建议",
           paragraphs: [
-            "OxideQuant 上展示的任何内容——包括盘前脉搏简报、个股研究档案、SEC 13F 机构追踪、交易教练心理审计、AI 摘要以及加拿大调整后成本基础（ACB）与 TFSA/RRSP/FHSA 供款额度估算——均不构成个性化财务、投资、税务、会计或法律建议。",
+            "OxideQuant 上展示的任何内容——包括盘前脉搏简报、个股研究档案、SEC 13F 机构追踪、交易教练行为审计、AI 摘要以及加拿大平均成本（ACB）与 TFSA/RRSP/FHSA 供款额度估算——均不构成个性化财务、投资、税务、会计或法律建议。",
             "加拿大税务与供款额度计算仅为辅助估算工具；请务必以加拿大税务局（CRA My Account）官方记录为准，并在做出投资或税务决策前咨询注册会计师（CPA）或持牌专业人士。",
           ],
           bullets: [],

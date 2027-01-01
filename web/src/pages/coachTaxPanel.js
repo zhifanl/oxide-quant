@@ -245,7 +245,7 @@ export function mountCoachTaxPanel(container) {
         </div>
         <div class="kpi-grid four-col" style="padding:12px 15px;">
           ${kpi(t("Proceeds of disposition", "处置所得"), cad(s.proceeds_cad))}
-          ${kpi(t("ACB + outlays", "ACB 成本 + 费用"), cad(s.acb_and_outlays_cad))}
+          ${kpi(t("ACB + outlays", "平均成本 + 费用"), cad(s.acb_and_outlays_cad))}
           ${kpi(
             t("Net capital gain / loss", "资本利得净额"),
             cad(s.net_capital_gain_cad),
@@ -285,7 +285,7 @@ export function mountCoachTaxPanel(container) {
               <th>${escapeHtml(t("Account", "账户"))}</th>
               <th class="num-col">${escapeHtml(t("Qty", "数量"))}</th>
               <th class="num-col">${escapeHtml(t("Proceeds", "所得"))}</th>
-              <th class="num-col">${escapeHtml(t("ACB + Outlays", "ACB + 费用"))}</th>
+              <th class="num-col">${escapeHtml(t("ACB + Outlays", "平均成本 + 费用"))}</th>
               <th class="num-col">${escapeHtml(t("Gain / Loss", "盈亏"))}</th>
               <th class="num-col">${escapeHtml(t("Denied", "被否认"))}</th>
               <th class="num-col">${escapeHtml(t("Allowable", "可申报"))}</th>
@@ -301,7 +301,7 @@ export function mountCoachTaxPanel(container) {
 
       <div class="surface-card">
         <div class="card-header"><div>
-          <h2 class="card-title">${escapeHtml(t("Current ACB by Security", "当前各标的 ACB 成本"))}</h2>
+          <h2 class="card-title">${escapeHtml(t("Current ACB by Security", "当前各标的平均成本"))}</h2>
           <span class="card-subtitle">${escapeHtml(t("Pooled across all non-registered accounts, in CAD", "所有非注册账户合并计算，单位加元"))}</span>
         </div></div>
         <div class="table-scroll">
@@ -309,8 +309,8 @@ export function mountCoachTaxPanel(container) {
             <thead><tr>
               <th class="sticky-sym-col">${escapeHtml(t("Symbol", "代码"))}</th>
               <th class="num-col">${escapeHtml(t("Shares", "股数"))}</th>
-              <th class="num-col">${escapeHtml(t("Total ACB", "总 ACB"))}</th>
-              <th class="num-col">${escapeHtml(t("ACB / Share", "每股 ACB"))}</th>
+              <th class="num-col">${escapeHtml(t("Total ACB", "总成本"))}</th>
+              <th class="num-col">${escapeHtml(t("ACB / Share", "每股平均成本"))}</th>
               <th>${escapeHtml(t("Status", "状态"))}</th>
             </tr></thead>
             <tbody>${
