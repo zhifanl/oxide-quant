@@ -28,7 +28,7 @@ export const MEMBER_LOCK_SURFACES = Object.freeze({
     valuePropEn:
       "Measure your exact Disposition Effect, Revenge Tilt, FOMO chasing, MAE/MFE capture, Canadian ACB / superficial loss tax audit, and TFSA/RRSP/FHSA room.",
     valuePropZh:
-      "基于你的真实成交与历史 K 线，量化处置效应、报复交易、FOMO 追高、MAE/MFE 捕获率、加拿大 ACB / 表面亏损税务审计与 TFSA/RRSP/FHSA 额度。",
+      "基于你的真实成交与历史 K 线，量化处置效应、报复交易、FOMO 追高、MAE/MFE 捕获率、加拿大平均成本 / 表面亏损税务审计与 TFSA/RRSP/FHSA 额度。",
     ctaEn: "Unlock with Membership",
     ctaZh: "开通会员解锁",
     sampleMetrics: [
