@@ -6,7 +6,7 @@ This document is the version-controlled source of truth for **every function, Wo
 
 ## 1. Deployed Cloud Architecture Ledger (Source-of-Truth Inventory)
 
-### A. Cloudflare Edge Stack (`https://oxide-quant.zhifanli2000.workers.dev`)
+### A. Cloudflare Edge Stack (`https://oxidequant.ca`, www alias `https://www.oxidequant.ca`; legacy `https://oxide-quant.zhifanli2000.workers.dev` kept during transition)
 
 | Component | Cloud Identifier / Binding | Source Files in Repository | Purpose & Runtime Contract |
 | :--- | :--- | :--- | :--- |
@@ -47,14 +47,14 @@ This document is the version-controlled source of truth for **every function, Wo
 ### Desk Auth, OAuth Providers & `$0.00` Free-Tier Guardrails
 - **Automatic `ES256` JWKS Verification**: `cloudflare/worker.mjs` verifies user-scoped `/api/live/*` tokens against `https://ocelzaeagahhwmreothi.supabase.co/auth/v1/.well-known/jwks.json` (ECDSA P-256 cached for 1 hour in isolate memory, with optional `HS256` fallback if `SUPABASE_JWT_SECRET` is set). Unauthenticated requests can only access `>= 80`-bit random `desk_<id>` guest desks.
 - **Enabling 1-Click Google & GitHub OAuth + Identity Linking (`$0` Free Tier)**:
-  1. In **Supabase Dashboard -> Project `ocelzaeagahhwmreothi` -> Authentication -> URL Configuration**, ensure `https://oxide-quant.zhifanli2000.workers.dev/**`, `https://oxide-quant.zhifanli2000.workers.dev/auth`, `https://oxide-quant.zhifanli2000.workers.dev/workspace`, and `https://zhifanl.github.io/oxide-quant/**` are in **Redirect URLs**.
+  1. In **Supabase Dashboard -> Project `ocelzaeagahhwmreothi` -> Authentication -> URL Configuration**, ensure `https://oxidequant.ca/**`, `https://www.oxidequant.ca/**`, `https://oxidequant.ca/auth`, `https://oxidequant.ca/workspace`, `https://oxide-quant.zhifanli2000.workers.dev/**`, and `https://zhifanl.github.io/oxide-quant/**` are in **Redirect URLs** (also update Site URL to `https://oxidequant.ca`).
   2. In **Authentication -> User Signups** (or General Auth Settings), toggle **Allow manual linking** ON so signed-in users can link Google/GitHub from the `/auth` Profile Hub via `supabase.auth.linkIdentity()`.
-  3. Under **Authentication -> Sign In / Providers -> GitHub** (create a free GitHub OAuth App at `https://github.com/settings/applications/new` with Homepage `https://oxide-quant.zhifanli2000.workers.dev` and Authorization callback URL `https://ocelzaeagahhwmreothi.supabase.co/auth/v1/callback`) and **Providers -> Google** (create a free Web OAuth Client at `https://console.cloud.google.com/apis/credentials` with Authorized JavaScript origin `https://oxide-quant.zhifanli2000.workers.dev` and Authorized redirect URI `https://ocelzaeagahhwmreothi.supabase.co/auth/v1/callback`), paste the Client ID + Secret and toggle **Enable**. Both `/auth` sign-in and Profile Hub `Connect` buttons activate live via `/auth/v1/settings` discovery without redeploying.
+  3. Under **Authentication -> Sign In / Providers -> GitHub** (create a free GitHub OAuth App at `https://github.com/settings/applications/new` with Homepage `https://oxidequant.ca` and Authorization callback URL `https://ocelzaeagahhwmreothi.supabase.co/auth/v1/callback`) and **Providers -> Google** (create a free Web OAuth Client at `https://console.cloud.google.com/apis/credentials` with Authorized JavaScript origins `https://oxidequant.ca` and `https://www.oxidequant.ca` and Authorized redirect URI `https://ocelzaeagahhwmreothi.supabase.co/auth/v1/callback`), paste the Client ID + Secret and toggle **Enable**. Both `/auth` sign-in and Profile Hub `Connect` buttons activate live via `/auth/v1/settings` discovery without redeploying.
 - **`$0.00` Free-Tier Cost Protection**:
   - **Cloudflare `Workers Free`**: 0 paid bindings (no R2, Queues, or Vectorize); Static Assets are unlimited; tiered per-IP rate limiting + `35/hr` KV write budget guard + live email billing alert policies (`>= $1` spend & Workers issues); unattended Durable Object alarms throttle automatically to `>= 120s` when `0` WebSockets are open and auto-pause after `12 hours` idle; PR previews namespace desks as `preview_<branch>_*` and skip KV writes.
   - **Supabase `Free` Plan**: Org `tvfnfvvuodswngsizarx` runs strictly on `tier_free` with hard free caps and zero overage billing.
   - **GitHub Free (Public Repo)**: Unlimited free GitHub Actions minutes on standard runners, free GitHub Pages, and `$0` deterministic PR auditing via [`.github/workflows/pr-review-agent.yml`](../.github/workflows/pr-review-agent.yml) ([`AGENTS.md`](../AGENTS.md)).
-- `ALLOWED_ORIGINS` (optional comma-separated list): Extends the default CORS origin allowlist (`localhost`, `127.0.0.1`, `https://oxide-quant.zhifanli2000.workers.dev`, `https://zhifanl.github.io`, `*.zhifanli2000.workers.dev`) in `cloudflare/worker.mjs`.
+- `ALLOWED_ORIGINS` (optional comma-separated list): Extends the default CORS origin allowlist (`localhost`, `127.0.0.1`, `https://oxidequant.ca`, `https://www.oxidequant.ca`, `https://oxide-quant.zhifanli2000.workers.dev`, `https://zhifanl.github.io`, `*.zhifanli2000.workers.dev`); the deploy script sets it to the two oxidequant.ca origins in `cloudflare/worker.mjs`.
 
 ## 2. Reproducible Deployment Instructions
 
@@ -123,10 +123,10 @@ Run these three read-only checks after any production deployment to confirm all 
 
 ```bash
 # 1. Cloudflare Edge Worker, KV, SQLite DO & Turnstile capability check
-curl -fsSL https://oxide-quant.zhifanli2000.workers.dev/api/health
+curl -fsSL https://oxidequant.ca/api/health
 
 # 2. 20/20 Quantitative Invariant Suite inside Cloudflare V8 Rust-WASM
-curl -fsSL https://oxide-quant.zhifanli2000.workers.dev/api/validate
+curl -s -o /dev/null -w '%{http_code}\n' https://oxidequant.ca/api/validate  # expect 401 without invite
 
 # 3. Supabase live-intel multi-cap universe & 4-cohort check
 curl -fsSL "https://ocelzaeagahhwmreothi.supabase.co/functions/v1/live-intel?action=universe" | head -c 400

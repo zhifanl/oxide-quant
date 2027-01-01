@@ -34,8 +34,8 @@ Start with **Stripe Test Mode** values first, verify end-to-end, then replace wi
 ## 3. Stripe Dashboard -> Webhooks & Customer Portal
 
 ### 3.1 Webhook Endpoint
-- [ ] Worker Host: `oxide-quant.zhifanli2000.workers.dev`
-- [ ] Endpoint Path: `/api/billing/webhook` (full HTTPS URL: `oxide-quant.zhifanli2000.workers.dev/api/billing/webhook`)
+- [ ] Worker Host: `oxidequant.ca` (legacy `oxide-quant.zhifanli2000.workers.dev` kept during transition)
+- [ ] Endpoint Path: `/api/billing/webhook` (full HTTPS URL: `https://oxidequant.ca/api/billing/webhook`)
 - [ ] Subscribe to all **6** required events:
   - [ ] `checkout.session.completed` (initial Member / Founding activation)
   - [ ] `invoice.paid` (subscription renewal & `paid_expires_at` sync)
@@ -48,7 +48,7 @@ Start with **Stripe Test Mode** values first, verify end-to-end, then replace wi
 ### 3.2 Stripe Customer Portal
 - [ ] Enable **Customer Portal** in Stripe Dashboard -> Settings -> Billing -> Customer portal
 - [ ] Allow customers to update payment method, view/download invoices, and cancel subscriptions
-- [ ] Set default business return path to `oxide-quant.zhifanli2000.workers.dev/#membership`
+- [ ] Set default business return path to `https://oxidequant.ca/#membership`
 
 ---
 

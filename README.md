@@ -20,14 +20,14 @@
   <a href="https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-supabase.yml"><img src="https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-supabase.yml/badge.svg" alt="Supabase Edge CI/CD" /></a>
   <a href="https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml"><img src="https://github.com/zhifanl/oxide-quant/actions/workflows/deploy-pages.yml/badge.svg" alt="Deploy WASM Terminal" /></a>
   <a href="https://github.com/zhifanl/oxide-quant/actions/workflows/health-canary.yml"><img src="https://github.com/zhifanl/oxide-quant/actions/workflows/health-canary.yml/badge.svg" alt="Daily Live Health Canary" /></a>
-  <a href="https://oxide-quant.zhifanli2000.workers.dev/"><img src="https://img.shields.io/badge/Cloudflare_Edge-Workers_%2B_Rust_WASM_%2B_SQLite_DO-f38020?style=flat&logo=cloudflare" alt="Cloudflare Edge" /></a>
+  <a href="https://oxidequant.ca/"><img src="https://img.shields.io/badge/Cloudflare_Edge-Workers_%2B_Rust_WASM_%2B_SQLite_DO-f38020?style=flat&logo=cloudflare" alt="Cloudflare Edge" /></a>
   <a href="https://zhifanl.github.io/oxide-quant/"><img src="https://img.shields.io/badge/GitHub_Pages-Static_Rust_WASM-2563eb?style=flat&logo=webassembly" alt="GitHub Pages Mirror" /></a>
   <a href="./supabase/migrations/20261229013755_user_tracked_institutions.sql"><img src="https://img.shields.io/badge/Cloud_DB-Supabase_Postgres_%2B_RLS-16a34a?style=flat" alt="Supabase Postgres" /></a>
   <a href="https://github.com/zhifanl/oxide-quant-mobile"><img src="https://img.shields.io/badge/Mobile_App-iOS_%26_Android_(Expo)-0ea5e9?style=flat&logo=expo" alt="OxideQuant Mobile Companion" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
 </p>
 
-> ### **[Launch Live on Cloudflare Edge](https://oxide-quant.zhifanli2000.workers.dev/)** · **[GitHub Pages Static WASM Mirror](https://zhifanl.github.io/oxide-quant/)** · **[iOS &amp; Android Companion App](https://github.com/zhifanl/oxide-quant-mobile)**
+> ### **[Launch Live at oxidequant.ca](https://oxidequant.ca/)** · **[GitHub Pages Static WASM Mirror](https://zhifanl.github.io/oxide-quant/)** · **[iOS &amp; Android Companion App](https://github.com/zhifanl/oxide-quant-mobile)**
 > *Strictly zero hardcoded stock catalogs, fund sponsors, institution CIKs, named gurus, or bundled candle snapshots. Every security universe, symbol search, split/dividend-adjusted OHLCV series (US, Canadian TSX `.TO`, ETFs, Mutual Funds, 24/7 Crypto), Wall Street analyst target, 20-year SEC EDGAR XBRL statement, and SEC Form 13F-HR institutional book streams live on demand—executing identically across Cloudflare Edge V8 WebAssembly, a non-blocking Browser WASM Web Worker, and the Native Tokio/Axum Rust Server.*
 
 ---

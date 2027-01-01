@@ -48,8 +48,8 @@ export default defineConfig(({ isPreview }) => ({
       ),
       TURNSTILE_HOSTNAMES: bindings.text(
         isPreview
-          ? `${sanitizedAlias}-oxide-quant.zhifanli2000.workers.dev,oxide-quant.zhifanli2000.workers.dev,zhifanl.github.io`
-          : "oxide-quant.zhifanli2000.workers.dev,zhifanl.github.io"
+          ? `${sanitizedAlias}-oxide-quant.zhifanli2000.workers.dev,oxide-quant.zhifanli2000.workers.dev,zhifanl.github.io,oxidequant.ca,www.oxidequant.ca`
+          : "oxide-quant.zhifanli2000.workers.dev,zhifanl.github.io,oxidequant.ca,www.oxidequant.ca"
       ),
     },
     observability: {

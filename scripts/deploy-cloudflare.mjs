@@ -323,8 +323,13 @@ async function main() {
         type: "plain_text",
         name: "TURNSTILE_HOSTNAMES",
         text: IS_PREVIEW
-          ? `${branchAlias}-${SCRIPT_NAME}.${SUBDOMAIN}.workers.dev,${SCRIPT_NAME}.${SUBDOMAIN}.workers.dev,zhifanl.github.io`
-          : `${SCRIPT_NAME}.${SUBDOMAIN}.workers.dev,zhifanl.github.io`,
+          ? `${branchAlias}-${SCRIPT_NAME}.${SUBDOMAIN}.workers.dev,${SCRIPT_NAME}.${SUBDOMAIN}.workers.dev,zhifanl.github.io,oxidequant.ca,www.oxidequant.ca`
+          : `${SCRIPT_NAME}.${SUBDOMAIN}.workers.dev,zhifanl.github.io,oxidequant.ca,www.oxidequant.ca`,
+      },
+      {
+        type: "plain_text",
+        name: "ALLOWED_ORIGINS",
+        text: "https://oxidequant.ca,https://www.oxidequant.ca",
       },
       ...(TURNSTILE_SITEKEY
         ? [{ type: "plain_text", name: "TURNSTILE_SITEKEY", text: TURNSTILE_SITEKEY }]

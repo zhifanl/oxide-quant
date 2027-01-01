@@ -1,7 +1,7 @@
 export const SUPABASE_URL = "https://ocelzaeagahhwmreothi.supabase.co";
 export const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_TKJzWZz4-zj-gJlORJLEcA_nPpWbArB";
 export const LIVE_INTEL_URL = `${SUPABASE_URL}/functions/v1/live-intel`;
-export const CLOUDFLARE_EDGE_API_BASE = "https://oxide-quant.zhifanli2000.workers.dev";
+export const CLOUDFLARE_EDGE_API_BASE = "https://oxidequant.ca";
 export const EDGE_INVITE_TOKEN_KEY = "oxide_edge_invite_token_v1";
 
 const HAS_WINDOW = typeof window !== "undefined";

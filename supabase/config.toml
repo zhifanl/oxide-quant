@@ -10,8 +10,10 @@ max_rows = 1000
 
 [auth]
 enabled = true
-site_url = "https://oxide-quant.zhifanli2000.workers.dev"
+site_url = "https://oxidequant.ca"
 additional_redirect_urls = [
+  "https://oxidequant.ca/**",
+  "https://www.oxidequant.ca/**",
   "https://oxide-quant.zhifanli2000.workers.dev/**",
   "https://zhifanl.github.io/oxide-quant/**",
   "http://127.0.0.1:3030/**",

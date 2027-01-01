@@ -18,7 +18,8 @@ import { fetchUserEntitlementViaSupabase } from "./entitlements.mjs";
 export const FOUNDING_SEAT_LIMIT = 50;
 export const WEBHOOK_TOLERANCE_SEC = 300;
 const STRIPE_API_BASE = "https://api.stripe.com/v1";
-const CANONICAL_WORKER_ORIGIN = "https://oxide-quant.zhifanli2000.workers.dev";
+const CANONICAL_WORKER_ORIGIN = "https://oxidequant.ca";
+const LEGACY_WORKER_ORIGIN = "https://oxide-quant.zhifanli2000.workers.dev";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const STRIPE_PLANS = {
@@ -83,6 +84,8 @@ export function resolveSafeReturnOrigin(request, env) {
       reqOrigin.startsWith("http://localhost:") ||
       reqOrigin.startsWith("http://127.0.0.1:") ||
       reqOrigin === CANONICAL_WORKER_ORIGIN ||
+      reqOrigin === "https://www.oxidequant.ca" ||
+      reqOrigin === LEGACY_WORKER_ORIGIN ||
       (reqOrigin.startsWith("https://") && reqOrigin.endsWith(".zhifanli2000.workers.dev"))
     ) {
       return reqOrigin;
